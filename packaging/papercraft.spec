@@ -2,6 +2,7 @@
 import sys
 import tomllib
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 root = Path(SPECPATH).parent
 version = tomllib.loads((root / "pyproject.toml").read_text())['project']['version']
@@ -9,11 +10,13 @@ icon = root / "build" / "icons" / ("papercraft.icns" if sys.platform == "darwin"
 a = Analysis(
     [str(root / "packaging" / "launcher.py")],
     pathex=[str(root / "src")],
-    binaries=[],
+    binaries=collect_dynamic_libs("py_mini_racer"),
     datas=[(str(root / "THIRD_PARTY_NOTICES.md"), "."),
            (str(root / "packaging" / "licenses"), "licenses"),
            (str(root / "build" / "licenses"), "licenses"),
-           (str(root / "assets" / "icon.svg"), "assets")],
+           (str(root / "assets" / "icon.svg"), "assets")]
+          + collect_data_files("papercraft", includes=["assets/*.js"])
+          + collect_data_files("py_mini_racer", includes=["icudtl.dat"]),
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
@@ -33,8 +36,8 @@ if sys.platform == "darwin":
         collection, name="Papercraft.app", icon=str(icon),
         bundle_identifier="io.github.aritroCoder.papercraft",
         info_plist={
-            "CFBundleShortVersionString": version,
-            "CFBundleVersion": version,
+            "CFBundleShortVersionString": version.split("-")[0],
+            "CFBundleVersion": version.replace("-rc", "fc"),
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "14.0",
             "NSHumanReadableCopyright": "Papercraft contributors",

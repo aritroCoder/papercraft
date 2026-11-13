@@ -19,7 +19,9 @@ def smoke_test(app: QApplication) -> int:
     """Exercise the frozen app's database, Qt plugins, and actual PDF rendering."""
     from PySide6.QtGui import QPageSize, QPainter, QPdfWriter
 
+    from papercraft.ai import Connection, request_body
     from papercraft.indexing import index_folder
+    from papercraft.settings import ConnectionSettings
     from papercraft.themes import THEMES
 
     with tempfile.TemporaryDirectory(prefix="papercraft-smoke-") as temporary:
@@ -49,6 +51,46 @@ def smoke_test(app: QApplication) -> int:
         assert window.reader.document.status() == QPdfDocument.Status.Ready
         image = window.reader.document.render(0, QSize(400, 550))
         assert not image.isNull(), "Qt PDF could not render the bundled test document"
+        from papercraft.rich_text import ChatText
+
+        rich = ChatText(window)
+        rich.setText(r"**Native math**: $\alpha$ and $$\frac{1}{2}$$")
+        rich.show()
+        app.processEvents()
+        assert len(rich.equations) == 2 and not rich.math_errors
+        assert not rich.grab().isNull(), "Bundled math engine could not render"
+        rich.close()
+        # Exercise chat/selection and dynamic SDK/backend assets in the frozen build.
+        import boto3
+        import keyring.backend
+        from PySide6.QtGui import QKeyEvent, QKeySequence
+
+        select_all = QKeySequence(QKeySequence.StandardKey.SelectAll)[0]
+        window.reader.view.keyPressEvent(
+            QKeyEvent(QKeyEvent.Type.KeyPress, select_all.key(), select_all.keyboardModifiers())
+        )
+        window.reader.view.attach_selection()
+        assert window.chat.quote and window.chat.quote["text"]
+        connection = Connection(model="packaging.test", name="Packaging smoke connection")
+        window.chat_store.save_connection(connection)
+        window.chat.refresh_connections()
+        dialog = ConnectionSettings(window.chat_store, window)
+        dialog.show()
+        app.processEvents()
+        assert dialog.model.currentText() == connection.model
+        dialog.close()
+        body = request_body(connection, "Test", [], window.chat.quote, [])
+        assert body["messages"]
+        client = boto3.Session(
+            aws_access_key_id="smoke-test",
+            aws_secret_access_key="smoke-test",
+            region_name="us-east-1",
+        ).client("bedrock-runtime")
+        assert client.meta.service_model.operation_model("Converse")
+        client.close()
+        # Discovery may return only the fail backend on a headless machine, but
+        # all installed native plugins must be importable without metadata errors.
+        keyring.backend.get_all_keyring()
         window.close()
         app.processEvents()
     return 0

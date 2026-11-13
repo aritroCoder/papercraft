@@ -17,8 +17,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft.pdf_selection import SelectablePdfView
+
 
 class Reader(QWidget):
+    quote_selected = Signal(str, int)
     back = Signal()
     page_changed = Signal(str, int)
 
@@ -27,7 +30,8 @@ class Reader(QWidget):
         self.path = ""
         self.start_page = 0
         self.document = QPdfDocument(self)
-        self.view = QPdfView(self)
+        self.view = SelectablePdfView(self)
+        self.view.add_to_chat.connect(self.quote_selected)
         self.view.setDocument(self.document)
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
@@ -84,6 +88,14 @@ class Reader(QWidget):
         self.find_next.setEnabled(False)
         self.find_next.clicked.connect(self.next_match)
         search_row.addWidget(self.find_next)
+        self.add_quote = QPushButton("Add to chat")
+        self.add_quote.setToolTip("Select text on a PDF page, then add it to your question")
+        self.add_quote.setEnabled(False)
+        self.view.selection_changed.connect(
+            lambda text, _page: self.add_quote.setEnabled(bool(text))
+        )
+        self.add_quote.clicked.connect(self.view.attach_selection)
+        search_row.addWidget(self.add_quote)
         layout.addLayout(search_row)
         layout.addWidget(self.view, 1)
         self.document.statusChanged.connect(self.document_status)
@@ -114,8 +126,10 @@ class Reader(QWidget):
             error = self.document.load(path)
 
     def close_document(self):
+        self.view.clear_selection()
         self.path = ""
         self.document.close()
+        self.document.setPassword("")
 
     def document_status(self, status):
         ready = status == QPdfDocument.Status.Ready

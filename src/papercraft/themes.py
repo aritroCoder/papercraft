@@ -112,6 +112,9 @@ def apply_theme(app: QApplication, theme: Theme):
         QPalette.ColorRole.Base: t.paper,
         QPalette.ColorRole.AlternateBase: t.sidebar,
         QPalette.ColorRole.Text: t.ink,
+        QPalette.ColorRole.Link: t.accent,
+        QPalette.ColorRole.LinkVisited: t.accent,
+        QPalette.ColorRole.Mid: t.line,
         QPalette.ColorRole.Button: t.paper,
         QPalette.ColorRole.ButtonText: t.ink,
         QPalette.ColorRole.Highlight: t.accent,
@@ -139,6 +142,23 @@ def apply_theme(app: QApplication, theme: Theme):
         QWidget#sidebar {{ background: {t.sidebar}; border-right: 1px solid {t.line}; }}
         QWidget#sidebar QLabel {{ color: {side_ink}; }}
         QWidget#sidebar QLabel[muted="true"] {{ color: {side_muted}; }}
+        QWidget#chatPanel {{ background: {t.paper}; border-left: 1px solid {t.line}; }}
+        QWidget#chatMessages {{ background: {t.paper}; }}
+        QLabel#chatTitle {{ font: 25px "{family}"; color: {t.ink}; }}
+        QLabel#chatPaper {{ color: {t.muted}; font-size: 12px; }}
+        QLabel#chatPrompt {{ font: 19px "{family}"; padding: 10px 0; }}
+        QLabel#chatStatus {{ color: {t.muted}; font-size: 11px; }}
+        QLabel#messageRole {{ color: {t.accent}; font-size: 10px; font-weight: 600; }}
+        QLabel#messageQuote {{ color: {t.muted}; font-size: 12px; }}
+        QTextEdit#chatText {{ background: transparent; color: {t.ink};
+            font-size: 13px; border: none; padding: 0; }}
+        QFrame#userMessage {{ background: {t.background}; border: 1px solid {t.line};
+            border-radius: {t.radius}px; }}
+        QFrame#assistantMessage {{ background: transparent; }}
+        QFrame#quoteCard {{ background: {t.background}; border-left: 2px solid {t.accent};
+            border-radius: {t.radius}px; }}
+        QPushButton#copyMessage {{ padding: 3px 7px; font-size: 11px; }}
+        QPushButton#suggestion {{ text-align: left; font-size: 12px; padding: 11px; }}
         QLabel#brand {{ font: 25px "{family}"; }}
         QLabel#eyebrow {{ color: {t.accent}; font-size: 10px; font-weight: 600;
             letter-spacing: 2px; }}
@@ -157,7 +177,7 @@ def apply_theme(app: QApplication, theme: Theme):
             border-radius: {t.radius if t.name == "Prism" else 0}px; }}
         QFrame#topbar, QFrame#readerbar {{ border-bottom: 1px solid {t.line};
             background: {t.background}; }}
-        QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {{
+        QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
             background: {t.paper}; color: {t.ink}; border: 1px solid {t.line};
             border-radius: 5px; padding: 7px; selection-background-color: {t.accent};
             selection-color: white;
@@ -175,7 +195,8 @@ def apply_theme(app: QApplication, theme: Theme):
         QPushButton:hover, QToolButton:hover {{ background: {t.paper}; border-color: {t.accent}; }}
         QPushButton:focus, QToolButton:focus {{ border-color: {t.accent}; }}
         QPushButton:disabled, QToolButton:disabled {{ color: {t.muted}; border-color: {t.line}; }}
-        QPushButton:checked {{ background: {t.selection}; border-color: {t.accent}; }}
+        QPushButton:checked {{ background: {t.selection}; color: {side_ink};
+            border-color: {t.accent}; }}
         QPushButton#primary {{ background: {t.accent}; color: white;
             border: 1px solid {t.accent}; padding: 12px 21px; font-weight: 600; }}
         QPushButton#primary:hover {{ border: 1px solid {t.ink}; }}

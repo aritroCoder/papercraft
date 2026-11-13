@@ -19,13 +19,20 @@ references; they are not part of the application or installers.
 - Search by title, author, filename, or abstract; sort by title or file modification time.
 - Collapsible, resizable sidebar, with a saved-papers filter.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
-- Native embedded PDF reader with page navigation, zoom, text search, and password prompts.
+- Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
+- **Ask Anything** chat sidebar in every theme, with per-paper conversation history and page links.
+- Native Markdown and offline LaTeX rendering, with selectable text and vector equations.
+- Select a PDF passage or abstract text and **Add to chat** with its source page.
+- Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
 - Per-paper bookmarks, notes, and remembered reading pages.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 
-Your PDFs stay where they are. The app does not modify, copy, or upload them.
-It stores its index, notes, bookmarks, preferences, and log in your operating
-system's application data directory. A file removed from a folder disappears
+Your PDFs stay where they are. Indexing and reading work offline; the app does
+not modify or upload PDF files. **Sending a chat question transmits extracted
+paper text, your question, and recent conversation to your chosen Bedrock model.**
+It stores its index, notes, bookmarks, chat history, connection preferences, and
+log in your operating system's application data directory. API keys and access
+credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
 from that library on refresh, but its saved notes are retained if it returns at
 the same path. Overlapping folders can share the same paper record.
 
@@ -71,7 +78,98 @@ extraction upgrade. Folder contents are not watched continuously.
 | Ctrl/Cmd + B | Toggle the library sidebar |
 | Ctrl/Cmd + R | Refresh the library |
 | Enter on a selected paper | Open the embedded reader |
-| Escape | Return to the abstract |
+| Ctrl/Cmd + Shift + A | Toggle Ask Anything |
+| Ctrl/Cmd + , | Open AI settings |
+| Enter in chat / Shift + Enter | Send / insert a line break |
+| Ctrl/Cmd + C in the reader | Copy the selected PDF text |
+| Ctrl/Cmd + A in the reader | Select text on the current PDF page |
+| Escape | Clear PDF selection, or return to the abstract |
+
+## Ask Anything and Bedrock
+
+1. Open **Settings**, name your connection, and enter its AWS region.
+2. Choose **Bedrock API key**, **AWS access keys** (with an optional session
+   token), or **AWS profile / credential chain**. An empty profile uses the
+   standard AWS credential chain; named profiles can use existing AWS SSO/role
+   configuration. Complete any AWS SSO login outside the app first.
+3. Enter a model ID or inference-profile ID/ARN. **Load region’s model catalog**
+   fetches text model IDs; it requires catalog permissions. You can always enter
+   a deployment ID manually. The app does not hardcode a provider or model list.
+4. Choose the context and output limit. Leave temperature at **Model default**
+   for models that do not accept a sampling temperature. Optional JSON parameters
+   go to Bedrock's `additionalModelRequestFields`.
+5. **Save** or **Save & test connection**, then open **Chat** beside your paper.
+   Testing sends a small inference request, without paper text, and may incur charges.
+
+This integration uses AWS **Converse**, with bearer authentication for Bedrock
+API keys and SigV4 for AWS credentials. It supports providers/models exposed by
+Converse and accepts deployment/inference-profile identifiers. An embedding,
+image-only, InvokeModel-only, or otherwise incompatible model cannot be used as
+a chat model. Account permissions, model access, regional availability, and
+provider-specific parameter limits still apply. Catalog membership alone does
+not establish Converse support or account access. The app reports errors and
+keeps your question and selection ready to retry.
+
+Credentials use Windows Credential Manager, macOS Keychain, or a supported Linux
+desktop credential store through `keyring`. There is no plaintext fallback. If a
+keyring is unavailable, choose **Use credentials for this session only** or an
+AWS profile. Session credentials must be entered again after quitting. Leave all
+credential fields blank to keep the existing credential set; enter the complete
+set to replace it. Deleting a connection removes its stored credentials.
+
+Drag across text in the PDF, then click **Add to chat** in the reader toolbar or
+right-click the selection. Selection is confined to one PDF page at a time.
+Abstract text also has **Add to chat** in its context menu. The exact selection
+is attached with its PDF page number; attaching does not send it. Quotes and
+questions are limited to 12,000 characters each. Click a response's page button
+to check the cited page in the embedded reader. Model citations can be mistaken;
+page links are navigation aids, not verification of a claim.
+
+Context modes:
+
+- **Relevant passages:** local word matching selects up to 24,000 characters of
+  paper text, carrying PDF page numbers. No embeddings or extra model requests.
+- **Whole paper:** up to 120,000 characters in document order. The conversation
+  records when the paper exceeded that limit. Very large documents are scanned
+  up to two million extracted characters; no OCR is performed.
+- **Selection only:** sends the attached quote and question, with no other paper
+  passages or previous chat. This is useful for limiting shared context.
+
+Other modes include up to eight previous turns, bounded to 20,000 characters.
+Answers appear when the model request completes. **Stop** discards an active
+answer; an already-submitted AWS request may still finish and incur charges.
+Switching papers cancels the pending answer and preserves your draft. Closing
+waits for active work to finish, with bounded network timeouts. There are no
+background model calls. **Clear chat** deletes the current paper's local history.
+PDF passwords are used only in memory, never persisted.
+
+### Markdown and equations
+
+Chat messages support headings, emphasis, strikethrough, lists, blockquotes,
+tables, footnotes, links, inline code, and fenced code blocks. Mathematical
+expressions use `$...$` or `\(...\)` inline and `$$...$$` or `\[...\]` for display.
+Equation/align environments also work without delimiters when placed in their
+own block. Fractions, roots, sums, integrals, matrices, cases, aligned equations,
+AMS/mathtools notation, and explicit equation tags are supported.
+
+Qt's native text document renders Markdown; bundled MathJax runs in an isolated
+V8 context to generate vector paths, which Qt SVG paints directly. No webview,
+CDN, network connection, Node installation, or system TeX installation is needed.
+Wide equations, tables, and code can scroll horizontally within a message without
+stretching the chat sidebar. Model answers prepare their equations in the chat
+worker, and rendered paths are cached for subsequent display and theme changes.
+
+Use a message's **Copy** button or **Copy Markdown** context-menu action to copy
+its original Markdown/LaTeX. Copying selected rendered text preserves equations
+as LaTeX instead of placeholder characters. External links open only when clicked;
+remote/local images remain descriptive alt text, and raw HTML is displayed
+literally. The renderer never loads model-supplied files, scripts, or stylesheets.
+
+This is a mathematical LaTeX renderer, not a full TeX document compiler. Arbitrary
+LaTeX packages, TikZ, and shell/file commands are not supported. Incomplete,
+unsupported, or excessively complex equations remain visible as their source;
+the rest of the answer still renders. Each equation has source-size, execution-time,
+and engine-memory limits.
 
 ## Installers and releases
 
@@ -93,7 +191,8 @@ verifies the generated DMG. Each artifact includes a SHA-256 checksum.
 
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
-such as `v0.1.0`. After **all four platforms pass**, the workflow publishes the
+such as `v0.0.1-rc1`. Release-candidate tags (`vX.Y.Z-rcN`) publish as
+GitHub prereleases; stable tags (`vX.Y.Z`) publish as ordinary releases. After **all four platforms pass**, the workflow publishes the
 installers to a GitHub Release. The release job alone receives write permission;
 ordinary builds use read-only permissions. A rerun replaces assets for that tag.
 
@@ -131,7 +230,10 @@ uv run pytest -q
 
 The tests generate real PDFs and exercise extraction, corrupt/scanned/encrypted
 documents, incremental updates, cancellation, persisted state, native widgets,
-all themes, and embedded PDF rendering/search. They run with Qt's offscreen
+all themes, embedded PDF rendering/search/selection, credential isolation,
+Bedrock request signing, chat cancellation, per-paper history, Markdown structure,
+LaTeX typesetting, equation copying, resource isolation, and theme changes. Bedrock tests
+use mocked HTTP/SDK responses; they do not require credentials or call AWS. They run with Qt's offscreen
 platform plugin so a display server is not needed. To smoke-test the whole app:
 
 ```sh

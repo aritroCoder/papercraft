@@ -58,9 +58,9 @@ jobs:
         run: uv run ruff check src tests scripts
       - name: Check formatting
         run: uv run ruff format --check src tests scripts
-      - name: Native widget and PDF tests
+      - name: Native PDF, Markdown, LaTeX, chat and Bedrock tests
         run: uv run pytest -q
-      - name: Build and smoke-test standalone application
+      - name: Build and smoke-test PDF, math, chat and AWS SDK packaging
         run: uv run --group build python scripts/build.py
       - name: Ensure Windows installer compiler is present
         if: runner.os == 'Windows'
@@ -100,8 +100,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          release_flags=()
+          if [[ "$RELEASE_TAG" == *-rc* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" artifacts/* --clobber
+            if [[ "$RELEASE_TAG" == *-rc* ]]; then
+              gh release edit "$RELEASE_TAG" --prerelease --latest=false
+            fi
           else
-            gh release create "$RELEASE_TAG" artifacts/* --verify-tag --generate-notes --title "Papercraft $RELEASE_TAG"
+            gh release create "$RELEASE_TAG" artifacts/* --verify-tag --generate-notes --title "Papercraft ${RELEASE_TAG#v}" "${release_flags[@]}"
           fi

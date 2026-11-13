@@ -35,7 +35,7 @@ def linux():
     control.mkdir()
     installed_kb = sum(p.stat().st_size for p in target.rglob("*") if p.is_file()) // 1024
     (control / "control").write_text(
-        f"Package: papercraft\nVersion: {VERSION}\nArchitecture: {arch}\n"
+        f"Package: papercraft\nVersion: {VERSION.replace('-rc', '~rc')}\nArchitecture: {arch}\n"
         "Maintainer: Papercraft contributors <noreply@github.com>\n"
         "Section: science\nPriority: optional\n"
         f"Installed-Size: {installed_kb}\n"
@@ -102,7 +102,13 @@ def windows():
         / "ISCC.exe"
     )
     subprocess.run(
-        [compiler, f"/DAppVersion={VERSION}", str(ROOT / "packaging" / "windows.iss")], check=True
+        [
+            compiler,
+            f"/DAppVersion={VERSION}",
+            f"/DAppVersionNumeric={VERSION.split('-')[0]}",
+            str(ROOT / "packaging" / "windows.iss"),
+        ],
+        check=True,
     )
     installer = ARTIFACTS / f"Papercraft-{VERSION}-windows-x64-setup.exe"
     install_dir = ROOT / "build" / "installer-smoke"

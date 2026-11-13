@@ -1,0 +1,427 @@
+"""A native, paper-specific chat sidebar."""
+
+import re
+from dataclasses import replace
+
+from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from papercraft.ai import ChatError, Job, bedrock_reply, extract_context, request_body
+from papercraft.rich_text import ChatText, warm_markdown
+from papercraft.settings import plain_label
+
+
+class Composer(QPlainTextEdit):
+    submitted = Signal()
+
+    def keyPressEvent(self, event):
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and not (
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.submitted.emit()
+        else:
+            super().keyPressEvent(event)
+
+
+class ChatPanel(QWidget):
+    settings_requested = Signal()
+    close_requested = Signal()
+    page_requested = Signal(int)
+    idle = Signal()
+
+    def __init__(self, store, settings, password_provider, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.settings = settings
+        self.password_provider = password_provider
+        self.paper = None
+        self.quote = None
+        self.job = None
+        self.pending = None
+        self.drafts = {}
+        self.setObjectName("chatPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 23, 22, 18)
+        layout.setSpacing(14)
+        row = QHBoxLayout()
+        title = plain_label("Ask Anything")
+        title.setObjectName("chatTitle")
+        row.addWidget(title, 1)
+        close = QPushButton("×")
+        close.setFixedWidth(30)
+        close.setAccessibleName("Close chat")
+        close.clicked.connect(self.close_requested)
+        row.addWidget(close)
+        layout.addLayout(row)
+        self.paper_label = plain_label("Choose a paper to start a conversation.")
+        self.paper_label.setObjectName("chatPaper")
+        layout.addWidget(self.paper_label)
+        row = QHBoxLayout()
+        self.models = QComboBox()
+        self.models.setMinimumWidth(60)
+        self.models.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.models.setAccessibleName("Chat model connection")
+        self.models.currentIndexChanged.connect(self.model_changed)
+        row.addWidget(self.models, 1)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.clicked.connect(self.settings_requested)
+        row.addWidget(self.settings_button)
+        layout.addLayout(row)
+        self.scope = QComboBox()
+        self.scope.setAccessibleName("Paper context sent to the model")
+        self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
+        layout.addWidget(self.scope)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self.scroll, 1)
+        self.quote_card = QFrame(objectName="quoteCard")
+        quote_layout = QVBoxLayout(self.quote_card)
+        top = QHBoxLayout()
+        self.quote_source = plain_label("")
+        top.addWidget(self.quote_source, 1)
+        remove = QPushButton("×")
+        remove.setFixedWidth(30)
+        remove.setAccessibleName("Remove selected quote")
+        remove.clicked.connect(self.remove_quote)
+        top.addWidget(remove)
+        quote_layout.addLayout(top)
+        self.quote_text = plain_label("")
+        self.quote_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        quote_layout.addWidget(self.quote_text)
+        self.quote_card.hide()
+        layout.addWidget(self.quote_card)
+        self.composer = Composer()
+        self.composer.setPlaceholderText("Ask about this paper…")
+        self.composer.setAccessibleName("Question about the current paper")
+        self.composer.setMinimumHeight(80)
+        self.composer.setMaximumHeight(125)
+        self.composer.submitted.connect(self.send)
+        layout.addWidget(self.composer)
+        self.status = plain_label("")
+        self.status.setAccessibleName("Chat status")
+        self.status.setObjectName("chatStatus")
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        self.clear_button = QPushButton("Clear chat")
+        self.clear_button.clicked.connect(self.clear_chat)
+        row.addWidget(self.clear_button)
+        row.addStretch()
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.clicked.connect(self.stop)
+        self.stop_button.hide()
+        row.addWidget(self.stop_button)
+        self.send_button = QPushButton("Send", objectName="primary")
+        self.send_button.clicked.connect(self.send)
+        row.addWidget(self.send_button)
+        layout.addLayout(row)
+        privacy = plain_label(
+            "Send shares paper text and recent chat with your model. History is saved locally."
+        )
+        privacy.setProperty("muted", True)
+        layout.addWidget(privacy)
+        self.refresh_connections()
+        self.render()
+
+    def refresh_connections(self):
+        active = self.models.currentData() or self.settings.value("ai/connection", "")
+        self.connections = self.store.connections()
+        self.models.blockSignals(True)
+        self.models.clear()
+        for connection in self.connections:
+            self.models.addItem(connection.name, connection.id)
+        self.models.setCurrentIndex(max(0, self.models.findData(active)))
+        self.models.blockSignals(False)
+        self.model_changed()
+        if self.connections and not self.job:
+            self.status.clear()
+        self.update_controls()
+
+    def current_connection(self):
+        return next((c for c in self.connections if c.id == self.models.currentData()), None)
+
+    def model_changed(self):
+        connection = self.current_connection()
+        if connection:
+            self.settings.setValue("ai/connection", connection.id)
+            self.models.setToolTip(connection.model + " · " + connection.region)
+            self.scope.setCurrentText(connection.scope)
+
+    def set_paper(self, paper):
+        if self.paper and paper and self.paper.path == paper.path:
+            self.paper = paper
+            return
+        if self.paper:
+            self.drafts[self.paper.path] = (self.composer.toPlainText(), self.quote)
+        if self.job:
+            self.stop()
+        self.paper = paper
+        draft, self.quote = self.drafts.get(paper.path, ("", None)) if paper else ("", None)
+        self.composer.setPlainText(draft)
+        self.paper_label.setText(
+            paper.title if paper else "Choose a paper to start a conversation."
+        )
+        self.status.clear()
+        self.show_quote()
+        self.render()
+        self.update_controls()
+
+    def attach_quote(self, text, page):
+        if not self.paper:
+            return
+        if len(text) > 12_000:
+            self.status.setText("Select a shorter passage (up to 12,000 characters).")
+            return
+        if self.job:
+            self.status.setText(
+                "Stop or finish the current answer before adding another selection."
+            )
+            return
+        self.quote = {"text": text, "page": page if page else None}
+        self.show_quote()
+        self.composer.setFocus()
+
+    def remove_quote(self):
+        if not self.job:
+            self.quote = None
+            self.show_quote()
+
+    def show_quote(self):
+        self.quote_card.setVisible(bool(self.quote))
+        if self.quote:
+            self.quote_source.setText(
+                f"SELECTED TEXT · p. {self.quote['page']}"
+                if self.quote["page"]
+                else "SELECTED ABSTRACT"
+            )
+            text = self.quote["text"]
+            self.quote_text.setText(text[:280] + ("…" if len(text) > 280 else ""))
+            self.quote_text.setToolTip(text)
+
+    def render(self, pending=None):
+        body = QWidget(objectName="chatMessages")
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 8, 0, 8)
+        layout.setSpacing(18)
+        turns = self.store.turns(self.paper.path) if self.paper else []
+        if not turns and not pending:
+            intro = plain_label("What would you like to explore?")
+            intro.setObjectName("chatPrompt")
+            layout.addWidget(intro)
+            for prompt in [
+                "Summarize the main contribution.",
+                "Explain the method simply.",
+                "What are the limitations?",
+            ]:
+                button = QPushButton(prompt)
+                button.setObjectName("suggestion")
+                button.clicked.connect(
+                    lambda _checked=False, p=prompt: self.composer.setPlainText(p)
+                )
+                layout.addWidget(button)
+            help_text = plain_label(
+                "Select a passage in the PDF and choose Add to chat to ask about it."
+            )
+            help_text.setProperty("muted", True)
+            layout.addWidget(help_text)
+        for turn in turns + ([pending] if pending else []):
+            self.message(layout, "YOU", turn["question"], turn.get("quote"))
+            if turn.get("answer"):
+                self.message(
+                    layout,
+                    turn.get("connection", "ASSISTANT"),
+                    turn["answer"],
+                    pages=turn.get("pages", []),
+                )
+                detail = plain_label(turn.get("context", ""))
+                detail.setProperty("muted", True)
+                layout.addWidget(detail)
+            else:
+                layout.addWidget(plain_label("Reading your paper…"))
+        layout.addStretch()
+        old = self.scroll.takeWidget()
+        if old:
+            old.deleteLater()
+        self.scroll.setWidget(body)
+        QTimer.singleShot(0, self, self.scroll_bottom)
+        QTimer.singleShot(50, self, self.scroll_bottom)
+
+    def message(self, layout, role, text, quote=None, pages=None):
+        card = QFrame(objectName="userMessage" if role == "YOU" else "assistantMessage")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(12, 12, 12, 12)
+        name = plain_label(role)
+        name.setObjectName("messageRole")
+        header = QHBoxLayout()
+        header.addWidget(name, 1)
+        copy = QPushButton("Copy", objectName="copyMessage")
+        copy.setToolTip("Copy the original Markdown, including LaTeX")
+        copy.setAccessibleName("Copy message as Markdown")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        header.addWidget(copy)
+        box.addLayout(header)
+        if quote:
+            source = f"p. {quote['page']}" if quote.get("page") else "abstract"
+            excerpt = plain_label(f"“{quote['text']}”\n— {source}")
+            excerpt.setObjectName("messageQuote")
+            box.addWidget(excerpt)
+        content = ChatText()
+        content.setObjectName("chatText")
+        content.setAccessibleName(f"{role} message")
+        content.setText(text)
+        box.addWidget(content)
+        cited = sorted(set(int(n) for n in re.findall(r"\[p\.\s*(\d+)\]", text)))
+        allowed = set(pages or [])
+        if cited and allowed:
+            row = QHBoxLayout()
+            for page in [p for p in cited if p in allowed][:8]:
+                button = QPushButton(f"p. {page}")
+                button.setToolTip("Check this citation in the PDF")
+                button.clicked.connect(
+                    lambda _checked=False, p=page: self.page_requested.emit(p - 1)
+                )
+                row.addWidget(button)
+            row.addStretch()
+            box.addLayout(row)
+        layout.addWidget(card)
+
+    def scroll_bottom(self):
+        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
+
+    def update_controls(self):
+        busy = self.job is not None
+        self.send_button.setEnabled(bool(self.paper and self.connections) and not busy)
+        self.composer.setEnabled(bool(self.paper) and not busy)
+        self.models.setEnabled(not busy)
+        self.scope.setEnabled(not busy)
+        self.settings_button.setEnabled(not busy)
+        self.clear_button.setEnabled(bool(self.paper) and not busy)
+        self.quote_card.setEnabled(not busy)
+        self.stop_button.setVisible(busy)
+        self.send_button.setVisible(not busy)
+        if not self.connections:
+            self.status.setText("Add a Bedrock connection in Settings to start chatting.")
+
+    def send(self):
+        if self.job or not self.paper:
+            return
+        question = self.composer.toPlainText().strip()
+        connection = self.current_connection()
+        if not question:
+            return
+        if len(question) > 12_000:
+            self.status.setText("Please keep your question under 12,000 characters.")
+            return
+        if not connection:
+            self.settings_requested.emit()
+            return
+        try:
+            connection = replace(connection)
+            secrets = self.store.credentials(connection)
+        except ChatError as error:
+            self.status.setText(str(error))
+            return
+        path = self.paper.path
+        quote = dict(self.quote) if self.quote else None
+        scope = self.scope.currentText()
+        history = self.store.turns(path) if scope != "Selection only" else []
+        password = self.password_provider(path)
+        pending = {
+            "question": question,
+            "quote": quote,
+            "connection": connection.name,
+            "model": connection.model,
+        }
+
+        def run(cancelled):
+            passages, description = extract_context(
+                path, question, scope, quote, cancelled, password
+            )
+            if cancelled.is_set():
+                raise ChatError("Cancelled")
+            body = request_body(connection, question, passages, quote, history)
+            answer, usage = bedrock_reply(connection, secrets, body)
+            warm_markdown(answer, cancelled)
+            pages = {passage["page"] for passage in passages}
+            if quote and quote.get("page"):
+                pages.add(quote["page"])
+            # Prior turns can refer to previously provided pages, too.
+            for turn in history[-8:]:
+                pages.update(turn.get("pages", []))
+            return {
+                **pending,
+                "answer": answer,
+                "context": description,
+                "pages": sorted(pages),
+                "usage": usage,
+            }
+
+        self.pending = (path, pending)
+        self.job = Job(run)
+        self.job.signals.done.connect(self.finished)
+        self.update_controls()
+        self.status.setText("Preparing paper text and waiting for the model…")
+        self.render(pending)
+        QThreadPool.globalInstance().start(self.job)
+
+    def stop(self):
+        if self.job:
+            self.job.cancelled.set()
+            self.status.setText("Stopping… waiting for the current request to return.")
+            self.stop_button.setEnabled(False)
+
+    def finished(self, result, error):
+        path, _pending = self.pending
+        cancelled = self.job.cancelled.is_set()
+        self.job = None
+        self.pending = None
+        self.stop_button.setEnabled(True)
+        current = self.paper and self.paper.path == path
+        if not error and not cancelled:
+            self.store.append(path, result)
+            self.drafts.pop(path, None)
+            if current:
+                self.composer.clear()
+                self.quote = None
+                self.show_quote()
+                self.status.setText(result["context"])
+        elif current:
+            self.status.setText(
+                "Stopped. Your question is ready to edit or retry."
+                if cancelled or error == "Cancelled"
+                else error
+            )
+        self.render()
+        self.update_controls()
+        self.idle.emit()
+
+    def clear_chat(self):
+        if (
+            self.paper
+            and not self.job
+            and QMessageBox.question(
+                self,
+                "Clear this conversation?",
+                "Delete this paper's saved chat history from this device?",
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.store.clear(self.paper.path)
+            self.render()
+            self.status.clear()

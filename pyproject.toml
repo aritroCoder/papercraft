@@ -4,11 +4,21 @@ build-backend = "hatchling.build"
 
 [project]
 name = "papercraft"
-version = "0.1.0"
+version = "0.0.1-rc1"
 description = "A quiet, native desktop library for research papers."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
-dependencies = ["PySide6-Essentials>=6.12,<6.13", "PySide6-Pdf>=6.12,<6.13", "pypdf>=6,<7"]
+dependencies = [
+    "PySide6-Essentials>=6.12,<6.13",
+    "PySide6-Pdf>=6.12,<6.13",
+    "boto3>=1.44.2",
+    "httpx>=0.28.1",
+    "keyring>=25.7.0",
+    "markdown-it-py>=4,<5",
+    "mdit-py-plugins>=0.5,<0.6",
+    "mini-racer>=0.14,<0.15",
+    "pypdf[crypto]>=6,<7",
+]
 
 [project.gui-scripts]
 papercraft = "papercraft.app:main"

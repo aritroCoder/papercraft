@@ -6,7 +6,30 @@ import sys
 from importlib.metadata import distribution
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def runtime_distributions():
+    pending = [("papercraft", frozenset())]
+    visited = set()
+    found = {}
+    while pending:
+        name, extras = pending.pop()
+        key = (name.lower().replace("_", "-"), extras)
+        if key in visited:
+            continue
+        visited.add(key)
+        dist = distribution(name)
+        found[dist.metadata["Name"]] = dist
+        for raw in dist.requires or []:
+            requirement = Requirement(raw)
+            if requirement.marker is None or any(
+                requirement.marker.evaluate({"extra": extra}) for extra in {"", *extras}
+            ):
+                pending.append((requirement.name, frozenset(requirement.extras)))
+    return found
 
 
 def prepare_assets():
@@ -33,8 +56,7 @@ def prepare_assets():
     # Preserve license files supplied with all installed runtime distributions.
     licenses = ROOT / "build" / "licenses"
     licenses.mkdir(parents=True, exist_ok=True)
-    for name in ("pypdf", "PySide6-Essentials", "PySide6-Pdf", "shiboken6"):
-        dist = distribution(name)
+    for name, dist in runtime_distributions().items():
         for entry in dist.files or []:
             if any(word in str(entry).lower() for word in ("license", "copying", "notice")):
                 source = Path(dist.locate_file(entry))

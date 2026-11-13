@@ -1,5 +1,36 @@
 # Papercraft design previews
 
+## Paper chat and AI settings
+
+Open [paper-chat.html](paper-chat.html) directly in a browser. This self-contained
+gallery previews the new features in **Fieldnotes, Margin, Moss, Prism, and Still**.
+Each theme includes three interactive views:
+
+- **Reading + chat:** toggle the chat sidebar, draft questions, view scripted
+  responses, follow page citations, switch connections, and start a new chat.
+- **Select & ask:** select any text in the sample paper or use the highlighted
+  example. “Add to chat” attaches the passage and page reference without sending
+  it. Edit the question, remove the quote, or send it to see a sample response.
+- **AI settings:** configure multiple example Bedrock connections, choose API-key,
+  AWS-profile, or access-key authentication, select a sample model, or enter a
+  custom model ID, inference-profile ID, or deployment ARN. Advanced parameters
+  and paper-context controls are also included.
+
+No requests are sent, credentials are not persisted, and replies are scripted.
+Use dummy credentials. All state is reset on reload. These changes are design
+previews; the native Qt app is unchanged.
+
+The model catalog is illustrative, not a current list from an AWS account.
+Implementation should discover accessible models/profiles and validate their
+chat capabilities, authentication, and region. Any provider can be represented
+by an editable model/deployment identifier, but not every Bedrock model supports
+the same chat API. Relevant AWS references:
+[API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html),
+[model and deployment identifiers](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html),
+[API compatibility](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html).
+
+## Original design exploration
+
 Open `index.html` directly in a browser. No build, server, dependencies, or network connection is needed.
 
 The gallery contains ten interactive directions for a future cross-platform desktop app:

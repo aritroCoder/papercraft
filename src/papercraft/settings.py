@@ -1,0 +1,385 @@
+"""Native model connection settings. Credential values never enter QSettings or SQLite."""
+
+from dataclasses import replace
+
+from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
+
+
+def plain_label(text):
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+class ConnectionSettings(QDialog):
+    changed = Signal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.connection = None
+        self.job = None
+        self.close_result = None
+        self.setWindowTitle("Settings · AI connections")
+        self.resize(850, 760)
+        self.setMinimumSize(660, 550)
+        layout = QVBoxLayout(self)
+        title = plain_label("AI connections")
+        title.setObjectName("chatTitle")
+        layout.addWidget(title)
+        layout.addWidget(
+            plain_label(
+                "Connect to AWS Bedrock. Credentials stay in your OS credential store "
+                "or this session."
+            )
+        )
+        split = QSplitter()
+        layout.addWidget(split, 1)
+        sidebar = QWidget()
+        left = QVBoxLayout(sidebar)
+        left.setContentsMargins(0, 12, 12, 0)
+        self.connections = QListWidget()
+        self.connections.setAccessibleName("Saved AI connections")
+        self.connections.currentRowChanged.connect(self.select_connection)
+        left.addWidget(self.connections)
+        add = QPushButton("+ New connection")
+        add.clicked.connect(self.new_connection)
+        left.addWidget(add)
+        self.delete_button = QPushButton("Delete connection")
+        self.delete_button.clicked.connect(self.delete_connection)
+        left.addWidget(self.delete_button)
+        split.addWidget(sidebar)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.form_widget = QWidget()
+        form = QFormLayout(self.form_widget)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setVerticalSpacing(14)
+        self.name = QLineEdit()
+        form.addRow("Connection name", self.name)
+        self.region = QLineEdit()
+        form.addRow("AWS region", self.region)
+        self.auth = QComboBox()
+        self.auth.addItem("AWS profile / credential chain", "profile")
+        self.auth.addItem("Bedrock API key", "api_key")
+        self.auth.addItem("AWS access keys", "access_keys")
+        self.auth.currentIndexChanged.connect(self.auth_changed)
+        form.addRow("Authentication", self.auth)
+        self.profile = QLineEdit()
+        self.profile.setPlaceholderText("Leave blank for AWS default credentials")
+        form.addRow("AWS profile", self.profile)
+        self.secret_fields = {}
+        for key, title in [
+            ("api_key", "Bedrock API key"),
+            ("access_key", "Access key ID"),
+            ("secret_key", "Secret access key"),
+            ("session_token", "Session token"),
+        ]:
+            field = QLineEdit()
+            field.setAccessibleName(title)
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            field.setPlaceholderText(
+                "Leave all blank to keep; otherwise replace the full credential set"
+            )
+            self.secret_fields[key] = field
+            form.addRow(title, field)
+        self.session_only = QCheckBox("Use credentials for this session only")
+        form.addRow("", self.session_only)
+        self.model = QComboBox()
+        self.model.setEditable(True)
+        self.model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.model.lineEdit().setPlaceholderText("Model ID, inference-profile ID or ARN")
+        form.addRow("Model / deployment", self.model)
+        self.discover_button = QPushButton("Load region’s model catalog")
+        self.discover_button.clicked.connect(self.discover)
+        form.addRow("", self.discover_button)
+        form.addRow(
+            plain_label(
+                "Any provider supported by Bedrock Converse. Paste the exact ID from your AWS "
+                "deployment; access and availability depend on your account and region."
+            )
+        )
+        self.scope = QComboBox()
+        self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
+        form.addRow("Default context", self.scope)
+        self.temperature = QDoubleSpinBox()
+        self.temperature.setRange(-0.1, 1)
+        self.temperature.setSpecialValueText("Model default")
+        self.temperature.setSingleStep(0.1)
+        form.addRow("Temperature", self.temperature)
+        self.max_tokens = QSpinBox()
+        self.max_tokens.setRange(1, 65536)
+        self.max_tokens.setSingleStep(256)
+        form.addRow("Max output tokens", self.max_tokens)
+        self.additional = QPlainTextEdit()
+        self.additional.setMinimumHeight(75)
+        self.additional.setMaximumHeight(130)
+        self.additional.setAccessibleName("Additional model request fields as JSON")
+        form.addRow("Model parameters (JSON)", self.additional)
+        form.addRow(
+            plain_label(
+                "Model-specific fields pass to additionalModelRequestFields. Some models require "
+                "different output limits or sampling parameters. Test sends a small request to AWS "
+                "and may incur inference charges; no paper text is included."
+            )
+        )
+        scroll.setWidget(self.form_widget)
+        split.addWidget(scroll)
+        split.setSizes([220, 570])
+        self.status = plain_label("")
+        self.status.setAccessibleName("Connection status")
+        layout.addWidget(self.status)
+        buttons = QHBoxLayout()
+        self.test_button = QPushButton("Save && test connection")
+        self.test_button.clicked.connect(self.test_connection)
+        buttons.addWidget(self.test_button)
+        buttons.addStretch()
+        self.save_button = QPushButton("Save", objectName="primary")
+        self.save_button.clicked.connect(self.save)
+        buttons.addWidget(self.save_button)
+        self.close_button = QPushButton("Done")
+        self.close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.close_button)
+        layout.addLayout(buttons)
+        self.form = form
+        self.refresh()
+
+    def refresh(self, selected=""):
+        self.rows = self.store.connections()
+        self.connections.blockSignals(True)
+        self.connections.clear()
+        for connection in self.rows:
+            self.connections.addItem(connection.name)
+        index = next((i for i, c in enumerate(self.rows) if c.id == selected), 0)
+        self.connections.setCurrentRow(index if self.rows else -1)
+        self.connections.blockSignals(False)
+        self.load(self.rows[index] if self.rows else Connection())
+
+    def select_connection(self, index):
+        if 0 <= index < len(self.rows):
+            self.load(self.rows[index])
+
+    def new_connection(self):
+        self.connections.setCurrentRow(-1)
+        self.load(Connection())
+        self.name.setFocus()
+        self.name.selectAll()
+
+    def load(self, connection):
+        self.connection = replace(connection)
+        self.name.setText(connection.name)
+        self.region.setText(connection.region)
+        self.auth.setCurrentIndex(self.auth.findData(connection.auth))
+        self.profile.setText(connection.profile)
+        self.model.setCurrentText(connection.model)
+        self.scope.setCurrentText(connection.scope)
+        self.temperature.setValue(
+            connection.temperature if connection.temperature is not None else -0.1
+        )
+        self.max_tokens.setValue(connection.max_tokens)
+        self.additional.setPlainText(connection.additional)
+        for field in self.secret_fields.values():
+            field.clear()
+        self.session_only.setChecked(connection.session_only)
+        self.delete_button.setEnabled(bool(connection.id))
+        self.status.clear()
+        self.auth_changed()
+
+    def auth_changed(self):
+        auth = self.auth.currentData()
+        if not hasattr(self, "form"):
+            return
+        self.form.setRowVisible(self.profile, auth == "profile")
+        for key, field in self.secret_fields.items():
+            show = (auth == "api_key" and key == "api_key") or (
+                auth == "access_keys" and key != "api_key"
+            )
+            self.form.setRowVisible(field, show)
+        self.form.setRowVisible(self.session_only, auth != "profile")
+
+    def form_connection(self):
+        return Connection(
+            id=self.connection.id,
+            name=self.name.text(),
+            region=self.region.text(),
+            auth=self.auth.currentData(),
+            profile=self.profile.text(),
+            model=self.model.currentText(),
+            scope=self.scope.currentText(),
+            temperature=self.temperature.value() if self.temperature.value() >= 0 else None,
+            max_tokens=self.max_tokens.value(),
+            additional=self.additional.toPlainText(),
+            session_only=self.session_only.isChecked() and self.auth.currentData() != "profile",
+        )
+
+    def form_secrets(self, connection):
+        keys = {
+            "api_key": ["api_key"],
+            "access_keys": ["access_key", "secret_key", "session_token"],
+        }.get(connection.auth, [])
+        secrets = {key: self.secret_fields[key].text().strip() for key in keys}
+        if keys and (
+            not connection.id or any(secrets.values()) or connection.auth != self.connection.auth
+        ):
+            return secrets
+        return None
+
+    def save(self):
+        connection = self.form_connection()
+        try:
+            secrets = self.form_secrets(connection)
+            changed = secrets is not None
+            if changed:
+                supplied = secrets
+            elif connection.auth != "profile" and (
+                connection.session_only != self.connection.session_only
+            ):
+                supplied = self.store.credentials(self.connection)
+            else:
+                supplied = None
+            self.store.save_connection(connection, supplied, connection.session_only)
+        except ChatError as error:
+            self.status.setText(str(error))
+            return False
+        self.refresh(connection.id)
+        self.status.setText(
+            "Connection saved."
+            + (" Credentials will be cleared when you quit." if connection.session_only else "")
+        )
+        self.changed.emit()
+        return True
+
+    def delete_connection(self):
+        if not self.connection.id:
+            return
+        if (
+            QMessageBox.question(
+                self, "Delete connection?", "Remove this connection and its stored credentials?"
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        try:
+            self.store.delete_connection(self.connection)
+        except ChatError as error:
+            self.status.setText(str(error))
+            return
+        self.refresh()
+        self.changed.emit()
+
+    def discover(self):
+        if self.job:
+            return
+        connection = self.form_connection()
+        try:
+            connection.validate(require_model=False)
+            secrets = self.form_secrets(connection)
+            if secrets is None:
+                secrets = self.store.credentials(connection)
+        except ChatError as error:
+            self.status.setText(str(error))
+            return
+        self.job = Job(lambda _cancel: discover_models(connection, secrets))
+        self.job.signals.done.connect(self.catalog_done)
+        self.set_busy(True)
+        self.status.setText("Loading this region’s text model catalog…")
+        QThreadPool.globalInstance().start(self.job)
+
+    def catalog_done(self, result, error):
+        self.job = None
+        self.set_busy(False)
+        if self.close_result is not None:
+            self.done(self.close_result)
+            return
+        if error:
+            self.status.setText(
+                error + " You can still enter a model or inference-profile ID manually."
+            )
+            return
+        current = self.model.currentText()
+        self.model.clear()
+        for model, provider in result:
+            self.model.addItem(model)
+            self.model.setItemData(self.model.count() - 1, provider, Qt.ItemDataRole.ToolTipRole)
+        if current:
+            self.model.setCurrentText(current)
+        self.status.setText(
+            "Catalog loaded. Choose a Converse-compatible model and Save. "
+            "For a deployment, enter its inference-profile ID or ARN."
+        )
+
+    def set_busy(self, busy):
+        self.form_widget.setEnabled(not busy)
+        self.connections.parentWidget().setEnabled(not busy)
+        self.test_button.setEnabled(not busy)
+        self.save_button.setEnabled(not busy)
+        self.close_button.setEnabled(not busy)
+
+    def test_connection(self):
+        if self.job or not self.save():
+            return
+        connection = replace(self.connection)
+        try:
+            secrets = self.store.credentials(connection)
+        except ChatError as error:
+            self.status.setText(str(error))
+            return
+        body = {
+            "messages": [{"role": "user", "content": [{"text": "Reply with OK."}]}],
+            "inferenceConfig": {
+                "maxTokens": connection.max_tokens,
+                **(
+                    {"temperature": connection.temperature}
+                    if connection.temperature is not None
+                    else {}
+                ),
+            },
+        }
+        import json
+
+        extra = json.loads(connection.additional)
+        if extra:
+            body["additionalModelRequestFields"] = extra
+        self.job = Job(lambda _cancel: bedrock_reply(connection, secrets, body))
+        self.job.signals.done.connect(self.test_done)
+        self.set_busy(True)
+        self.status.setText("Testing connection…")
+        QThreadPool.globalInstance().start(self.job)
+
+    def test_done(self, result, error):
+        self.job = None
+        self.set_busy(False)
+        self.status.setText(error or "Connected. This model responded successfully.")
+        if self.close_result is not None:
+            self.done(self.close_result)
+
+    def done(self, result):
+        if self.job:
+            self.close_result = result
+            self.job.cancelled.set()
+            self.status.setText("Finishing the connection test before closing…")
+            return
+        super().done(result)

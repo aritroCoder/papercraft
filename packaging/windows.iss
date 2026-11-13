@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.0.1-rc1"
+#endif
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric "0.0.1"
 #endif
 #define ProjectRoot AddBackslash(SourcePath) + ".."
 
@@ -7,6 +10,8 @@
 AppId={{B617D7C3-6F04-4797-85CF-08DC5FB1C344}
 AppName=Papercraft
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
+VersionInfoTextVersion={#AppVersion}
 AppPublisher=Papercraft contributors
 AppPublisherURL=https://github.com/aritroCoder/papercraft
 DefaultDirName={localappdata}\Programs\Papercraft

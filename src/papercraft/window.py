@@ -32,10 +32,13 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft import __version__
+from papercraft.ai import ChatStore
+from papercraft.chat import ChatPanel
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
 from papercraft.reader import Reader
+from papercraft.settings import ConnectionSettings
 from papercraft.themes import THEMES, apply_theme
 from papercraft.widgets import ReadingText
 
@@ -127,10 +130,11 @@ class PaperDelegate(QStyledItemDelegate):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, library: Library, settings: QSettings, auto_index=True):
+    def __init__(self, library: Library, settings: QSettings, auto_index=True, chat_store=None):
         super().__init__()
         self.library = library
         self.settings = settings
+        self.chat_store = chat_store if chat_store is not None else ChatStore(library)
         self.theme = THEMES.get(settings.value("theme", "Fieldnotes"), THEMES["Fieldnotes"])
         self.root = str(settings.value("folder", ""))
         self.current: Paper | None = None
@@ -155,6 +159,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(settings.value("geometry"))
         if settings.contains("splitter"):
             self.splitter.restoreState(settings.value("splitter"))
+        if settings.contains("chat/splitter"):
+            self.reading_splitter.restoreState(settings.value("chat/splitter"))
+        self.chat_button.setChecked(settings.value("chat/visible", False, type=bool))
         self.sidebar.setVisible(settings.value("sidebar", True, type=bool))
         self.sidebar_action.setChecked(self.sidebar.isVisibleTo(self))
         if self.root:
@@ -269,9 +276,26 @@ class MainWindow(QMainWindow):
         self.theme_picker.setToolTip("Reading theme")
         self.theme_picker.currentTextChanged.connect(self.set_theme)
         row.addWidget(self.theme_picker)
+        self.chat_button = QPushButton("Chat")
+        self.chat_button.setCheckable(True)
+        self.chat_button.setAccessibleName("Toggle Ask Anything sidebar")
+        self.chat_button.toggled.connect(self.toggle_chat)
+        row.addWidget(self.chat_button)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.clicked.connect(self.open_settings)
+        row.addWidget(self.settings_button)
         main_layout.addWidget(bar)
+        self.reading_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.reading_splitter.setChildrenCollapsible(False)
+        self.reading_splitter.setHandleWidth(1)
+        main_layout.addWidget(self.reading_splitter, 1)
+        document_workspace = QWidget()
+        document_layout = QVBoxLayout(document_workspace)
+        document_layout.setContentsMargins(0, 0, 0, 0)
+        document_layout.setSpacing(0)
+        self.reading_splitter.addWidget(document_workspace)
         self.stack = QStackedWidget()
-        main_layout.addWidget(self.stack, 1)
+        document_layout.addWidget(self.stack, 1)
         self.empty = QWidget()
         empty_layout = QVBoxLayout(self.empty)
         empty_layout.setContentsMargins(65, 50, 65, 50)
@@ -282,7 +306,7 @@ class MainWindow(QMainWindow):
         empty_layout.addWidget(self.empty_title)
         self.empty_message = label(
             "Choose the folder where you keep your PDFs. Papercraft will organize your papers "
-            "and bring their abstracts into view.\n\nEverything stays on your computer.",
+            "and bring their abstracts into view.\n\nIndexing and reading work entirely offline.",
             muted=True,
             wrap=True,
         )
@@ -327,6 +351,8 @@ class MainWindow(QMainWindow):
         self.abstract_layout.addWidget(label("ABSTRACT", "sectionLabel"))
         self.abstract_label = ReadingText()
         self.abstract_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.abstract_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.abstract_label.customContextMenuRequested.connect(self.abstract_menu)
         self.abstract_layout.addWidget(self.abstract_label)
         self.extraction_note = label("", muted=True, wrap=True)
         self.abstract_layout.addWidget(self.extraction_note)
@@ -350,6 +376,7 @@ class MainWindow(QMainWindow):
         self.reader = Reader()
         self.reader.back.connect(self.show_abstract)
         self.reader.page_changed.connect(self.save_page)
+        self.reader.quote_selected.connect(self.add_to_chat)
         self.stack.addWidget(self.reader)
         self.notes_panel = QWidget()
         notes_layout = QVBoxLayout(self.notes_panel)
@@ -363,13 +390,73 @@ class MainWindow(QMainWindow):
         self.notes_edit.textChanged.connect(self.notes_timer.start)
         notes_layout.addWidget(self.notes_edit)
         self.notes_panel.hide()
-        main_layout.addWidget(self.notes_panel)
+        document_layout.addWidget(self.notes_panel)
+        self.chat = ChatPanel(self.chat_store, self.settings, self.paper_password)
+        self.chat.settings_requested.connect(self.open_settings)
+        self.chat.close_requested.connect(lambda: self.chat_button.setChecked(False))
+        self.chat.page_requested.connect(self.open_citation)
+        self.chat.idle.connect(self.chat_idle)
+        self.reading_splitter.addWidget(self.chat)
+        self.reading_splitter.setStretchFactor(0, 1)
+        self.reading_splitter.setSizes([650, 360])
+        self.chat.hide()
         self.splitter.addWidget(main)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([285, 895])
         self.statusBar().showMessage("Ready")
 
+    def toggle_chat(self, visible):
+        self.chat.setVisible(visible)
+        self.settings.setValue("chat/visible", visible)
+        if visible:
+            if self.width() < 1150:
+                self.resize(1250, self.height())
+            self.chat.composer.setFocus()
+
+    def open_settings(self):
+        dialog = ConnectionSettings(self.chat_store, self)
+        dialog.changed.connect(self.chat.refresh_connections)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def paper_password(self, path):
+        return self.reader.document.password() if self.reader.path == path else ""
+
+    def add_to_chat(self, text, page=0):
+        self.chat_button.setChecked(True)
+        self.chat.attach_quote(text, page)
+
+    def abstract_menu(self, position):
+        menu = self.abstract_label.createStandardContextMenu()
+        menu.addSeparator()
+        action = menu.addAction("Add to chat")
+        selection = self.abstract_label.textCursor().selectedText().replace("\u2029", "\n")
+        action.setEnabled(bool(selection))
+        action.triggered.connect(lambda: self.add_to_chat(selection))
+        menu.exec(self.abstract_label.mapToGlobal(position))
+        menu.deleteLater()
+
+    def open_citation(self, page):
+        if self.current:
+            if self.reader.path != self.current.path:
+                self.read_paper()
+            else:
+                self.stack.setCurrentWidget(self.reader)
+            self.reader.jump(page)
+
+    def chat_idle(self):
+        if self.closing:
+            self.close()
+
     def build_menu(self):
+        settings_action = QAction("AI settings…", self)
+        settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        settings_action.triggered.connect(self.open_settings)
+        self.addAction(settings_action)
+        chat_action = QAction("Toggle chat", self)
+        chat_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        chat_action.triggered.connect(self.chat_button.toggle)
+        self.addAction(chat_action)
         menu = self.menuBar().addMenu("&File")
         self.open_action = QAction("Choose &folder…", self)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
@@ -383,6 +470,9 @@ class MainWindow(QMainWindow):
         self.rebuild_action.triggered.connect(lambda: self.start_index(force=True))
         menu.addAction(self.rebuild_action)
         menu.addSeparator()
+        settings_action.setMenuRole(QAction.MenuRole.PreferencesRole)
+        menu.addAction(settings_action)
+        menu.addSeparator()
         quit_action = QAction("&Quit", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
@@ -393,6 +483,7 @@ class MainWindow(QMainWindow):
         self.sidebar_action.setShortcut(QKeySequence("Ctrl+B"))
         self.sidebar_action.triggered.connect(self.toggle_sidebar)
         view.addAction(self.sidebar_action)
+        view.addAction(chat_action)
         search = QAction("&Find", self)
         search.setShortcut(QKeySequence.StandardKey.Find)
         search.triggered.connect(self.focus_search)
@@ -416,7 +507,8 @@ class MainWindow(QMainWindow):
                 "About Papercraft",
                 f"Papercraft {__version__}\n\nA quiet, native library for research papers.\n"
                 "Built with Qt Widgets, Qt PDF, and pypdf.\n"
-                "No accounts, uploads, or browser runtime.\n\n"
+                "Local reading with optional AWS Bedrock chat.\n"
+                "Chat sends selected context to your configured model.\n\n"
                 "PDF metadata varies; image-only papers require external OCR.\n"
                 "Third-party license notices are included with the distribution.",
             )
@@ -575,9 +667,7 @@ class MainWindow(QMainWindow):
             self.current = None
         self.populate(preferred=path)
         self.library_status.setText(f"{len(self.all_papers)} PDFs · stored locally")
-        if not self.all_papers:
-            self.save_notes()
-            self.current = None
+        if self.current is None:
             self.update_empty()
 
     def populate(self, *_args, preferred=""):
@@ -644,6 +734,7 @@ class MainWindow(QMainWindow):
         self.reader.close_document()
         paper = item.data(Qt.ItemDataRole.UserRole)
         self.current = self.library.get(paper.path) or paper
+        self.chat.set_paper(self.current)
         self.settings.setValue("lastPaper", paper.path)
         self.notes_edit.blockSignals(True)
         self.notes_edit.setPlainText(self.current.notes)
@@ -685,12 +776,24 @@ class MainWindow(QMainWindow):
         )
 
     def update_empty(self):
+        self.chat.set_paper(None)
         self.reader.close_document()
         self.stack.setCurrentWidget(self.empty)
         self.bookmark_button.setEnabled(False)
+        self.bookmark_button.setChecked(False)
+        self.read_button.setEnabled(False)
         self.notes_button.setEnabled(False)
         self.notes_button.setChecked(False)
-        if self.root:
+        self.notes_timer.stop()
+        self.notes_edit.blockSignals(True)
+        self.notes_edit.clear()
+        self.notes_edit.blockSignals(False)
+        if self.all_papers:
+            self.empty_title.setText("No matching papers.")
+            self.empty_message.setText(
+                "Clear the search or saved-papers filter to choose another paper."
+            )
+        elif self.root:
             self.empty_title.setText("Your next discovery\nstarts here.")
             self.empty_message.setText(
                 "No indexed PDFs yet. Add papers to this folder and refresh, "
@@ -754,6 +857,12 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
+        if self.chat.job:
+            self.closing = True
+            self.chat.stop()
+            self.statusBar().showMessage("Finishing the active AI request before closing…")
+            event.ignore()
+            return
         if self.worker:
             self.closing = True
             self.cancel_index()
@@ -763,5 +872,6 @@ class MainWindow(QMainWindow):
         self.reader.close_document()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())
+        self.settings.setValue("chat/splitter", self.reading_splitter.saveState())
         self.settings.sync()
         event.accept()

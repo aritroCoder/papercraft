@@ -19,6 +19,26 @@ replacement libraries. No Qt WebEngine or browser renderer is used.
   and [PDFium's license](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE).
 - **pypdf**: BSD-3-Clause. [Source](https://github.com/py-pdf/pypdf).
   Its license is copied from the installed distribution into packaged builds.
+- **Boto3 / Botocore / s3transfer / JMESPath**: AWS SDK and JSON querying dependencies.
+  [Boto3 source](https://github.com/boto/boto3),
+  [Botocore source](https://github.com/boto/botocore).
+- **HTTPX / httpcore / AnyIO / h11 / certifi / idna**: HTTP transport and TLS support.
+  [HTTPX source](https://github.com/encode/httpx).
+- **keyring and platform backends**: native credential storage and supporting libraries.
+  [Source](https://github.com/jaraco/keyring).
+- **cryptography / cffi**: encrypted PDF support and platform cryptographic bindings.
+  [Source](https://github.com/pyca/cryptography).
+  Installed runtime dependencies and their license/notice files are collected
+  recursively into `licenses/` when packaging.
+- **markdown-it-py / mdit-py-plugins / mdurl**: Markdown parsing and extensions.
+  [Source](https://github.com/executablebooks/markdown-it-py).
+- **MathJax 3.2.2**: Apache-2.0. Bundled offline TeX-to-SVG code and font paths.
+  [Source](https://github.com/mathjax/MathJax-src/tree/3.2.2).
+  The license is included as `licenses/MathJax-LICENSE.txt`; build source and
+  locked dependencies are in `tools/math-renderer/`.
+- **MiniRacer / V8 / ICU**: isolated JavaScript execution for mathematical typesetting.
+  [MiniRacer source](https://github.com/bpcreech/PyMiniRacer).
+  Runtime license and third-party notice files are copied from the installed distribution.
 - **Python**: Python Software Foundation License.
   [Source and license](https://www.python.org/downloads/source/).
 - **PyInstaller bootloader**: GPL-2.0 with the PyInstaller exception permitting
