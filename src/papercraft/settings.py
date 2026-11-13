@@ -4,11 +4,13 @@ from dataclasses import replace
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
-    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -17,13 +19,19 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
+from papercraft.chrome import TitleBar, WindowResize
+from papercraft.themes import THEMES
+from papercraft.widgets import ComboBox as QComboBox
+from papercraft.widgets import ThemeCard
 
 
 def plain_label(text):
@@ -36,18 +44,57 @@ def plain_label(text):
 class ConnectionSettings(QDialog):
     changed = Signal()
 
-    def __init__(self, store, parent=None):
+    def __init__(self, store, parent=None, page="connections"):
         super().__init__(parent)
         self.store = store
         self.connection = None
         self.job = None
         self.close_result = None
-        self.setWindowTitle("Settings · AI connections")
-        self.resize(850, 760)
-        self.setMinimumSize(660, 550)
-        layout = QVBoxLayout(self)
-        title = plain_label("AI connections")
-        title.setObjectName("chatTitle")
+        self.setWindowTitle("Papercraft · Settings")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        self.resize(1000, 780)
+        self.setMinimumSize(820, 620)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(1, 1, 1, 1)
+        outer.setSpacing(0)
+        self.setObjectName("settingsWindow")
+        self.title_bar = TitleBar(self, "Papercraft · Settings", controls=False)
+        self.title_bar.subtitle.setText("Make yourself at home")
+        self.title_bar.menu_button.setEnabled(False)
+        outer.addWidget(self.title_bar)
+        self.resize_controller = WindowResize(self)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        outer.addLayout(body, 1)
+        nav = QFrame(objectName="settingsNav")
+        nav.setFixedWidth(205)
+        nav_layout = QVBoxLayout(nav)
+        nav_layout.setContentsMargins(18, 25, 18, 18)
+        nav_layout.setSpacing(12)
+        heading = plain_label("Settings")
+        heading.setObjectName("chatTitle")
+        nav_layout.addWidget(heading)
+        nav_layout.addSpacing(16)
+        self.appearance_button = QPushButton("Appearance", objectName="settingsNavButton")
+        self.connections_button = QPushButton("AI connections", objectName="settingsNavButton")
+        for button in (self.appearance_button, self.connections_button):
+            button.setCheckable(True)
+            nav_layout.addWidget(button)
+        self.appearance_button.clicked.connect(lambda: self.show_page("appearance"))
+        self.connections_button.clicked.connect(lambda: self.show_page("connections"))
+        body.addWidget(nav)
+        self.pages = QStackedWidget()
+        body.addWidget(self.pages, 1)
+        connections_page = QWidget()
+        self.pages.addWidget(connections_page)
+        layout = QVBoxLayout(connections_page)
+        layout.setContentsMargins(32, 28, 32, 22)
+        layout.setSpacing(18)
+        eyebrow = plain_label("YOUR MODEL. YOUR WORKSPACE.")
+        eyebrow.setObjectName("eyebrow")
+        layout.addWidget(eyebrow)
+        title = plain_label("Bring your own intelligence.")
+        title.setObjectName("settingsTitle")
         layout.addWidget(title)
         layout.addWidget(
             plain_label(
@@ -58,8 +105,12 @@ class ConnectionSettings(QDialog):
         split = QSplitter()
         layout.addWidget(split, 1)
         sidebar = QWidget()
+        self.connections_sidebar = sidebar
         left = QVBoxLayout(sidebar)
-        left.setContentsMargins(0, 12, 12, 0)
+        left.setContentsMargins(0, 12, 0, 0)
+        section = plain_label("YOUR CONNECTIONS")
+        section.setObjectName("sectionLabel")
+        left.addWidget(section)
         self.connections = QListWidget()
         self.connections.setAccessibleName("Saved AI connections")
         self.connections.currentRowChanged.connect(self.select_connection)
@@ -70,14 +121,19 @@ class ConnectionSettings(QDialog):
         self.delete_button = QPushButton("Delete connection")
         self.delete_button.clicked.connect(self.delete_connection)
         left.addWidget(self.delete_button)
-        split.addWidget(sidebar)
+        nav_layout.addWidget(sidebar, 1)
+        self.nav_spacer = QWidget()
+        self.nav_spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        nav_layout.addWidget(self.nav_spacer, 1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.form_widget = QWidget()
         form = QFormLayout(self.form_widget)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setVerticalSpacing(14)
+        form.setVerticalSpacing(12)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        form.setContentsMargins(0, 8, 14, 16)
         self.name = QLineEdit()
         form.addRow("Connection name", self.name)
         self.region = QLineEdit()
@@ -166,6 +222,78 @@ class ConnectionSettings(QDialog):
         layout.addLayout(buttons)
         self.form = form
         self.refresh()
+        self.build_appearance()
+        self.show_page(page)
+        self.refresh_theme()
+
+    def build_appearance(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 30, 32, 24)
+        layout.setSpacing(15)
+        eyebrow = plain_label("A SPACE THAT FEELS LIKE YOU")
+        eyebrow.setObjectName("eyebrow")
+        layout.addWidget(eyebrow)
+        title = plain_label("Find your reading mood.")
+        title.setObjectName("settingsTitle")
+        layout.addWidget(title)
+        description = plain_label("Five quiet places to think. Choose a theme to make it yours.")
+        description.setProperty("muted", True)
+        layout.addWidget(description)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.theme_cards = {}
+        self.theme_group = QButtonGroup(self)
+        descriptions = [
+            "Warm paper & olive",
+            "Blue ink & marginalia",
+            "Forest green & ivory",
+            "Lilac & soft structure",
+            "Simple, open & quiet",
+        ]
+        for index, (name, theme) in enumerate(THEMES.items()):
+            card = ThemeCard(theme, descriptions[index])
+            card.clicked.connect(lambda checked=False, name=name: self.select_theme(name))
+            self.theme_group.addButton(card)
+            self.theme_cards[name] = card
+            grid.addWidget(card, index // 2, index % 2)
+        layout.addLayout(grid)
+        layout.addStretch()
+        footer = QHBoxLayout()
+        hint = plain_label("Your choice is saved automatically.")
+        hint.setProperty("muted", True)
+        footer.addWidget(hint, 1)
+        done = QPushButton("Back to paper", objectName="primary")
+        done.clicked.connect(self.accept)
+        footer.addWidget(done)
+        layout.addLayout(footer)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(page)
+        self.pages.addWidget(scroll)
+
+    def show_page(self, page):
+        appearance = page == "appearance"
+        self.pages.setCurrentIndex(1 if appearance else 0)
+        self.appearance_button.setChecked(appearance)
+        self.connections_button.setChecked(not appearance)
+        self.connections_sidebar.setVisible(not appearance)
+        self.nav_spacer.setVisible(appearance)
+
+    def select_theme(self, name):
+        parent = self.parentWidget()
+        if parent and hasattr(parent, "set_theme"):
+            parent.set_theme(name)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        parent = self.parentWidget()
+        theme = getattr(parent, "theme", THEMES["Fieldnotes"])
+        self.title_bar.set_theme(theme)
+        for name, card in self.theme_cards.items():
+            card.setChecked(name == theme.name)
+            card.update()
 
     def refresh(self, selected=""):
         self.rows = self.store.connections()

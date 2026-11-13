@@ -1,10 +1,10 @@
 """Native PDF viewer with document search, navigation, zoom, and password handling."""
 
-from PySide6.QtCore import QPointF, Signal
+from PySide6.QtCore import QMargins, QPointF, QSize, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -17,7 +17,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft.icons import icon
 from papercraft.pdf_selection import SelectablePdfView
+from papercraft.widgets import ComboBox as QComboBox
 
 
 class Reader(QWidget):
@@ -32,6 +34,9 @@ class Reader(QWidget):
         self.document = QPdfDocument(self)
         self.view = SelectablePdfView(self)
         self.view.add_to_chat.connect(self.quote_selected)
+        self.view.setFrameShape(QFrame.Shape.NoFrame)
+        self.view.setDocumentMargins(QMargins(24, 24, 24, 24))
+        self.view.setPageSpacing(20)
         self.view.setDocument(self.document)
         self.view.setPageMode(QPdfView.PageMode.MultiPage)
         self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
@@ -43,17 +48,20 @@ class Reader(QWidget):
         layout.setSpacing(0)
         bar = QFrame(objectName="readerbar")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(20, 12, 20, 12)
-        self.back_button = QPushButton("Back to abstract")
+        bar.setFixedHeight(48)
+        row.setContentsMargins(16, 5, 16, 5)
+        row.setSpacing(7)
+        self.back_button = QPushButton("Abstract", objectName="quietButton")
         self.back_button.clicked.connect(self.back)
         row.addWidget(self.back_button)
         row.addStretch()
-        self.previous = QPushButton("‹")
+        self.previous = QPushButton(objectName="iconButton")
         self.previous.setAccessibleName("Previous page")
         self.previous.setFixedWidth(36)
         self.previous.clicked.connect(lambda: self.jump(self.page.value() - 2))
         row.addWidget(self.previous)
         self.page = QSpinBox()
+        self.page.setFixedWidth(58)
         self.page.setRange(1, 1)
         self.page.setKeyboardTracking(False)
         self.page.setAccessibleName("Page number")
@@ -61,19 +69,29 @@ class Reader(QWidget):
         row.addWidget(self.page)
         self.total = QLabel("/ 0")
         row.addWidget(self.total)
-        self.next = QPushButton("›")
+        self.next = QPushButton(objectName="iconButton")
         self.next.setAccessibleName("Next page")
         self.next.setFixedWidth(36)
         self.next.clicked.connect(lambda: self.jump(self.page.value()))
         row.addWidget(self.next)
         row.addStretch()
         self.zoom = QComboBox()
+        self.zoom.setFixedWidth(124)
         self.zoom.setAccessibleName("PDF zoom")
         self.zoom.addItems(["Fit width", "Fit page", "75%", "100%", "125%", "150%", "200%"])
         self.zoom.currentTextChanged.connect(self.set_zoom)
         row.addWidget(self.zoom)
+        self.search_button = QPushButton(objectName="iconButton")
+        self.search_button.setFixedSize(30, 30)
+        self.search_button.setCheckable(True)
+        self.search_button.setAccessibleName("Find in paper")
+        self.search_button.setToolTip("Find in paper · Ctrl+F")
+        row.addWidget(self.search_button)
         layout.addWidget(bar)
-        search_row = QHBoxLayout()
+        self.search_panel = QFrame(objectName="readerbar")
+        search_row = QHBoxLayout(self.search_panel)
+        self.search_button.toggled.connect(self.search_panel.setVisible)
+        self.search_panel.hide()
         search_row.setContentsMargins(20, 10, 20, 10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find in this paper…")
@@ -95,12 +113,30 @@ class Reader(QWidget):
             lambda text, _page: self.add_quote.setEnabled(bool(text))
         )
         self.add_quote.clicked.connect(self.view.attach_selection)
-        search_row.addWidget(self.add_quote)
-        layout.addLayout(search_row)
+        row.addWidget(self.add_quote)
+        layout.addWidget(self.search_panel)
         layout.addWidget(self.view, 1)
         self.document.statusChanged.connect(self.document_status)
         self.view.pageNavigator().currentPageChanged.connect(self.current_page_changed)
         self.search_model.countChanged.connect(self.search_count_changed)
+
+    def set_theme(self, theme):
+        palette = self.view.palette()
+        for role in (QPalette.ColorRole.Dark, QPalette.ColorRole.Window, QPalette.ColorRole.Base):
+            palette.setColor(role, QColor(theme.background))
+        self.view.setPalette(palette)
+        for button, name in (
+            (self.previous, "left"),
+            (self.next, "right"),
+            (self.search_button, "search"),
+            (self.back_button, "left"),
+        ):
+            button.setIcon(icon(name, theme.muted))
+            button.setIconSize(QSize(14, 14))
+
+    def focus_search(self):
+        self.search_button.setChecked(True)
+        self.search.setFocus()
 
     def open(self, path: str, page: int = 0):
         self.close_document()

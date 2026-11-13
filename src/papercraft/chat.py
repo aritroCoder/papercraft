@@ -3,10 +3,9 @@
 import re
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QMessageBox,
@@ -19,8 +18,10 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.ai import ChatError, Job, bedrock_reply, extract_context, request_body
+from papercraft.icons import icon
 from papercraft.rich_text import ChatText, warm_markdown
 from papercraft.settings import plain_label
+from papercraft.widgets import ComboBox as QComboBox
 
 
 class Composer(QPlainTextEdit):
@@ -56,14 +57,21 @@ class ChatPanel(QWidget):
         self.setMinimumWidth(300)
         self.setMaximumWidth(560)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 23, 22, 18)
+        layout.setContentsMargins(18, 22, 18, 16)
         layout.setSpacing(14)
         row = QHBoxLayout()
         title = plain_label("Ask Anything")
         title.setObjectName("chatTitle")
         row.addWidget(title, 1)
-        close = QPushButton("×")
-        close.setFixedWidth(30)
+        self.clear_button = QPushButton(objectName="iconButton")
+        self.clear_button.setFixedSize(28, 28)
+        self.clear_button.setAccessibleName("New conversation")
+        self.clear_button.setToolTip("Clear chat")
+        self.clear_button.clicked.connect(self.clear_chat)
+        row.addWidget(self.clear_button)
+        close = QPushButton(objectName="iconButton")
+        self.close_button = close
+        close.setFixedSize(28, 28)
         close.setAccessibleName("Close chat")
         close.clicked.connect(self.close_requested)
         row.addWidget(close)
@@ -72,20 +80,22 @@ class ChatPanel(QWidget):
         self.paper_label.setObjectName("chatPaper")
         layout.addWidget(self.paper_label)
         row = QHBoxLayout()
-        self.models = QComboBox()
+        self.models = QComboBox(objectName="modelPicker")
         self.models.setMinimumWidth(60)
         self.models.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.models.setAccessibleName("Chat model connection")
         self.models.currentIndexChanged.connect(self.model_changed)
         row.addWidget(self.models, 1)
-        self.settings_button = QPushButton("Settings")
+        self.settings_button = QPushButton(objectName="iconButton")
+        self.settings_button.setFixedSize(30, 30)
+        self.settings_button.setAccessibleName("AI connections")
+        self.settings_button.setToolTip("AI connections")
         self.settings_button.clicked.connect(self.settings_requested)
         row.addWidget(self.settings_button)
         layout.addLayout(row)
-        self.scope = QComboBox()
+        self.scope = QComboBox(objectName="contextPicker")
         self.scope.setAccessibleName("Paper context sent to the model")
         self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
-        layout.addWidget(self.scope)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -107,37 +117,55 @@ class ChatPanel(QWidget):
         quote_layout.addWidget(self.quote_text)
         self.quote_card.hide()
         layout.addWidget(self.quote_card)
+        composer_card = QFrame(objectName="composerCard")
+        composer_layout = QVBoxLayout(composer_card)
+        composer_layout.setContentsMargins(12, 10, 12, 10)
+        composer_layout.setSpacing(6)
         self.composer = Composer()
+        self.composer.setObjectName("chatComposer")
         self.composer.setPlaceholderText("Ask about this paper…")
         self.composer.setAccessibleName("Question about the current paper")
-        self.composer.setMinimumHeight(80)
-        self.composer.setMaximumHeight(125)
+        self.composer.setMinimumHeight(60)
+        self.composer.setMaximumHeight(88)
+        composer_card.setMaximumHeight(145)
         self.composer.submitted.connect(self.send)
-        layout.addWidget(self.composer)
+        composer_layout.addWidget(self.composer)
+        layout.addWidget(composer_card)
         self.status = plain_label("")
         self.status.setAccessibleName("Chat status")
         self.status.setObjectName("chatStatus")
         layout.addWidget(self.status)
         row = QHBoxLayout()
-        self.clear_button = QPushButton("Clear chat")
-        self.clear_button.clicked.connect(self.clear_chat)
-        row.addWidget(self.clear_button)
-        row.addStretch()
+        row.addWidget(self.scope, 1)
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop)
         self.stop_button.hide()
         row.addWidget(self.stop_button)
-        self.send_button = QPushButton("Send", objectName="primary")
+        self.send_button = QPushButton(objectName="sendButton")
+        self.send_button.setAccessibleName("Send question")
+        self.send_button.setToolTip("Send · Enter")
+        self.send_button.setFixedSize(32, 30)
         self.send_button.clicked.connect(self.send)
         row.addWidget(self.send_button)
-        layout.addLayout(row)
+        composer_layout.addLayout(row)
         privacy = plain_label(
             "Send shares paper text and recent chat with your model. History is saved locally."
         )
         privacy.setProperty("muted", True)
+        privacy.setObjectName("chatPrivacy")
         layout.addWidget(privacy)
         self.refresh_connections()
         self.render()
+
+    def set_theme(self, theme):
+        for button, name in (
+            (self.close_button, "close"),
+            (self.clear_button, "plus"),
+            (self.settings_button, "settings"),
+        ):
+            button.setIcon(icon(name, theme.muted))
+            button.setIconSize(QSize(15, 15))
+        self.send_button.setIcon(icon("arrow", "#ffffff"))
 
     def refresh_connections(self):
         active = self.models.currentData() or self.settings.value("ai/connection", "")

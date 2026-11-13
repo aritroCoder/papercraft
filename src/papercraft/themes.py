@@ -105,6 +105,9 @@ def serif_family() -> str:
 
 def apply_theme(app: QApplication, theme: Theme):
     t = theme
+    if not app.property("papercraftFusion"):
+        app.setStyle("Fusion")
+        app.setProperty("papercraftFusion", True)
     palette = QPalette()
     for role, color in {
         QPalette.ColorRole.Window: t.background,
@@ -128,13 +131,75 @@ def apply_theme(app: QApplication, theme: Theme):
     palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(t.muted))
     app.setPalette(palette)
     font = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    available = set(QFontDatabase.families())
+    sans = next(
+        (
+            name
+            for name in ("Inter", "Segoe UI", "SF Pro Text", "Noto Sans", "DejaVu Sans")
+            if name in available
+        ),
+        font.family(),
+    )
+    font.setFamily(sans)
     font.setPointSize(10)
     app.setFont(font)
     family = serif_family() if t.serif else font.family()
     side_ink, side_muted = t.sidebar_ink or t.ink, t.sidebar_muted or t.muted
     sheet = t.paper if t.name == "Moss" else t.background
     abstract_bg = t.paper if t.name == "Prism" else sheet
+    soft = "#e3e9d7" if t.name == "Moss" else t.selection
+    chat = {
+        "Fieldnotes": "#f8f7f1",
+        "Margin": "#fbfcff",
+        "Moss": "#f0f2e9",
+        "Prism": "#f6f3fc",
+        "Still": "#ffffff",
+    }[t.name]
+    side_line = "#43594a" if t.name == "Moss" else t.line
+    title_size = {"Fieldnotes": 39, "Margin": 42, "Moss": 37, "Prism": 34, "Still": 33}[t.name]
     app.setStyleSheet(f"""
+        QWidget {{ font-family: "{sans}"; font-size: 13px; }}
+        QFrame#windowShell, QDialog#settingsWindow {{ background: {t.background};
+            border: 1px solid {t.line};
+            }}
+        QFrame#windowbar {{ background: {t.sidebar};
+            border: none;
+            border-bottom: 1px solid {side_line};
+            }}
+        QLabel#windowCaption, QLabel#windowSubtitle {{ color: {side_muted}; font-size: 11px; }}
+        QToolButton#windowControl, QToolButton#windowClose, QToolButton#windowMenu {{
+            background: transparent; border: none; border-radius: 0; padding: 0;
+        }}
+        QToolButton#windowControl:hover, QToolButton#windowMenu:hover {{ background: {t.selection};
+            }}
+        QToolButton#windowClose:hover {{ background: #df5a53; }}
+        QToolButton::menu-indicator {{ image: none; width: 0; }}
+        QFrame#statusStrip {{ background: {t.background};
+            border: none;
+            border-top: 1px solid {t.line};
+            }}
+        QLabel#statusMessage, QLabel#statusDetail {{ color: {t.muted}; font-size: 10px; }}
+        QFrame#settingsNav {{ background: {t.sidebar};
+            border: none;
+            border-right: 1px solid {side_line};
+            }}
+        QFrame#settingsNav QLabel {{ color: {side_ink}; }}
+        QFrame#settingsNav QLabel#sectionLabel {{ color: {side_muted}; }}
+        QLabel#settingsTitle {{ font: 30px "{family}"; }}
+        QPushButton#settingsNavButton {{ border: none;
+            color: {side_ink};
+            text-align: left;
+            padding: 12px;
+            }}
+        QPushButton#settingsNavButton:checked {{ background: {t.selection}; color: {side_ink}; }}
+        QFrame#settingsNav QListWidget::item {{ padding: 12px 8px;
+            color: {side_ink};
+            border-radius: 6px;
+            }}
+        QFrame#settingsNav QListWidget::item:selected {{ background: {t.selection};
+            color: {side_ink};
+            }}
+
         QMainWindow, QWidget#workspace, QWidget#main, QStackedWidget {{
             background: {t.background}; color: {t.ink};
         }}
@@ -142,8 +207,8 @@ def apply_theme(app: QApplication, theme: Theme):
         QWidget#sidebar {{ background: {t.sidebar}; border-right: 1px solid {t.line}; }}
         QWidget#sidebar QLabel {{ color: {side_ink}; }}
         QWidget#sidebar QLabel[muted="true"] {{ color: {side_muted}; }}
-        QWidget#chatPanel {{ background: {t.paper}; border-left: 1px solid {t.line}; }}
-        QWidget#chatMessages {{ background: {t.paper}; }}
+        QWidget#chatPanel {{ background: {chat}; border-left: 1px solid {t.line}; }}
+        QWidget#chatMessages {{ background: {chat}; }}
         QLabel#chatTitle {{ font: 25px "{family}"; color: {t.ink}; }}
         QLabel#chatPaper {{ color: {t.muted}; font-size: 12px; }}
         QLabel#chatPrompt {{ font: 19px "{family}"; padding: 10px 0; }}
@@ -152,7 +217,7 @@ def apply_theme(app: QApplication, theme: Theme):
         QLabel#messageQuote {{ color: {t.muted}; font-size: 12px; }}
         QTextEdit#chatText {{ background: transparent; color: {t.ink};
             font-size: 13px; border: none; padding: 0; }}
-        QFrame#userMessage {{ background: {t.background}; border: 1px solid {t.line};
+        QFrame#userMessage {{ background: {soft}; border: none;
             border-radius: {t.radius}px; }}
         QFrame#assistantMessage {{ background: transparent; }}
         QFrame#quoteCard {{ background: {t.background}; border-left: 2px solid {t.accent};
@@ -162,7 +227,7 @@ def apply_theme(app: QApplication, theme: Theme):
         QLabel#brand {{ font: 25px "{family}"; }}
         QLabel#eyebrow {{ color: {t.accent}; font-size: 10px; font-weight: 600;
             letter-spacing: 2px; }}
-        QLabel#title {{ font: {"400" if t.serif else "500"} 36px "{family}"; }}
+        QLabel#title {{ font: {"400" if t.serif else "500"} {title_size}px "{family}"; }}
         QLabel#emptyTitle {{ font: 34px "{family}"; }}
         QLabel[muted="true"] {{ color: {t.muted}; font-size: 12px; }}
         QLabel#sectionLabel {{ color: {t.muted}; font-size: 10px;
@@ -175,33 +240,85 @@ def apply_theme(app: QApplication, theme: Theme):
         QFrame#abstractCard {{ background: {abstract_bg};
             border-top: 1px solid {t.line};
             border-radius: {t.radius if t.name == "Prism" else 0}px; }}
-        QFrame#topbar, QFrame#readerbar {{ border-bottom: 1px solid {t.line};
+        QFrame#topbar, QFrame#readerbar {{ border: none; border-bottom: 1px solid {t.line};
             background: {t.background}; }}
         QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
             background: {t.paper}; color: {t.ink}; border: 1px solid {t.line};
-            border-radius: 5px; padding: 7px; selection-background-color: {t.accent};
+            border-radius: {t.radius}px; padding: 8px 10px; selection-background-color: {t.accent};
             selection-color: white;
         }}
+        QComboBox {{ padding-right: 28px; min-height: 18px; }}
+        QComboBox::drop-down {{ border: none; width: 24px; background: transparent; }}
+        QComboBox::down-arrow {{ image: none; }}
+        QComboBox QAbstractItemView {{ background: {t.paper}; color: {t.ink};
+            border: 1px solid {t.line};
+            selection-background-color: {soft};
+            selection-color: {t.ink};
+            padding: 5px; outline: none; }}
+        QSpinBox, QDoubleSpinBox {{ padding-right: 22px; }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button {{ border: none; width: 20px; }}
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{ border: none; width: 20px; }}
         QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
             border-color: {t.accent};
         }}
-        QWidget#sidebar QLineEdit {{ background: {t.sidebar}; color: {side_ink}; }}
+        QWidget#sidebar QLineEdit {{ background: transparent; color: {side_ink}; border: none;
+            border-bottom: 1px solid {side_line}; border-radius: 0; padding: 10px 3px; }}
+        QWidget#sidebar QComboBox {{ background: transparent;
+            color: {side_muted};
+            border: none;
+            font-size: 11px;
+            }}
+        QWidget#sidebar QPushButton#folderButton {{
+            background: {t.paper if t.name != "Moss" else "#304b3c"};
+            color: {side_ink};
+            border: 1px solid {side_line};
+            text-align: left;
+            padding: 10px 12px;
+            }}
         QWidget#sidebar QPushButton {{ background: {t.sidebar}; color: {side_ink}; }}
         QWidget#sidebar QPushButton:hover {{ background: {t.selection}; }}
-        QWidget#sidebar QPushButton:checked {{ background: {t.selection}; color: {side_ink}; }}
+        QWidget#sidebar QPushButton:checked {{ background: {soft}; color: {t.ink}; }}
         QListWidget {{ background: transparent; border: none; outline: 0; }}
         QPushButton, QToolButton {{ background: transparent; border: 1px solid {t.line};
             border-radius: {t.radius}px; padding: 8px 12px; color: {t.ink}; }}
         QPushButton:hover, QToolButton:hover {{ background: {t.paper}; border-color: {t.accent}; }}
         QPushButton:focus, QToolButton:focus {{ border-color: {t.accent}; }}
         QPushButton:disabled, QToolButton:disabled {{ color: {t.muted}; border-color: {t.line}; }}
-        QPushButton:checked {{ background: {t.selection}; color: {side_ink};
+        QPushButton:checked {{ background: {soft}; color: {t.ink};
             border-color: {t.accent}; }}
         QPushButton#primary {{ background: {t.accent}; color: white;
             border: 1px solid {t.accent}; padding: 12px 21px; font-weight: 600; }}
         QPushButton#primary:hover {{ border: 1px solid {t.ink}; }}
         QPushButton#primary:disabled {{ background: {t.line}; color: {t.muted}; }}
         QToolButton {{ padding: 8px; }}
+        QToolButton#iconButton, QPushButton#iconButton {{ background: transparent; border: none;
+            border-radius: 5px; padding: 6px; }}
+        QToolButton#iconButton:hover, QPushButton#iconButton:hover,
+        QToolButton#iconButton:checked {{ background: {soft}; }}
+        QPushButton#quietButton {{ padding: 7px 10px; font-size: 12px; }}
+        QComboBox#modelPicker {{ background: {t.paper}; border-radius: 14px; font-size: 11px; }}
+        QFrame#composerCard {{ background: {t.paper};
+            border: 1px solid {t.line};
+            border-radius: {t.radius}px;
+            }}
+        QPlainTextEdit#chatComposer {{ background: transparent;
+            border: none;
+            padding: 0;
+            font-size: 13px;
+            }}
+        QComboBox#contextPicker {{ background: transparent;
+            border: none;
+            padding: 3px 20px 3px 0;
+            font-size: 10px;
+            color: {t.muted};
+            }}
+        QPushButton#sendButton {{ background: {t.accent};
+            border: none;
+            border-radius: 6px;
+            padding: 5px;
+            }}
+        QPushButton#sendButton:disabled {{ background: {t.line}; }}
+        QLabel#chatPrivacy {{ color: {t.muted}; font-size: 10px; }}
         QScrollArea {{ border: none; background: transparent; }}
         QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
         QScrollBar::handle:vertical {{ background: {t.line}; border-radius: 4px;
@@ -224,5 +341,53 @@ def apply_theme(app: QApplication, theme: Theme):
             app.styleSheet()
             + f"""
             QFrame#abstractCard {{ border-top: none; border-left: 2px solid {t.accent}; }}
+        """
+        )
+
+    if t.name == "Margin":
+        app.setStyleSheet(
+            app.styleSheet()
+            + f"""
+            QLabel#brand {{ font-style: italic; }}
+            QLabel#chatTitle {{ font-style: italic; }}
+            QPushButton#primary {{ border-radius: 21px; }}
+            QLabel#chip {{ border-radius: 13px; }}
+            QFrame#assistantMessage {{ border-left: 1px solid {t.line}; }}
+        """
+        )
+    elif t.name == "Moss":
+        app.setStyleSheet(
+            app.styleSheet()
+            + f"""
+            QWidget#readingSheet {{ border-radius: 3px; border-bottom-right-radius: 30px; }}
+            QPushButton#primary {{ border-radius: 21px; }}
+            QLabel#chip {{ background: {soft}; border: none; border-radius: 13px; }}
+        """
+        )
+    elif t.name == "Prism":
+        app.setStyleSheet(
+            app.styleSheet()
+            + f"""
+            QFrame#abstractCard {{ border: none; }}
+            QLabel#chip {{ background: {t.paper};
+            color: {t.ink};
+            border: none;
+            padding: 16px 18px;
+            }}
+            QFrame#assistantMessage {{ background: {t.paper};
+            border: 1px solid {t.line};
+            border-radius: 12px;
+            }}
+            QFrame#topbar {{ border: none; }}
+        """
+        )
+    elif t.name == "Still":
+        app.setStyleSheet(
+            app.styleSheet()
+            + """
+            QFrame#abstractCard, QFrame#topbar { border: none; }
+            QLabel#chip { background: transparent; border: none; padding: 5px 8px; }
+            QTextEdit#abstractText { color: #6b6b73; font-size: 14px; }
+            QLabel#brand { font-size: 21px; }
         """
         )

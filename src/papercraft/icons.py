@@ -5,6 +5,16 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PATHS = {
+    "minimize": '<path d="M5 12h14"/>',
+    "maximize": '<rect x="5" y="5" width="14" height="14" rx="1"/>',
+    "restore": '<path d="M9 5V3h12v12h-2"/><rect x="3" y="9" width="12" height="12" rx="1"/>',
+    "close": '<path d="m6 6 12 12M18 6 6 18"/>',
+    "settings": '<path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2"/>'
+    '<circle cx="16" cy="17" r="2"/>',
+    "chat": '<path d="M21 11a8 8 0 0 1-8 8H7l-5 3 2-6a8 8 0 1 1 17-5z"/>',
+    "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "arrow": '<path d="M4 12h16m-6-6 6 6-6 6"/>',
     "book": '<path d="M3 4h5a4 4 0 0 1 4 4v13a5 5 0 0 0-5-3H3z"/>'
     '<path d="M21 4h-5a4 4 0 0 0-4 4v13a5 5 0 0 1 5-3h4z"/>',
     "folder": '<path d="M3 7V4h6l3 3h9v13H3z"/>',

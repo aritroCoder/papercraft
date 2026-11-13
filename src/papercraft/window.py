@@ -2,12 +2,11 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPainter, QPen
+from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -16,6 +15,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -34,12 +34,14 @@ from PySide6.QtWidgets import (
 from papercraft import __version__
 from papercraft.ai import ChatStore
 from papercraft.chat import ChatPanel
+from papercraft.chrome import StatusStrip, TitleBar, WindowResize
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
 from papercraft.themes import THEMES, apply_theme
+from papercraft.widgets import ComboBox as QComboBox
 from papercraft.widgets import ReadingText
 
 
@@ -62,7 +64,7 @@ class PaperDelegate(QStyledItemDelegate):
         self.window = window
 
     def sizeHint(self, option, index):
-        return QSize(240, 104)
+        return QSize(240, 80)
 
     def paint(self, painter: QPainter, option, index):
         paper = index.data(Qt.ItemDataRole.UserRole)
@@ -82,18 +84,18 @@ class PaperDelegate(QStyledItemDelegate):
             painter.setPen(QPen(QColor(theme.sidebar_muted or theme.accent), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), theme.radius, theme.radius)
-        text_rect = rect.adjusted(13, 12, -13, -12)
-        font = QFont(QApplication.font())
-        font.setPointSizeF(10)
+        text_rect = rect.adjusted(12, 9, -12, -9)
+        font = QFont(self.window.search.font())
+        font.setPixelSize(13)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.setPen(QColor(theme.sidebar_ink or theme.ink))
-        painter.setClipRect(text_rect.adjusted(0, 0, 0, -28))
+        painter.setClipRect(QRect(text_rect.x(), text_rect.y(), text_rect.width(), 36))
         painter.drawText(
             text_rect, Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop, paper.title
         )
         painter.setClipping(False)
-        font.setPointSizeF(8)
+        font.setPixelSize(11)
         font.setWeight(QFont.Weight.Normal)
         painter.setFont(font)
         painter.setPen(QColor(theme.sidebar_muted or theme.muted))
@@ -101,9 +103,9 @@ class PaperDelegate(QStyledItemDelegate):
             filter(
                 None,
                 [
+                    paper.authors.split(";")[0].split(",")[0],
                     paper.year,
-                    f"{paper.pages} pages" if paper.pages else "",
-                    readable_size(paper.size),
+                    f"{paper.pages}p" if paper.pages else "",
                 ],
             )
         )
@@ -120,7 +122,7 @@ class PaperDelegate(QStyledItemDelegate):
         if paper.bookmarked:
             details = "★ " + details
         painter.drawText(
-            text_rect.adjusted(0, 56, 0, 0),
+            QRect(text_rect.x(), rect.bottom() - 23, text_rect.width(), 16),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             painter.fontMetrics().elidedText(
                 details, Qt.TextElideMode.ElideRight, text_rect.width()
@@ -149,11 +151,15 @@ class MainWindow(QMainWindow):
         self.notes_timer.setInterval(400)
         self.notes_timer.timeout.connect(self.save_notes)
         self.setWindowTitle("Papercraft")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 620)
         self.resize(1180, 820)
         self.setAcceptDrops(True)
         self.build_ui()
         self.build_menu()
+        self.resize_controller = WindowResize(self)
+        for widget in self.findChildren(QWidget):
+            widget.setMouseTracking(True)
         self.set_theme(self.theme.name)
         if settings.contains("geometry"):
             self.restoreGeometry(settings.value("geometry"))
@@ -174,24 +180,39 @@ class MainWindow(QMainWindow):
             self.update_empty()
 
     def build_ui(self):
+        shell = QFrame(objectName="windowShell")
+        shell_layout = QVBoxLayout(shell)
+        shell_layout.setContentsMargins(1, 1, 1, 1)
+        shell_layout.setSpacing(0)
+        self.title_bar = TitleBar(self)
+        shell_layout.addWidget(self.title_bar)
+        self.status_strip = StatusStrip()
+        self.setCentralWidget(shell)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setObjectName("workspace")
         self.splitter.setHandleWidth(1)
         self.splitter.setChildrenCollapsible(False)
-        self.setCentralWidget(self.splitter)
+        shell_layout.addWidget(self.splitter, 1)
+        shell_layout.addWidget(self.status_strip)
         self.sidebar = QWidget(objectName="sidebar")
         self.sidebar.setMinimumWidth(240)
         self.sidebar.setMaximumWidth(480)
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(18, 27, 18, 18)
-        side.setSpacing(18)
+        side.setContentsMargins(20, 25, 20, 14)
+        side.setSpacing(12)
         self.brand = label("papercraft", "brand")
-        side.addWidget(self.brand)
-        self.folder_button = QPushButton("Choose a folder")
+        brand_row = QHBoxLayout()
+        self.brand_icon = QLabel()
+        self.brand_icon.setFixedSize(22, 24)
+        brand_row.addWidget(self.brand_icon)
+        brand_row.addWidget(self.brand, 1)
+        side.addLayout(brand_row)
+        self.folder_button = QPushButton("Choose a folder", objectName="folderButton")
+        self.folder_button.setMinimumHeight(40)
         self.folder_button.setAccessibleName("Choose research paper folder")
         self.folder_button.clicked.connect(self.choose_folder)
         side.addWidget(self.folder_button)
-        self.search = QLineEdit()
+        self.search = QLineEdit(objectName="librarySearch")
         self.search.setPlaceholderText("Find a paper…")
         self.search.setAccessibleName("Search library by title, author, filename, or abstract")
         self.search.setClearButtonEnabled(True)
@@ -199,18 +220,18 @@ class MainWindow(QMainWindow):
         side.addWidget(self.search)
         filters = QHBoxLayout()
         filters.setSpacing(6)
-        self.sort = QComboBox()
+        self.sort = QComboBox(objectName="librarySort")
         self.sort.addItems(["Title A–Z", "Recently modified"])
         self.sort.setAccessibleName("Sort papers")
         self.sort.currentIndexChanged.connect(self.populate)
         filters.addWidget(self.sort, 1)
-        self.only_saved = QPushButton("Saved")
+        self.only_saved = QPushButton("Saved", objectName="quietButton")
         self.only_saved.setCheckable(True)
         self.only_saved.setToolTip("Show bookmarked papers")
         self.only_saved.toggled.connect(self.populate)
         filters.addWidget(self.only_saved)
         side.addLayout(filters)
-        self.count_label = label("ALL PAPERS", muted=True)
+        self.count_label = label("ALL PAPERS", "sectionLabel", muted=True)
         side.addWidget(self.count_label)
         self.paper_list = QListWidget()
         self.paper_list.setAccessibleName("Research papers")
@@ -230,7 +251,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         side.addWidget(self.progress)
         self.library_status = label("Local files. A little more clarity.", muted=True, wrap=True)
-        side.addWidget(self.library_status)
+        self.library_status.hide()
         refresh_row = QHBoxLayout()
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.start_index)
@@ -240,6 +261,11 @@ class MainWindow(QMainWindow):
         self.cancel_button.hide()
         refresh_row.addWidget(self.cancel_button)
         refresh_row.addStretch()
+        self.sidebar_settings = QToolButton(objectName="iconButton")
+        self.sidebar_settings.setAccessibleName("Settings")
+        self.sidebar_settings.setToolTip("Settings")
+        self.sidebar_settings.clicked.connect(self.open_settings)
+        refresh_row.addWidget(self.sidebar_settings)
         side.addLayout(refresh_row)
         self.splitter.addWidget(self.sidebar)
         main = QWidget(objectName="main")
@@ -248,40 +274,38 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(0)
         bar = QFrame(objectName="topbar")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(20, 12, 20, 12)
-        self.toggle_button = QToolButton()
+        bar.setFixedHeight(58)
+        row.setContentsMargins(22, 8, 22, 8)
+        row.setSpacing(10)
+        self.toggle_button = QToolButton(objectName="iconButton")
         self.toggle_button.setToolTip("Toggle sidebar")
         self.toggle_button.setAccessibleName("Toggle library sidebar")
         self.toggle_button.clicked.connect(self.toggle_sidebar)
         row.addWidget(self.toggle_button)
         self.breadcrumb = label("Your research, close at hand", muted=True)
         row.addWidget(self.breadcrumb, 1)
-        self.bookmark_button = QToolButton()
+        self.bookmark_button = QToolButton(objectName="iconButton")
         self.bookmark_button.setCheckable(True)
         self.bookmark_button.setToolTip("Bookmark this paper")
         self.bookmark_button.setAccessibleName("Bookmark this paper")
         self.bookmark_button.clicked.connect(self.toggle_bookmark)
         self.bookmark_button.setEnabled(False)
         row.addWidget(self.bookmark_button)
-        self.notes_button = QToolButton()
+        self.notes_button = QToolButton(objectName="iconButton")
         self.notes_button.setCheckable(True)
         self.notes_button.setToolTip("Your notes")
         self.notes_button.setAccessibleName("Toggle paper notes")
         self.notes_button.toggled.connect(self.toggle_notes)
         self.notes_button.setEnabled(False)
         row.addWidget(self.notes_button)
-        self.theme_picker = QComboBox()
-        self.theme_picker.addItems(THEMES)
-        self.theme_picker.setAccessibleName("Reading theme")
-        self.theme_picker.setToolTip("Reading theme")
-        self.theme_picker.currentTextChanged.connect(self.set_theme)
-        row.addWidget(self.theme_picker)
-        self.chat_button = QPushButton("Chat")
+        self.chat_button = QPushButton("Ask Anything", objectName="quietButton")
         self.chat_button.setCheckable(True)
         self.chat_button.setAccessibleName("Toggle Ask Anything sidebar")
         self.chat_button.toggled.connect(self.toggle_chat)
         row.addWidget(self.chat_button)
-        self.settings_button = QPushButton("Settings")
+        self.settings_button = QToolButton(objectName="iconButton")
+        self.settings_button.setAccessibleName("Settings")
+        self.settings_button.setToolTip("Settings")
         self.settings_button.clicked.connect(self.open_settings)
         row.addWidget(self.settings_button)
         main_layout.addWidget(bar)
@@ -298,7 +322,7 @@ class MainWindow(QMainWindow):
         document_layout.addWidget(self.stack, 1)
         self.empty = QWidget()
         empty_layout = QVBoxLayout(self.empty)
-        empty_layout.setContentsMargins(65, 50, 65, 50)
+        empty_layout.setContentsMargins(60, 60, 60, 50)
         empty_layout.setSpacing(22)
         empty_layout.addStretch()
         empty_layout.addWidget(label("A HOME FOR YOUR RESEARCH", "eyebrow"))
@@ -320,12 +344,12 @@ class MainWindow(QMainWindow):
         self.overview.setWidgetResizable(True)
         outer = QWidget()
         outer_layout = QVBoxLayout(outer)
-        outer_layout.setContentsMargins(28, 26, 28, 26)
+        outer_layout.setContentsMargins(32, 30, 32, 30)
         self.sheet = QWidget(objectName="readingSheet")
-        self.sheet.setMaximumWidth(950)
+        self.sheet.setMaximumWidth(900)
         self.sheet.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.sheet_layout = QVBoxLayout(self.sheet)
-        self.sheet_layout.setContentsMargins(28, 24, 28, 30)
+        self.sheet_layout.setContentsMargins(28, 22, 28, 30)
         self.sheet_layout.setSpacing(18)
         self.eyebrow = label("", "eyebrow")
         self.sheet_layout.addWidget(self.eyebrow)
@@ -369,9 +393,10 @@ class MainWindow(QMainWindow):
         self.file_label = label("", muted=True, wrap=True)
         self.file_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.sheet_layout.addWidget(self.file_label)
-        outer_layout.addWidget(self.sheet)
+        outer_layout.addWidget(self.sheet, alignment=Qt.AlignmentFlag.AlignHCenter)
         outer_layout.addStretch()
         self.overview.setWidget(outer)
+        self.overview.viewport().installEventFilter(self)
         self.stack.addWidget(self.overview)
         self.reader = Reader()
         self.reader.back.connect(self.show_abstract)
@@ -392,7 +417,7 @@ class MainWindow(QMainWindow):
         self.notes_panel.hide()
         document_layout.addWidget(self.notes_panel)
         self.chat = ChatPanel(self.chat_store, self.settings, self.paper_password)
-        self.chat.settings_requested.connect(self.open_settings)
+        self.chat.settings_requested.connect(lambda: self.open_settings(page="connections"))
         self.chat.close_requested.connect(lambda: self.chat_button.setChecked(False))
         self.chat.page_requested.connect(self.open_citation)
         self.chat.idle.connect(self.chat_idle)
@@ -403,7 +428,16 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(main)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([285, 895])
-        self.statusBar().showMessage("Ready")
+        self.statusBar().clearMessage()
+
+    def update_sheet_width(self):
+        available = max(240, self.overview.viewport().width() - 64)
+        self.sheet.setFixedWidth(min(720 if self.theme.name == "Still" else 900, available))
+
+    def eventFilter(self, watched, event):
+        if watched is self.overview.viewport() and event.type() == QEvent.Type.Resize:
+            self.update_sheet_width()
+        return super().eventFilter(watched, event)
 
     def toggle_chat(self, visible):
         self.chat.setVisible(visible)
@@ -413,8 +447,11 @@ class MainWindow(QMainWindow):
                 self.resize(1250, self.height())
             self.chat.composer.setFocus()
 
-    def open_settings(self):
-        dialog = ConnectionSettings(self.chat_store, self)
+    def statusBar(self):
+        return self.status_strip
+
+    def open_settings(self, checked=False, page="appearance"):
+        dialog = ConnectionSettings(self.chat_store, self, page=page)
         dialog.changed.connect(self.chat.refresh_connections)
         dialog.exec()
         dialog.deleteLater()
@@ -449,7 +486,7 @@ class MainWindow(QMainWindow):
             self.close()
 
     def build_menu(self):
-        settings_action = QAction("AI settings…", self)
+        settings_action = QAction("Settings…", self)
         settings_action.setShortcut(QKeySequence("Ctrl+,"))
         settings_action.triggered.connect(self.open_settings)
         self.addAction(settings_action)
@@ -457,7 +494,10 @@ class MainWindow(QMainWindow):
         chat_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
         chat_action.triggered.connect(self.chat_button.toggle)
         self.addAction(chat_action)
-        menu = self.menuBar().addMenu("&File")
+        self.app_menu = QMenu(self)
+        self.title_bar.menu_button.setMenu(self.app_menu)
+        self.title_bar.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = self.app_menu.addMenu("&File")
         self.open_action = QAction("Choose &folder…", self)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_action.triggered.connect(self.choose_folder)
@@ -477,7 +517,7 @@ class MainWindow(QMainWindow):
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         menu.addAction(quit_action)
-        view = self.menuBar().addMenu("&View")
+        view = self.app_menu.addMenu("&View")
         self.sidebar_action = QAction("Library &sidebar", self, checkable=True)
         self.sidebar_action.setChecked(True)
         self.sidebar_action.setShortcut(QKeySequence("Ctrl+B"))
@@ -492,14 +532,7 @@ class MainWindow(QMainWindow):
         abstract.setShortcut(QKeySequence("Escape"))
         abstract.triggered.connect(self.show_abstract)
         view.addAction(abstract)
-        themes = view.addMenu("Reading theme")
-        self.theme_actions = QActionGroup(self)
-        for name in THEMES:
-            action = QAction(name, self, checkable=True)
-            action.triggered.connect(lambda checked=False, n=name: self.set_theme(n))
-            self.theme_actions.addAction(action)
-            themes.addAction(action)
-        help_menu = self.menuBar().addMenu("&Help")
+        help_menu = self.app_menu.addMenu("&Help")
         about = QAction("About Papercraft", self)
         about.triggered.connect(
             lambda: QMessageBox.about(
@@ -514,6 +547,8 @@ class MainWindow(QMainWindow):
             )
         )
         help_menu.addAction(about)
+        for group in (menu, view, help_menu):
+            self.addActions(group.actions())
 
     def set_theme(self, name: str):
         if name not in THEMES:
@@ -521,14 +556,22 @@ class MainWindow(QMainWindow):
         self.theme = THEMES[name]
         apply_theme(QApplication.instance(), self.theme)
         self.settings.setValue("theme", name)
-        self.theme_picker.blockSignals(True)
-        self.theme_picker.setCurrentText(name)
-        self.theme_picker.blockSignals(False)
-        if hasattr(self, "theme_actions"):
-            for action in self.theme_actions.actions():
-                action.setChecked(action.text() == name)
         self.eyebrow.setText(self.theme.motto)
         self.setWindowIcon(icon("book", self.theme.accent))
+        self.title_bar.set_theme(self.theme)
+        self.settings_button.setIcon(icon("settings", self.theme.muted))
+        self.sidebar_settings.setIcon(
+            icon("settings", self.theme.sidebar_muted or self.theme.muted)
+        )
+        self.chat_button.setIcon(icon("chat", self.theme.accent))
+        self.brand_icon.setPixmap(
+            icon("book", self.theme.sidebar_ink or self.theme.accent).pixmap(22, 22)
+        )
+        if not hasattr(self, "search_icon"):
+            self.search_icon = self.search.addAction(
+                icon("search", self.theme.muted), QLineEdit.ActionPosition.LeadingPosition
+            )
+        self.search_icon.setIcon(icon("search", self.theme.sidebar_muted or self.theme.muted))
         self.toggle_button.setIcon(icon("panel", self.theme.muted))
         self.bookmark_button.setIcon(icon("bookmark", self.theme.accent))
         self.notes_button.setIcon(icon("note", self.theme.muted))
@@ -544,6 +587,9 @@ class MainWindow(QMainWindow):
         )
         self.sheet_layout.setSpacing(24 if name == "Still" else 18)
         self.paper_list.viewport().update()
+        self.chat.set_theme(self.theme)
+        self.reader.set_theme(self.theme)
+        self.update_sheet_width()
 
     def toggle_sidebar(self):
         visible = not self.sidebar.isVisibleTo(self)
@@ -553,7 +599,7 @@ class MainWindow(QMainWindow):
 
     def focus_search(self):
         if self.stack.currentWidget() is self.reader:
-            self.reader.search.setFocus()
+            self.reader.focus_search()
         else:
             if not self.sidebar.isVisibleTo(self):
                 self.toggle_sidebar()

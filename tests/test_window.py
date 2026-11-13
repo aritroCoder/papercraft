@@ -2,6 +2,7 @@ from PySide6.QtCore import QSettings, QSize
 from PySide6.QtPdf import QPdfDocument
 
 from papercraft.indexing import index_folder
+from papercraft.settings import ConnectionSettings
 from papercraft.themes import THEMES
 from papercraft.window import MainWindow
 
@@ -19,8 +20,12 @@ def create_window(qtbot, library, tmp_path, folder=""):
 def test_empty_start_and_native_themes(qtbot, library, tmp_path):
     window = create_window(qtbot, library, tmp_path)
     assert window.stack.currentWidget() is window.empty
+    assert not hasattr(window, "theme_picker")
+    dialog = ConnectionSettings(window.chat_store, window, page="appearance")
+    qtbot.addWidget(dialog)
+    dialog.show()
     for name in THEMES:
-        window.theme_picker.setCurrentText(name)
+        dialog.theme_cards[name].click()
         assert window.theme.name == name
         assert window.settings.value("theme") == name
         window.toggle_sidebar()
@@ -147,3 +152,46 @@ def test_deleted_current_paper_selects_remaining_paper(qtbot, library, make_pdf,
     window.start_index()
     qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
     assert window.current.path == str(second)
+
+
+def test_themed_chrome_and_settings_navigation(qtbot, library, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QMenuBar
+
+    window = create_window(qtbot, library, tmp_path)
+    assert window.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert not window.findChildren(QMenuBar)
+    assert window.resize_controller.edges_at(QPoint(1, 1)) == (Qt.Edge.TopEdge | Qt.Edge.LeftEdge)
+    window.title_bar.buttons["maximize"].click()
+    assert window.isMaximized()
+    assert not window.resize_controller.edges_at(QPoint(1, 1))
+    window.title_bar.buttons["maximize"].click()
+    assert not window.isMaximized()
+    window.statusBar().showMessage("Indexing finished", 20)
+    assert window.statusBar().currentMessage() == "Indexing finished"
+    qtbot.waitUntil(lambda: window.statusBar().currentMessage() != "Indexing finished")
+    dialog = ConnectionSettings(window.chat_store, window, page="appearance")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.pages.currentIndex() == 1
+    dialog.theme_cards["Moss"].click()
+    dialog.connections_button.click()
+    assert dialog.pages.currentIndex() == 0
+    dialog.appearance_button.click()
+    assert dialog.theme_cards["Moss"].isChecked()
+    dialog.accept()
+    reopened = ConnectionSettings(window.chat_store, window, page="appearance")
+    qtbot.addWidget(reopened)
+    assert reopened.theme_cards["Moss"].isChecked()
+
+
+def test_find_shortcut_opens_collapsed_pdf_search(qtbot, library, make_pdf, tmp_path):
+    root = tmp_path / "papers"
+    make_pdf(root / "paper.pdf")
+    index_folder(library, root)
+    window = create_window(qtbot, library, tmp_path, str(root))
+    window.read_paper()
+    assert not window.reader.search_panel.isVisible()
+    window.focus_search()
+    assert window.reader.search_panel.isVisible()
+    assert window.reader.search_button.isChecked()

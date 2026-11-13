@@ -66,7 +66,9 @@ sudo apt-get install libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 \
   libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libx11-xcb1
 ```
 
-Use the theme picker in the top-right corner or **View → Reading theme**.
+Open **Settings → Appearance** to choose Fieldnotes, Margin, Moss, Prism, or Still.
+The title bar, footer, sidebar, reader controls, and chat follow your theme.
+The book icon in the title bar opens the File, View, and Help menus.
 Refresh checks for added, changed, or removed PDFs. The library also refreshes
 on startup. **File → Re-extract all metadata** bypasses the cache after an
 extraction upgrade. Folder contents are not watched continuously.
@@ -79,7 +81,7 @@ extraction upgrade. Folder contents are not watched continuously.
 | Ctrl/Cmd + R | Refresh the library |
 | Enter on a selected paper | Open the embedded reader |
 | Ctrl/Cmd + Shift + A | Toggle Ask Anything |
-| Ctrl/Cmd + , | Open AI settings |
+| Ctrl/Cmd + , | Open Settings |
 | Enter in chat / Shift + Enter | Send / insert a line break |
 | Ctrl/Cmd + C in the reader | Copy the selected PDF text |
 | Ctrl/Cmd + A in the reader | Select text on the current PDF page |
@@ -87,7 +89,7 @@ extraction upgrade. Folder contents are not watched continuously.
 
 ## Ask Anything and Bedrock
 
-1. Open **Settings**, name your connection, and enter its AWS region.
+1. Open **Settings → AI connections**, name your connection, and enter its AWS region.
 2. Choose **Bedrock API key**, **AWS access keys** (with an optional session
    token), or **AWS profile / credential chain**. An empty profile uses the
    standard AWS credential chain; named profiles can use existing AWS SSO/role
