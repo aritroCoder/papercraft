@@ -1,0 +1,37 @@
+name: Clean up old desktop runs
+
+on:
+  workflow_run:
+    workflows: ["Desktop CI and releases"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cleanup-${{ github.event.workflow_run.workflow_id }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Delete older completed desktop runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          KEEP_NUMBER: ${{ github.event.workflow_run.run_number }}
+        run: |
+          # Finish pagination before deleting anything from the collection.
+          gh api --paginate \
+            "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.run_number < $KEEP_NUMBER) | .id" \
+            > "$RUNNER_TEMP/old-runs.txt"
+
+          while read -r run_id; do
+            gh api --method DELETE \
+              "repos/$GH_REPO/actions/runs/$run_id"
+          done < "$RUNNER_TEMP/old-runs.txt"

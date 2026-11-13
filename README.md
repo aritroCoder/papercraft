@@ -193,8 +193,17 @@ To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
 such as `v0.0.1-rc1`. Release-candidate tags (`vX.Y.Z-rcN`) publish as
 GitHub prereleases; stable tags (`vX.Y.Z`) publish as ordinary releases. After **all four platforms pass**, the workflow publishes the
-installers to a GitHub Release. The release job alone receives write permission;
-ordinary builds use read-only permissions. A rerun replaces assets for that tag.
+installers to a GitHub Release. The release job alone receives repository-content
+write permission; ordinary builds use read-only permissions. A rerun replaces
+assets for that tag.
+
+After a successful desktop workflow (including release publication on tags),
+the [cleanup workflow](.github/workflows/cleanup.yml) deletes older completed
+runs of that desktop workflow, including their logs and Actions artifacts.
+It keeps the successful run that triggered cleanup and any newer or active runs.
+Failed builds do not trigger cleanup, so the last working build survives.
+Published releases, release assets, and tags are preserved. Cleanup has only
+Actions write permission and runs without checking out repository code.
 
 **Signing:** Windows Authenticode certificates and Apple Developer signing /
 notarization credentials are not configured. Current builds are suitable for
