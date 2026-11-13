@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Papercraft
+Comment=A quiet library for research papers
+Exec=papercraft
+Icon=papercraft
+Terminal=false
+Categories=Office;Education;Science;
+StartupWMClass=Papercraft

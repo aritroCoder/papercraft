@@ -1,0 +1,767 @@
+"""The native desktop library and abstract workspace."""
+
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, QSize, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from papercraft import __version__
+from papercraft.icons import icon
+from papercraft.indexing import IndexResult, IndexWorker
+from papercraft.library import Library, Paper
+from papercraft.reader import Reader
+from papercraft.themes import THEMES, apply_theme
+from papercraft.widgets import ReadingText
+
+
+def label(text="", name="", muted=False, wrap=False) -> QLabel:
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    widget.setObjectName(name)
+    widget.setProperty("muted", muted)
+    widget.setWordWrap(wrap)
+    return widget
+
+
+def readable_size(size: int) -> str:
+    return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{size / 1024:.0f} KB"
+
+
+class PaperDelegate(QStyledItemDelegate):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def sizeHint(self, option, index):
+        return QSize(240, 104)
+
+    def paint(self, painter: QPainter, option, index):
+        paper = index.data(Qt.ItemDataRole.UserRole)
+        if not paper:
+            return
+        theme = self.window.theme
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect.adjusted(2, 3, -2, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected or hovered:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.selection))
+            painter.drawRoundedRect(rect, theme.radius, theme.radius)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setPen(QPen(QColor(theme.sidebar_muted or theme.accent), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), theme.radius, theme.radius)
+        text_rect = rect.adjusted(13, 12, -13, -12)
+        font = QFont(QApplication.font())
+        font.setPointSizeF(10)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.sidebar_ink or theme.ink))
+        painter.setClipRect(text_rect.adjusted(0, 0, 0, -28))
+        painter.drawText(
+            text_rect, Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop, paper.title
+        )
+        painter.setClipping(False)
+        font.setPointSizeF(8)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.sidebar_muted or theme.muted))
+        details = " · ".join(
+            filter(
+                None,
+                [
+                    paper.year,
+                    f"{paper.pages} pages" if paper.pages else "",
+                    readable_size(paper.size),
+                ],
+            )
+        )
+        if paper.status in {"error", "locked", "scanned"}:
+            details = (
+                {
+                    "error": "Unable to index",
+                    "locked": "Password protected",
+                    "scanned": "No text layer",
+                }[paper.status]
+                + " · "
+                + details
+            )
+        if paper.bookmarked:
+            details = "★ " + details
+        painter.drawText(
+            text_rect.adjusted(0, 56, 0, 0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            painter.fontMetrics().elidedText(
+                details, Qt.TextElideMode.ElideRight, text_rect.width()
+            ),
+        )
+        painter.restore()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, library: Library, settings: QSettings, auto_index=True):
+        super().__init__()
+        self.library = library
+        self.settings = settings
+        self.theme = THEMES.get(settings.value("theme", "Fieldnotes"), THEMES["Fieldnotes"])
+        self.root = str(settings.value("folder", ""))
+        self.current: Paper | None = None
+        self.all_papers: list[Paper] = []
+        self.worker = None
+        self.closing = False
+        self._populating = False
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.notes_timer = QTimer(self)
+        self.notes_timer.setSingleShot(True)
+        self.notes_timer.setInterval(400)
+        self.notes_timer.timeout.connect(self.save_notes)
+        self.setWindowTitle("Papercraft")
+        self.setMinimumSize(820, 620)
+        self.resize(1180, 820)
+        self.setAcceptDrops(True)
+        self.build_ui()
+        self.build_menu()
+        self.set_theme(self.theme.name)
+        if settings.contains("geometry"):
+            self.restoreGeometry(settings.value("geometry"))
+        if settings.contains("splitter"):
+            self.splitter.restoreState(settings.value("splitter"))
+        self.sidebar.setVisible(settings.value("sidebar", True, type=bool))
+        self.sidebar_action.setChecked(self.sidebar.isVisibleTo(self))
+        if self.root:
+            self.folder_button.setText(Path(self.root).name or self.root)
+            self.folder_button.setToolTip(self.root)
+            self.reload_library(str(settings.value("lastPaper", "")))
+            if auto_index:
+                QTimer.singleShot(0, self, self.start_index)
+        else:
+            self.update_empty()
+
+    def build_ui(self):
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setObjectName("workspace")
+        self.splitter.setHandleWidth(1)
+        self.splitter.setChildrenCollapsible(False)
+        self.setCentralWidget(self.splitter)
+        self.sidebar = QWidget(objectName="sidebar")
+        self.sidebar.setMinimumWidth(240)
+        self.sidebar.setMaximumWidth(480)
+        side = QVBoxLayout(self.sidebar)
+        side.setContentsMargins(18, 27, 18, 18)
+        side.setSpacing(18)
+        self.brand = label("papercraft", "brand")
+        side.addWidget(self.brand)
+        self.folder_button = QPushButton("Choose a folder")
+        self.folder_button.setAccessibleName("Choose research paper folder")
+        self.folder_button.clicked.connect(self.choose_folder)
+        side.addWidget(self.folder_button)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a paper…")
+        self.search.setAccessibleName("Search library by title, author, filename, or abstract")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.populate)
+        side.addWidget(self.search)
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        self.sort = QComboBox()
+        self.sort.addItems(["Title A–Z", "Recently modified"])
+        self.sort.setAccessibleName("Sort papers")
+        self.sort.currentIndexChanged.connect(self.populate)
+        filters.addWidget(self.sort, 1)
+        self.only_saved = QPushButton("Saved")
+        self.only_saved.setCheckable(True)
+        self.only_saved.setToolTip("Show bookmarked papers")
+        self.only_saved.toggled.connect(self.populate)
+        filters.addWidget(self.only_saved)
+        side.addLayout(filters)
+        self.count_label = label("ALL PAPERS", muted=True)
+        side.addWidget(self.count_label)
+        self.paper_list = QListWidget()
+        self.paper_list.setAccessibleName("Research papers")
+        self.paper_list.setItemDelegate(PaperDelegate(self))
+        self.paper_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.paper_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.paper_list.setMouseTracking(True)
+        self.paper_list.setUniformItemSizes(True)
+        self.paper_list.currentItemChanged.connect(self.select_item)
+        self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
+        side.addWidget(self.paper_list, 1)
+        self.list_message = label("", muted=True, wrap=True)
+        self.list_message.hide()
+        side.addWidget(self.list_message)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        side.addWidget(self.progress)
+        self.library_status = label("Local files. A little more clarity.", muted=True, wrap=True)
+        side.addWidget(self.library_status)
+        refresh_row = QHBoxLayout()
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.start_index)
+        refresh_row.addWidget(self.refresh_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.cancel_index)
+        self.cancel_button.hide()
+        refresh_row.addWidget(self.cancel_button)
+        refresh_row.addStretch()
+        side.addLayout(refresh_row)
+        self.splitter.addWidget(self.sidebar)
+        main = QWidget(objectName="main")
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        bar = QFrame(objectName="topbar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(20, 12, 20, 12)
+        self.toggle_button = QToolButton()
+        self.toggle_button.setToolTip("Toggle sidebar")
+        self.toggle_button.setAccessibleName("Toggle library sidebar")
+        self.toggle_button.clicked.connect(self.toggle_sidebar)
+        row.addWidget(self.toggle_button)
+        self.breadcrumb = label("Your research, close at hand", muted=True)
+        row.addWidget(self.breadcrumb, 1)
+        self.bookmark_button = QToolButton()
+        self.bookmark_button.setCheckable(True)
+        self.bookmark_button.setToolTip("Bookmark this paper")
+        self.bookmark_button.setAccessibleName("Bookmark this paper")
+        self.bookmark_button.clicked.connect(self.toggle_bookmark)
+        self.bookmark_button.setEnabled(False)
+        row.addWidget(self.bookmark_button)
+        self.notes_button = QToolButton()
+        self.notes_button.setCheckable(True)
+        self.notes_button.setToolTip("Your notes")
+        self.notes_button.setAccessibleName("Toggle paper notes")
+        self.notes_button.toggled.connect(self.toggle_notes)
+        self.notes_button.setEnabled(False)
+        row.addWidget(self.notes_button)
+        self.theme_picker = QComboBox()
+        self.theme_picker.addItems(THEMES)
+        self.theme_picker.setAccessibleName("Reading theme")
+        self.theme_picker.setToolTip("Reading theme")
+        self.theme_picker.currentTextChanged.connect(self.set_theme)
+        row.addWidget(self.theme_picker)
+        main_layout.addWidget(bar)
+        self.stack = QStackedWidget()
+        main_layout.addWidget(self.stack, 1)
+        self.empty = QWidget()
+        empty_layout = QVBoxLayout(self.empty)
+        empty_layout.setContentsMargins(65, 50, 65, 50)
+        empty_layout.setSpacing(22)
+        empty_layout.addStretch()
+        empty_layout.addWidget(label("A HOME FOR YOUR RESEARCH", "eyebrow"))
+        self.empty_title = label("Good papers.\nA quieter place to read.", "emptyTitle", wrap=True)
+        empty_layout.addWidget(self.empty_title)
+        self.empty_message = label(
+            "Choose the folder where you keep your PDFs. Papercraft will organize your papers "
+            "and bring their abstracts into view.\n\nEverything stays on your computer.",
+            muted=True,
+            wrap=True,
+        )
+        empty_layout.addWidget(self.empty_message)
+        self.empty_choose = QPushButton("Choose your papers folder", objectName="primary")
+        self.empty_choose.clicked.connect(self.choose_folder)
+        empty_layout.addWidget(self.empty_choose, alignment=Qt.AlignmentFlag.AlignLeft)
+        empty_layout.addStretch(2)
+        self.stack.addWidget(self.empty)
+        self.overview = QScrollArea()
+        self.overview.setWidgetResizable(True)
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(28, 26, 28, 26)
+        self.sheet = QWidget(objectName="readingSheet")
+        self.sheet.setMaximumWidth(950)
+        self.sheet.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.sheet_layout = QVBoxLayout(self.sheet)
+        self.sheet_layout.setContentsMargins(28, 24, 28, 30)
+        self.sheet_layout.setSpacing(18)
+        self.eyebrow = label("", "eyebrow")
+        self.sheet_layout.addWidget(self.eyebrow)
+        self.title_label = label("", "title", wrap=True)
+        self.title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sheet_layout.addWidget(self.title_label)
+        self.authors_label = label("", muted=True, wrap=True)
+        self.authors_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sheet_layout.addWidget(self.authors_label)
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        self.pages_chip = label("", "chip")
+        self.size_chip = label("", "chip")
+        self.type_chip = label("LOCAL PDF", "chip")
+        for chip in (self.pages_chip, self.size_chip, self.type_chip):
+            chips.addWidget(chip)
+        chips.addStretch()
+        self.sheet_layout.addLayout(chips)
+        self.abstract_card = QFrame(objectName="abstractCard")
+        self.abstract_layout = QVBoxLayout(self.abstract_card)
+        self.abstract_layout.setContentsMargins(0, 24, 0, 0)
+        self.abstract_layout.setSpacing(16)
+        self.abstract_layout.addWidget(label("ABSTRACT", "sectionLabel"))
+        self.abstract_label = ReadingText()
+        self.abstract_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.abstract_layout.addWidget(self.abstract_label)
+        self.extraction_note = label("", muted=True, wrap=True)
+        self.abstract_layout.addWidget(self.extraction_note)
+        self.sheet_layout.addWidget(self.abstract_card)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 8, 0, 0)
+        self.read_button = QPushButton("Read paper", objectName="primary")
+        self.read_button.clicked.connect(self.read_paper)
+        actions.addWidget(self.read_button)
+        self.reading_hint = label("", muted=True)
+        actions.addWidget(self.reading_hint)
+        actions.addStretch()
+        self.sheet_layout.addLayout(actions)
+        self.file_label = label("", muted=True, wrap=True)
+        self.file_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sheet_layout.addWidget(self.file_label)
+        outer_layout.addWidget(self.sheet)
+        outer_layout.addStretch()
+        self.overview.setWidget(outer)
+        self.stack.addWidget(self.overview)
+        self.reader = Reader()
+        self.reader.back.connect(self.show_abstract)
+        self.reader.page_changed.connect(self.save_page)
+        self.stack.addWidget(self.reader)
+        self.notes_panel = QWidget()
+        notes_layout = QVBoxLayout(self.notes_panel)
+        notes_layout.setContentsMargins(28, 12, 28, 18)
+        notes_layout.addWidget(label("YOUR NOTES · SAVED LOCALLY", "sectionLabel"))
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setAccessibleName("Notes for the selected paper")
+        self.notes_edit.setPlaceholderText("What would you like to remember?")
+        self.notes_edit.setMinimumHeight(85)
+        self.notes_edit.setMaximumHeight(150)
+        self.notes_edit.textChanged.connect(self.notes_timer.start)
+        notes_layout.addWidget(self.notes_edit)
+        self.notes_panel.hide()
+        main_layout.addWidget(self.notes_panel)
+        self.splitter.addWidget(main)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([285, 895])
+        self.statusBar().showMessage("Ready")
+
+    def build_menu(self):
+        menu = self.menuBar().addMenu("&File")
+        self.open_action = QAction("Choose &folder…", self)
+        self.open_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_action.triggered.connect(self.choose_folder)
+        menu.addAction(self.open_action)
+        self.refresh_action = QAction("&Refresh library", self)
+        self.refresh_action.setShortcut(QKeySequence("Ctrl+R"))
+        self.refresh_action.triggered.connect(self.start_index)
+        menu.addAction(self.refresh_action)
+        self.rebuild_action = QAction("Re-extract all metadata", self)
+        self.rebuild_action.triggered.connect(lambda: self.start_index(force=True))
+        menu.addAction(self.rebuild_action)
+        menu.addSeparator()
+        quit_action = QAction("&Quit", self)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self.close)
+        menu.addAction(quit_action)
+        view = self.menuBar().addMenu("&View")
+        self.sidebar_action = QAction("Library &sidebar", self, checkable=True)
+        self.sidebar_action.setChecked(True)
+        self.sidebar_action.setShortcut(QKeySequence("Ctrl+B"))
+        self.sidebar_action.triggered.connect(self.toggle_sidebar)
+        view.addAction(self.sidebar_action)
+        search = QAction("&Find", self)
+        search.setShortcut(QKeySequence.StandardKey.Find)
+        search.triggered.connect(self.focus_search)
+        view.addAction(search)
+        abstract = QAction("Back to &abstract", self)
+        abstract.setShortcut(QKeySequence("Escape"))
+        abstract.triggered.connect(self.show_abstract)
+        view.addAction(abstract)
+        themes = view.addMenu("Reading theme")
+        self.theme_actions = QActionGroup(self)
+        for name in THEMES:
+            action = QAction(name, self, checkable=True)
+            action.triggered.connect(lambda checked=False, n=name: self.set_theme(n))
+            self.theme_actions.addAction(action)
+            themes.addAction(action)
+        help_menu = self.menuBar().addMenu("&Help")
+        about = QAction("About Papercraft", self)
+        about.triggered.connect(
+            lambda: QMessageBox.about(
+                self,
+                "About Papercraft",
+                f"Papercraft {__version__}\n\nA quiet, native library for research papers.\n"
+                "Built with Qt Widgets, Qt PDF, and pypdf.\n"
+                "No accounts, uploads, or browser runtime.\n\n"
+                "PDF metadata varies; image-only papers require external OCR.\n"
+                "Third-party license notices are included with the distribution.",
+            )
+        )
+        help_menu.addAction(about)
+
+    def set_theme(self, name: str):
+        if name not in THEMES:
+            return
+        self.theme = THEMES[name]
+        apply_theme(QApplication.instance(), self.theme)
+        self.settings.setValue("theme", name)
+        self.theme_picker.blockSignals(True)
+        self.theme_picker.setCurrentText(name)
+        self.theme_picker.blockSignals(False)
+        if hasattr(self, "theme_actions"):
+            for action in self.theme_actions.actions():
+                action.setChecked(action.text() == name)
+        self.eyebrow.setText(self.theme.motto)
+        self.setWindowIcon(icon("book", self.theme.accent))
+        self.toggle_button.setIcon(icon("panel", self.theme.muted))
+        self.bookmark_button.setIcon(icon("bookmark", self.theme.accent))
+        self.notes_button.setIcon(icon("note", self.theme.muted))
+        self.read_button.setIcon(icon("book", "#ffffff"))
+        side_color = self.theme.sidebar_ink or self.theme.accent
+        self.folder_button.setIcon(icon("folder", side_color))
+        self.refresh_button.setIcon(icon("refresh", side_color))
+        self.abstract_layout.setContentsMargins(
+            20 if name in {"Margin", "Prism"} else 0,
+            24,
+            20 if name == "Prism" else 0,
+            20 if name == "Prism" else 0,
+        )
+        self.sheet_layout.setSpacing(24 if name == "Still" else 18)
+        self.paper_list.viewport().update()
+
+    def toggle_sidebar(self):
+        visible = not self.sidebar.isVisibleTo(self)
+        self.sidebar.setVisible(visible)
+        self.sidebar_action.setChecked(visible)
+        self.settings.setValue("sidebar", visible)
+
+    def focus_search(self):
+        if self.stack.currentWidget() is self.reader:
+            self.reader.search.setFocus()
+        else:
+            if not self.sidebar.isVisibleTo(self):
+                self.toggle_sidebar()
+            self.search.setFocus()
+            self.search.selectAll()
+
+    def choose_folder(self):
+        if self.worker:
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose your research papers folder", self.root or str(Path.home())
+        )
+        if folder:
+            self.set_folder(Path(folder))
+
+    def set_folder(self, folder: Path):
+        if self.worker:
+            self.statusBar().showMessage("Finish or cancel indexing before changing folders.", 6000)
+            return
+        if not folder.is_dir():
+            QMessageBox.warning(self, "Folder unavailable", f"Cannot open folder:\n{folder}")
+            return
+        self.save_notes()
+        self.reader.close_document()
+        self.current = None
+        self.root = str(folder.resolve())
+        self.settings.setValue("folder", self.root)
+        self.folder_button.setText(folder.name or self.root)
+        self.folder_button.setToolTip(self.root)
+        self.search.clear()
+        self.only_saved.setChecked(False)
+        self.reload_library()
+        self.start_index()
+
+    def start_index(self, checked=False, *, force=False):
+        if self.worker or not self.root:
+            return
+        if not Path(self.root).is_dir():
+            self.statusBar().showMessage(
+                "Library folder unavailable. Reconnect it or choose a folder."
+            )
+            self.library_status.setText("Folder unavailable · showing cached library")
+            return
+        self.worker = IndexWorker(self.library, Path(self.root), force=force)
+        self.worker.signals.progress.connect(self.index_progress)
+        self.worker.signals.finished.connect(self.index_finished)
+        self.worker.signals.failed.connect(self.index_failed)
+        self.set_indexing(True)
+        self.statusBar().showMessage("Looking for PDFs in your folder…")
+        self.pool.start(self.worker)
+
+    def set_indexing(self, active: bool):
+        for control in (
+            self.folder_button,
+            self.empty_choose,
+            self.open_action,
+            self.refresh_action,
+            self.rebuild_action,
+            self.refresh_button,
+        ):
+            control.setEnabled(not active)
+        self.cancel_button.setVisible(active)
+        self.cancel_button.setEnabled(active)
+        self.progress.setVisible(active)
+        if active:
+            self.progress.setRange(0, 0)
+            self.library_status.setText("Discovering PDFs…")
+
+    def index_progress(self, done: int, total: int, name: str):
+        self.progress.setRange(0, total)
+        self.progress.setValue(done)
+        self.library_status.setText(f"Indexing {done} of {total} papers")
+        self.statusBar().showMessage(f"Indexing: {name}")
+
+    def cancel_index(self):
+        if self.worker:
+            self.worker.cancel.set()
+            self.cancel_button.setEnabled(False)
+            self.statusBar().showMessage("Stopping after the current PDF…")
+
+    def index_finished(self, result: IndexResult):
+        self.worker = None
+        self.set_indexing(False)
+        self.reload_library()
+        message = (
+            "Indexing cancelled. Completed papers are available."
+            if result.cancelled
+            else f"{result.total} PDFs indexed · {result.updated} updated"
+            + (f" · {result.errors} need attention" if result.errors else "")
+        )
+        self.statusBar().showMessage(message)
+        if self.closing:
+            self.close()
+
+    def index_failed(self, message: str):
+        self.worker = None
+        self.set_indexing(False)
+        self.reload_library()
+        self.statusBar().showMessage(f"Indexing stopped: {message}")
+        if self.closing:
+            self.close()
+        else:
+            QMessageBox.warning(self, "Could not finish indexing", message)
+
+    def reload_library(self, preferred=""):
+        self.all_papers = self.library.papers(self.root) if self.root else []
+        path = preferred or (self.current.path if self.current else "")
+        if self.current and not any(p.path == self.current.path for p in self.all_papers):
+            self.save_notes()
+            self.reader.close_document()
+            self.current = None
+        self.populate(preferred=path)
+        self.library_status.setText(f"{len(self.all_papers)} PDFs · stored locally")
+        if not self.all_papers:
+            self.save_notes()
+            self.current = None
+            self.update_empty()
+
+    def populate(self, *_args, preferred=""):
+        if self._populating:
+            return
+        self._populating = True
+        path = preferred or (self.current.path if self.current else "")
+        query = self.search.text().strip().casefold()
+        rows = [
+            p
+            for p in self.all_papers
+            if (not self.only_saved.isChecked() or p.bookmarked)
+            and (
+                not query
+                or query
+                in f"{p.title} {p.authors} {p.year} {p.abstract} {Path(p.path).name}".casefold()
+            )
+        ]
+        rows.sort(
+            key=(lambda p: -p.mtime_ns)
+            if self.sort.currentIndex()
+            else (lambda p: p.title.casefold())
+        )
+        self.paper_list.blockSignals(True)
+        self.paper_list.clear()
+        target = None
+        for paper in rows:
+            item = QListWidgetItem(paper.title)
+            item.setData(Qt.ItemDataRole.UserRole, paper)
+            item.setToolTip(f"{paper.title}\n{paper.authors}\n{paper.path}\n{paper.detail}")
+            self.paper_list.addItem(item)
+            if paper.path == path:
+                target = item
+        if target is None and rows and self.current is None:
+            target = self.paper_list.item(0)
+        if target:
+            self.paper_list.setCurrentItem(target)
+        self.paper_list.blockSignals(False)
+        self._populating = False
+        self.count_label.setText(
+            f"{'SAVED' if self.only_saved.isChecked() else 'ALL PAPERS'}   {len(rows):02d}"
+        )
+        self.list_message.setText(
+            "No matching papers."
+            if self.all_papers
+            else "Choose a folder to begin."
+            if not self.root
+            else "No PDFs in this folder yet."
+        )
+        self.list_message.setVisible(not rows)
+        if target:
+            # Reindexing should update the overview without tearing down an open reader.
+            paper = target.data(Qt.ItemDataRole.UserRole)
+            if not self.current or self.current.path != paper.path:
+                self.select_item(target)
+            else:
+                self.current = self.library.get(paper.path)
+                self.update_overview()
+
+    def select_item(self, item, previous=None):
+        if not item:
+            return
+        self.save_notes()
+        self.reader.close_document()
+        paper = item.data(Qt.ItemDataRole.UserRole)
+        self.current = self.library.get(paper.path) or paper
+        self.settings.setValue("lastPaper", paper.path)
+        self.notes_edit.blockSignals(True)
+        self.notes_edit.setPlainText(self.current.notes)
+        self.notes_edit.blockSignals(False)
+        self.update_overview()
+        self.show_abstract()
+        self.overview.verticalScrollBar().setValue(0)
+
+    def update_overview(self):
+        p = self.current
+        if not p:
+            return
+        self.title_label.setText(p.title)
+        self.authors_label.setText(p.authors or "Authors not available in PDF metadata")
+        self.pages_chip.setText(
+            f"{p.pages} {'page' if p.pages == 1 else 'pages'}"
+            if p.pages
+            else "Page count unavailable"
+        )
+        self.size_chip.setText(readable_size(p.size))
+        self.abstract_label.setText(
+            p.abstract
+            or {
+                "locked": "This paper is password protected.",
+                "scanned": "This paper has no extractable text.",
+                "error": "This PDF could not be indexed.",
+            }.get(p.status, "An abstract wasn’t found in this PDF.")
+        )
+        self.extraction_note.setText(p.detail)
+        self.file_label.setText(Path(p.path).name)
+        self.file_label.setToolTip(p.path)
+        self.bookmark_button.setEnabled(True)
+        self.bookmark_button.setChecked(bool(p.bookmarked))
+        self.notes_button.setEnabled(True)
+        self.read_button.setEnabled(Path(p.path).is_file())
+        self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
+        self.reading_hint.setText(
+            f"Continue on page {p.page + 1}" if p.page else "Opens here, in the app"
+        )
+
+    def update_empty(self):
+        self.reader.close_document()
+        self.stack.setCurrentWidget(self.empty)
+        self.bookmark_button.setEnabled(False)
+        self.notes_button.setEnabled(False)
+        self.notes_button.setChecked(False)
+        if self.root:
+            self.empty_title.setText("Your next discovery\nstarts here.")
+            self.empty_message.setText(
+                "No indexed PDFs yet. Add papers to this folder and refresh, "
+                "or choose another folder. Subfolders are included."
+            )
+        self.breadcrumb.setText("Your research, close at hand")
+
+    def read_paper(self):
+        if not self.current:
+            return
+        if not Path(self.current.path).is_file():
+            QMessageBox.warning(
+                self,
+                "Paper unavailable",
+                "This PDF has moved or is unavailable. Refresh your library.",
+            )
+            return
+        self.save_notes()
+        self.current = self.library.get(self.current.path)
+        self.stack.setCurrentWidget(self.reader)
+        self.breadcrumb.setText("Library / Reading")
+        self.reader.open(self.current.path, self.current.page)
+
+    def show_abstract(self):
+        if self.current:
+            self.stack.setCurrentWidget(self.overview)
+            self.breadcrumb.setText("Library / Paper overview")
+            self.current = self.library.get(self.current.path) or self.current
+            self.update_overview()
+
+    def toggle_bookmark(self, checked: bool):
+        if self.current:
+            self.library.set_reader_state(self.current.path, bookmarked=checked)
+            self.current = self.library.get(self.current.path)
+            self.reload_library()
+
+    def toggle_notes(self, visible: bool):
+        self.notes_panel.setVisible(visible and self.current is not None)
+        if visible and self.current:
+            self.notes_edit.setFocus()
+        else:
+            self.save_notes()
+
+    def save_notes(self):
+        self.notes_timer.stop()
+        if self.current:
+            self.library.set_reader_state(self.current.path, notes=self.notes_edit.toPlainText())
+
+    def save_page(self, path: str, page: int):
+        self.library.set_reader_state(path, page=page)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).is_dir():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and urls[0].isLocalFile():
+            self.set_folder(Path(urls[0].toLocalFile()))
+            event.acceptProposedAction()
+
+    def closeEvent(self, event):
+        if self.worker:
+            self.closing = True
+            self.cancel_index()
+            event.ignore()
+            return
+        self.save_notes()
+        self.reader.close_document()
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("splitter", self.splitter.saveState())
+        self.settings.sync()
+        event.accept()

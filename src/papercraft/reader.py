@@ -1,0 +1,176 @@
+"""Native PDF viewer with document search, navigation, zoom, and password handling."""
+
+from PySide6.QtCore import QPointF, Signal
+from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
+from PySide6.QtPdfWidgets import QPdfView
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+class Reader(QWidget):
+    back = Signal()
+    page_changed = Signal(str, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.path = ""
+        self.start_page = 0
+        self.document = QPdfDocument(self)
+        self.view = QPdfView(self)
+        self.view.setDocument(self.document)
+        self.view.setPageMode(QPdfView.PageMode.MultiPage)
+        self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        self.search_model = QPdfSearchModel(self)
+        self.search_model.setDocument(self.document)
+        self.view.setSearchModel(self.search_model)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        bar = QFrame(objectName="readerbar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(20, 12, 20, 12)
+        self.back_button = QPushButton("Back to abstract")
+        self.back_button.clicked.connect(self.back)
+        row.addWidget(self.back_button)
+        row.addStretch()
+        self.previous = QPushButton("‹")
+        self.previous.setAccessibleName("Previous page")
+        self.previous.setFixedWidth(36)
+        self.previous.clicked.connect(lambda: self.jump(self.page.value() - 2))
+        row.addWidget(self.previous)
+        self.page = QSpinBox()
+        self.page.setRange(1, 1)
+        self.page.setKeyboardTracking(False)
+        self.page.setAccessibleName("Page number")
+        self.page.valueChanged.connect(lambda n: self.jump(n - 1))
+        row.addWidget(self.page)
+        self.total = QLabel("/ 0")
+        row.addWidget(self.total)
+        self.next = QPushButton("›")
+        self.next.setAccessibleName("Next page")
+        self.next.setFixedWidth(36)
+        self.next.clicked.connect(lambda: self.jump(self.page.value()))
+        row.addWidget(self.next)
+        row.addStretch()
+        self.zoom = QComboBox()
+        self.zoom.setAccessibleName("PDF zoom")
+        self.zoom.addItems(["Fit width", "Fit page", "75%", "100%", "125%", "150%", "200%"])
+        self.zoom.currentTextChanged.connect(self.set_zoom)
+        row.addWidget(self.zoom)
+        layout.addWidget(bar)
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(20, 10, 20, 10)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find in this paper…")
+        self.search.setAccessibleName("Find text in PDF")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.search_model.setSearchString)
+        self.search.returnPressed.connect(self.next_match)
+        search_row.addWidget(self.search, 1)
+        self.matches = QLabel("")
+        search_row.addWidget(self.matches)
+        self.find_next = QPushButton("Next match")
+        self.find_next.setEnabled(False)
+        self.find_next.clicked.connect(self.next_match)
+        search_row.addWidget(self.find_next)
+        layout.addLayout(search_row)
+        layout.addWidget(self.view, 1)
+        self.document.statusChanged.connect(self.document_status)
+        self.view.pageNavigator().currentPageChanged.connect(self.current_page_changed)
+        self.search_model.countChanged.connect(self.search_count_changed)
+
+    def open(self, path: str, page: int = 0):
+        self.close_document()
+        self.path = path
+        self.start_page = page
+        self.zoom.setCurrentIndex(0)
+        self.search.clear()
+        self.document.setPassword("")
+        error = self.document.load(path)
+        while error == QPdfDocument.Error.IncorrectPassword:
+            password, accepted = QInputDialog.getText(
+                self,
+                "Unlock paper",
+                "PDF password (not stored):",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted:
+                self.close_document()
+                self.back.emit()
+                return
+            self.document.close()
+            self.document.setPassword(password)
+            error = self.document.load(path)
+
+    def close_document(self):
+        self.path = ""
+        self.document.close()
+
+    def document_status(self, status):
+        ready = status == QPdfDocument.Status.Ready
+        self.view.setEnabled(ready)
+        self.page.setEnabled(ready)
+        self.previous.setEnabled(ready)
+        self.next.setEnabled(ready)
+        if ready:
+            count = self.document.pageCount()
+            self.page.setMaximum(max(1, count))
+            self.total.setText(f"/ {count}")
+            self.jump(min(self.start_page, max(0, count - 1)))
+        elif status == QPdfDocument.Status.Error:
+            if self.document.error() == QPdfDocument.Error.IncorrectPassword:
+                return  # open() owns the password retry/cancel flow.
+            QMessageBox.warning(
+                self,
+                "Cannot open PDF",
+                "This file could not be opened. It may have moved or be damaged.",
+            )
+            self.back.emit()
+
+    def jump(self, page: int):
+        if self.document.status() == QPdfDocument.Status.Ready:
+            page = max(0, min(page, self.document.pageCount() - 1))
+            self.view.pageNavigator().jump(page, QPointF(), self.view.zoomFactor())
+
+    def current_page_changed(self, page: int):
+        self.page.blockSignals(True)
+        self.page.setValue(page + 1)
+        self.page.blockSignals(False)
+        self.previous.setEnabled(page > 0)
+        self.next.setEnabled(page < self.document.pageCount() - 1)
+        if self.path and self.document.status() == QPdfDocument.Status.Ready:
+            self.page_changed.emit(self.path, page)
+
+    def set_zoom(self, value: str):
+        if value == "Fit width":
+            self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        elif value == "Fit page":
+            self.view.setZoomMode(QPdfView.ZoomMode.FitInView)
+        else:
+            self.view.setZoomMode(QPdfView.ZoomMode.Custom)
+            self.view.setZoomFactor(int(value.rstrip("%")) / 100)
+
+    def search_count_changed(self):
+        count = self.search_model.count()
+        self.matches.setText(f"{count} matches" if self.search.text() else "")
+        self.find_next.setEnabled(count > 0)
+
+    def next_match(self):
+        count = self.search_model.count()
+        if not count:
+            return
+        index = (self.view.currentSearchResultIndex() + 1) % count
+        result = self.search_model.resultAtIndex(index)
+        self.view.setCurrentSearchResultIndex(index)
+        self.view.pageNavigator().jump(result.page(), result.location(), self.view.zoomFactor())
