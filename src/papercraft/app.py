@@ -4,9 +4,10 @@ import argparse
 import logging
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, QStandardPaths
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QSize, QStandardPaths
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -17,30 +18,53 @@ from papercraft.window import MainWindow
 
 def smoke_test(app: QApplication) -> int:
     """Exercise the frozen app's database, Qt plugins, and actual PDF rendering."""
-    from PySide6.QtGui import QPageSize, QPainter, QPdfWriter
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
     from papercraft.ai import Connection, request_body
     from papercraft.indexing import index_folder
     from papercraft.settings import ConnectionSettings
     from papercraft.themes import THEMES
 
-    with tempfile.TemporaryDirectory(prefix="papercraft-smoke-") as temporary:
+    with (
+        tempfile.TemporaryDirectory(prefix="papercraft-smoke-") as temporary,
+        ExitStack() as cleanup,
+    ):
         root = Path(temporary)
         pdf = root / "test.pdf"
-        writer = QPdfWriter(str(pdf))
-        writer.setTitle("Papercraft packaging test")
-        writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-        painter = QPainter(writer)
-        painter.drawText(100, 300, "Abstract")
-        painter.drawText(100, 600, "A native PDF rendering and packaging smoke test.")
-        painter.end()
-        del writer
+        # Qt's Windows offscreen plugin may have no system fonts. Use a PDF
+        # standard font so the fixture always contains selectable text.
+        with PdfWriter() as writer:
+            writer.add_metadata({"/Title": "Papercraft packaging test"})
+            page = writer.add_blank_page(width=595, height=842)
+            font = DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }
+            )
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+            )
+            contents = DecodedStreamObject()
+            contents.set_data(
+                b"BT /F1 12 Tf 72 750 Td (Abstract) Tj 0 -24 Td "
+                b"(A native PDF rendering and packaging smoke test.) Tj ET"
+            )
+            page.replace_contents(contents)
+            writer.write(pdf)
         library = Library(root / "library.sqlite3")
         result = index_folder(library, root)
         assert result.total == 1 and result.errors == 0
         settings = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
         settings.setValue("folder", str(root))
         window = MainWindow(library, settings, auto_index=False)
+        # Release the PDF before removing the temporary directory, even if a
+        # check fails; otherwise Windows masks the failure with a file-lock error.
+        cleanup.callback(QCoreApplication.sendPostedEvents, None, QEvent.Type.DeferredDelete)
+        cleanup.callback(window.deleteLater)
+        cleanup.callback(window.close)
         window.show()
         app.processEvents()
         for name in THEMES:
@@ -70,7 +94,7 @@ def smoke_test(app: QApplication) -> int:
             QKeyEvent(QKeyEvent.Type.KeyPress, select_all.key(), select_all.keyboardModifiers())
         )
         window.reader.view.attach_selection()
-        assert window.chat.quote and window.chat.quote["text"]
+        assert window.chat.quote and "native PDF rendering" in window.chat.quote["text"]
         connection = Connection(model="packaging.test", name="Packaging smoke connection")
         window.chat_store.save_connection(connection)
         window.chat.refresh_connections()
@@ -91,8 +115,6 @@ def smoke_test(app: QApplication) -> int:
         # Discovery may return only the fail backend on a headless machine, but
         # all installed native plugins must be importable without metadata errors.
         keyring.backend.get_all_keyring()
-        window.close()
-        app.processEvents()
     return 0
 
 
