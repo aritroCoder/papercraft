@@ -22,6 +22,8 @@ PATHS = {
     "folder": '<path d="M3 7V4h6l3 3h9v13H3z"/>',
     "panel": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     "bookmark": '<path d="M6 3h12v19l-6-4-6 4z"/>',
+    "filter": '<path d="M4 6h16M7 12h10M10 18h4"/>',
+    "tag": '<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1"/>',
     "left": '<path d="m14 6-6 6 6 6"/>',
     "right": '<path d="m10 6 6 6-6 6"/>',
     "refresh": '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',
