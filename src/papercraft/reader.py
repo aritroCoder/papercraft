@@ -26,6 +26,7 @@ class Reader(QWidget):
     quote_selected = Signal(str, int)
     back = Signal()
     page_changed = Signal(str, int)
+    opened = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,6 +89,12 @@ class Reader(QWidget):
         self.search_button.setToolTip("Find in paper · Ctrl+F")
         row.addWidget(self.search_button)
         layout.addWidget(bar)
+        self.ocr_status = QLabel("")
+        self.ocr_status.setProperty("muted", True)
+        self.ocr_status.setContentsMargins(16, 4, 16, 4)
+        self.ocr_status.setWordWrap(True)
+        self.ocr_status.hide()
+        layout.addWidget(self.ocr_status)
         self.search_panel = QFrame(objectName="readerbar")
         search_row = QHBoxLayout(self.search_panel)
         self.search_button.toggled.connect(self.search_panel.setVisible)
@@ -162,6 +169,8 @@ class Reader(QWidget):
             error = self.document.load(path)
 
     def close_document(self):
+        self.ocr_status.clear()
+        self.ocr_status.hide()
         self.view.clear_selection()
         self.path = ""
         self.document.close()
@@ -178,6 +187,7 @@ class Reader(QWidget):
             self.page.setMaximum(max(1, count))
             self.total.setText(f"/ {count}")
             self.jump(min(self.start_page, max(0, count - 1)))
+            self.opened.emit()
         elif status == QPdfDocument.Status.Error:
             if self.document.error() == QPdfDocument.Error.IncorrectPassword:
                 return  # open() owns the password retry/cancel flow.

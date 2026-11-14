@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QSize, QStandardPaths
@@ -56,6 +56,25 @@ def smoke_test(app: QApplication) -> int:
         library = Library(root / "library.sqlite3")
         result = index_folder(library, root)
         assert result.total == 1 and result.errors == 0
+        # A real raster-only PDF verifies the bundled CPU runtime and model files,
+        # including inside the installed application, without any network access.
+        from threading import Event
+
+        import pypdfium2 as pdfium
+
+        from papercraft.ocr import prepare_text
+
+        scanned = root / "scanned.pdf"
+        with (
+            pdfium.PdfDocument(pdf) as document,
+            closing(document[0]) as page,
+            closing(page.render(scale=3)) as bitmap,
+            bitmap.to_pil().convert("RGB") as image,
+        ):
+            image.save(scanned, "PDF")
+        recognized = prepare_text(library, str(scanned), "", Event())
+        assert recognized.ocr_pages == 1, "Bundled OCR could not read a scanned PDF"
+        assert "native PDF rendering" in recognized.pages[0], recognized.pages[0]
         settings = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
         settings.setValue("folder", str(root))
         window = MainWindow(library, settings, auto_index=False)
@@ -64,6 +83,13 @@ def smoke_test(app: QApplication) -> int:
         cleanup.callback(QCoreApplication.sendPostedEvents, None, QEvent.Type.DeferredDelete)
         cleanup.callback(window.deleteLater)
         cleanup.callback(window.close)
+
+        def finish_text_preparation():
+            window.chat.text_preparation.cancel()
+            window.chat.text_preparation.pool.waitForDone()
+            app.processEvents()
+
+        cleanup.callback(finish_text_preparation)
         window.show()
         app.processEvents()
         for name in THEMES:

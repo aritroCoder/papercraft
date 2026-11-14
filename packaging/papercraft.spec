@@ -16,6 +16,7 @@ a = Analysis(
            (str(root / "build" / "licenses"), "licenses"),
            (str(root / "assets" / "icon.svg"), "assets")]
           + collect_data_files("papercraft", includes=["assets/*.js"])
+          + collect_data_files("rapidocr", includes=["*.yaml", "models/*.onnx"])
           + collect_data_files("py_mini_racer", includes=["icudtl.dat"]),
     hiddenimports=[],
     hookspath=[],

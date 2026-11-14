@@ -50,6 +50,14 @@ class Library:
                     path TEXT NOT NULL REFERENCES papers(path),
                     PRIMARY KEY (root, path)
                 );
+                CREATE TABLE IF NOT EXISTS paper_text (
+                    path TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    page INTEGER NOT NULL,
+                    text TEXT NOT NULL,
+                    ocr INTEGER NOT NULL,
+                    PRIMARY KEY (path, page)
+                );
                 PRAGMA user_version=1;
             """)
 

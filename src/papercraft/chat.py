@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from papercraft.ai import ChatError, Job, bedrock_reply, extract_context, request_body
 from papercraft.icons import icon
+from papercraft.ocr import TextPreparation
 from papercraft.rich_text import ChatText, warm_markdown
 from papercraft.settings import plain_label
 from papercraft.widgets import ComboBox as QComboBox
@@ -52,6 +53,8 @@ class ChatPanel(QWidget):
         self.job = None
         self.pending = None
         self.drafts = {}
+        self.text_preparation = TextPreparation(store.library, self)
+        self.text_preparation.updated.connect(self.text_progress)
         self.setObjectName("chatPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumWidth(300)
@@ -188,6 +191,7 @@ class ChatPanel(QWidget):
     def set_paper(self, paper):
         if self.paper and paper and self.paper.path == paper.path:
             self.paper = paper
+            self.prepare_text()
             return
         if self.paper:
             self.drafts[self.paper.path] = (self.composer.toPlainText(), self.quote)
@@ -203,6 +207,29 @@ class ChatPanel(QWidget):
         self.show_quote()
         self.render()
         self.update_controls()
+        if paper:
+            self.prepare_text()
+        else:
+            self.text_preparation.cancel()
+
+    def prepare_text(self):
+        if not self.paper:
+            return None
+        try:
+            return self.text_preparation.open(
+                self.paper.path, self.password_provider(self.paper.path)
+            )
+        except (OSError, ChatError):
+            self.status.setText("This PDF is unavailable. Refresh the library or reopen it.")
+            return None
+
+    def text_progress(self, path, message):
+        if self.paper and self.paper.path == path:
+            if self.job:
+                if self.scope.currentText() != "Selection only":
+                    self.status.setText(message or "Paper text ready; waiting for the model…")
+            elif self.connections:
+                self.status.setText(message)
 
     def attach_quote(self, text, page):
         if not self.paper:
@@ -364,6 +391,9 @@ class ChatPanel(QWidget):
         scope = self.scope.currentText()
         history = self.store.turns(path) if scope != "Selection only" else []
         password = self.password_provider(path)
+        text_task = self.prepare_text() if scope != "Selection only" else None
+        if scope != "Selection only" and text_task is None:
+            return
         pending = {
             "question": question,
             "quote": quote,
@@ -372,8 +402,9 @@ class ChatPanel(QWidget):
         }
 
         def run(cancelled):
+            prepared = text_task.wait(cancelled) if text_task else None
             passages, description = extract_context(
-                path, question, scope, quote, cancelled, password
+                path, question, scope, quote, cancelled, password, prepared
             )
             if cancelled.is_set():
                 raise ChatError("Cancelled")

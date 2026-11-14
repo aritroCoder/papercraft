@@ -19,6 +19,17 @@ replacement libraries. No Qt WebEngine or browser renderer is used.
   and [PDFium's license](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE).
 - **pypdf**: BSD-3-Clause. [Source](https://github.com/py-pdf/pypdf).
   Its license is copied from the installed distribution into packaged builds.
+- **RapidOCR / PaddleOCR models**: Apache-2.0. Bundled PP-OCRv6 small detection
+  and recognition models and PP-OCR mobile orientation classifier run locally.
+  [RapidOCR source and model attribution](https://github.com/RapidAI/RapidOCR),
+  [PaddleOCR source](https://github.com/PaddlePaddle/PaddleOCR).
+- **ONNX Runtime**: MIT. CPU inference for the bundled OCR models.
+  [Source](https://github.com/microsoft/onnxruntime).
+- **pypdfium2 / PDFium**: PDF rasterization and text extraction for the OCR worker.
+  [Source and licenses](https://github.com/pypdfium2-team/pypdfium2).
+- **OpenCV / NumPy / Pillow / Shapely / pyclipper / OmegaConf**: OCR image processing
+  and configuration. Their installed license and notice files are included in
+  packaged builds along with the OCR runtime and model notices.
 - **Boto3 / Botocore / s3transfer / JMESPath**: AWS SDK and JSON querying dependencies.
   [Boto3 source](https://github.com/boto/boto3),
   [Botocore source](https://github.com/boto/botocore).

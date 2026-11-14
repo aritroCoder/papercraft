@@ -142,7 +142,7 @@ def extract_paper(path: Path) -> Paper:
             "no_abstract": (
                 "No labeled abstract found in the first three pages. Open the paper to read it."
             ),
-            "scanned": "No extractable text found. This may be a scanned PDF; OCR is not included.",
+            "scanned": "Scanned PDF. Local text recognition starts when you open this paper.",
         }[status]
         base["title"] = extract_title(title, title_candidates, path)
         return Paper(

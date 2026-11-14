@@ -420,6 +420,9 @@ class MainWindow(QMainWindow):
         self.chat.close_requested.connect(lambda: self.chat_button.setChecked(False))
         self.chat.page_requested.connect(self.open_citation)
         self.chat.idle.connect(self.chat_idle)
+        self.reader.opened.connect(self.reader_opened)
+        self.chat.text_preparation.updated.connect(self.text_progress)
+        self.chat.text_preparation.idle.connect(self.chat_idle)
         self.reading_splitter.addWidget(self.chat)
         self.reading_splitter.setStretchFactor(0, 1)
         self.reading_splitter.setSizes([650, 360])
@@ -467,6 +470,16 @@ class MainWindow(QMainWindow):
 
     def paper_password(self, path):
         return self.reader.document.password() if self.reader.path == path else ""
+
+    def reader_opened(self):
+        task = self.chat.prepare_text()
+        if task:
+            self.text_progress(task.path, task.message)
+
+    def text_progress(self, path, message):
+        if self.reader.path == path:
+            self.reader.ocr_status.setText(message)
+            self.reader.ocr_status.setVisible(bool(message))
 
     def add_to_chat(self, text, page=0):
         self.chat_button.setChecked(True)
@@ -551,7 +564,7 @@ class MainWindow(QMainWindow):
                 "Built with Qt Widgets, Qt PDF, and pypdf.\n"
                 "Local reading with optional AWS Bedrock chat.\n"
                 "Chat sends selected context to your configured model.\n\n"
-                "PDF metadata varies; image-only papers require external OCR.\n"
+                "Image-only pages use local OCR for AI chat when opened.\n"
                 "Third-party license notices are included with the distribution.",
             )
         )
@@ -815,7 +828,7 @@ class MainWindow(QMainWindow):
             p.abstract
             or {
                 "locked": "This paper is password protected.",
-                "scanned": "This paper has no extractable text.",
+                "scanned": "An abstract is not available for this scanned PDF.",
                 "error": "This PDF could not be indexed.",
             }.get(p.status, "An abstract wasn’t found in this PDF.")
         )
@@ -915,6 +928,13 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
+        if self.chat.text_preparation.workers:
+            self.closing = True
+            self.chat.text_preparation.cancel()
+            self.chat.stop()
+            self.statusBar().showMessage("Stopping local text recognition…")
+            event.ignore()
+            return
         if self.settings_page is not None and self.settings_page.job:
             self.closing = True
             self.settings_page.done(0)

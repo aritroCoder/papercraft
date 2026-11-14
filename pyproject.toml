@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "papercraft"
-version = "0.0.1-rc7"
+version = "0.0.1-rc8"
 description = "A quiet, native desktop library for research papers."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -17,7 +17,11 @@ dependencies = [
     "markdown-it-py>=4,<5",
     "mdit-py-plugins>=0.5,<0.6",
     "mini-racer>=0.14,<0.15",
+    "onnxruntime>=1.20,<2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "pypdf[crypto]>=6,<7",
+    "pypdfium2>=4.30,<6",
+    "rapidocr==3.10.0",
 ]
 
 [project.gui-scripts]

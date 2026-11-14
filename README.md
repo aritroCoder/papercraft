@@ -134,7 +134,7 @@ Context modes:
   paper text, carrying PDF page numbers. No embeddings or extra model requests.
 - **Whole paper:** up to 120,000 characters in document order. The conversation
   records when the paper exceeded that limit. Very large documents are scanned
-  up to two million extracted characters; no OCR is performed.
+  up to two million extracted characters or 2,000 pages, whichever comes first.
 - **Selection only:** sends the attached quote and question, with no other paper
   passages or previous chat. This is useful for limiting shared context.
 
@@ -143,8 +143,25 @@ Answers appear when the model request completes. **Stop** discards an active
 answer; an already-submitted AWS request may still finish and incur charges.
 Switching papers cancels the pending answer and preserves your draft. Closing
 waits for active work to finish, with bounded network timeouts. There are no
-background model calls. **Clear chat** deletes the current paper's local history.
+background Bedrock calls. **Clear chat** deletes the current paper's local history.
 PDF passwords are used only in memory, never persisted.
+
+### Scanned PDFs and local OCR
+
+Selecting a paper starts background text preparation. Pages with usable text
+skip OCR; scanned or sparse-text pages use the bundled RapidOCR PP-OCRv6 small
+models on the CPU (about 32 MB of model weights). No GPU, cloud OCR service,
+additional API key, or first-run model download is needed. A question sent while
+preparation is running waits for the text before contacting Bedrock. The reader
+and chat show page progress. Switching papers cancels preparation after the
+current page, and reopening resumes from cached pages.
+
+Recognized text is cached beside the library in SQLite, with PDF page numbers
+for citations. Changing the PDF invalidates its cache. Password-protected PDFs
+must be unlocked in the reader; their extracted text stays in memory. The source
+PDF is never modified. OCR supplies chat context; it does not add a selectable
+text layer to the original scan. OCR can misread equations, tables, unusual
+layouts, and poor scans; check the original page for precise notation.
 
 ### Markdown and equations
 
@@ -256,7 +273,8 @@ QT_QPA_PLATFORM=offscreen uv run python -m papercraft --smoke-test
 
 Abstract extraction is heuristic and examines the first three pages. The app
 explicitly reports missing abstracts, scanned PDFs, locked files, and parse
-errors. It does not invent summaries, fetch metadata online, or perform OCR.
+errors. It does not invent summaries or fetch metadata online. Background OCR
+provides chat context for scanned pages when you open a paper.
 Complex layouts may need to be read in the original PDF. Author names are shown
 when embedded author metadata is available; publication dates are not inferred
 from PDF creation timestamps. Titles inferred from front-page typography can

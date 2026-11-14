@@ -99,6 +99,11 @@ def serif_family() -> str:
 
 
 def apply_theme(app: QApplication, theme: Theme):
+    # Reapplying an identical application stylesheet repolishes every Qt widget,
+    # including windows pending deferred deletion. Leave an unchanged theme alone.
+    if app.property("papercraftTheme") == theme.name:
+        return
+    app.setProperty("papercraftTheme", theme.name)
     t = theme
     if not app.property("papercraftFusion"):
         app.setStyle("Fusion")

@@ -189,24 +189,27 @@ class ChatStore:
             db.execute("DELETE FROM chat_turns WHERE paper=?", (paper,))
 
 
-def extract_context(path, question, scope, quote, cancelled, password=""):
+def extract_context(path, question, scope, quote, cancelled, password="", prepared=None):
     """Bounded lexical retrieval with explicit PDF page numbers, entirely local."""
     if scope == "Selection only":
         if not quote:
             raise ChatError("Select text and add it to chat first, or change the context mode.")
         return [], "Selected text only"
     try:
-        pdf = PdfReader(path)
-        if pdf.is_encrypted and not pdf.decrypt(password):
-            raise ChatError("Open and unlock this PDF in the reader before asking about it.")
+        if prepared is None:
+            pdf = PdfReader(path)
+            if pdf.is_encrypted and not pdf.decrypt(password):
+                raise ChatError("Open and unlock this PDF in the reader before asking about it.")
+            page_texts = ((page.extract_text() or "").strip() for page in pdf.pages)
+        else:
+            page_texts = prepared.pages
         terms = set(re.findall(r"\w{3,}", question.casefold()))
         chunks = []
         total = 0
-        extraction_limited = False
-        for i, page in enumerate(pdf.pages):
+        extraction_limited = bool(prepared and prepared.limited)
+        for i, page_text in enumerate(page_texts):
             if cancelled.is_set():
                 raise ChatError("Cancelled")
-            page_text = (page.extract_text() or "").strip()
             # Avoid retaining unbounded text from unusually large documents.
             remaining = 2_000_000 - total
             if len(page_text) > remaining:
@@ -229,7 +232,12 @@ def extract_context(path, question, scope, quote, cancelled, password=""):
     if not chunks:
         if quote:
             return [], "Selected text only · no other extractable text"
-        raise ChatError("This PDF has no extractable text. Scanned pages need OCR first.")
+        raise ChatError(
+            "No readable text was found, even after local OCR. "
+            "Try a clearer scan or add a passage to chat manually."
+            if prepared is not None
+            else "This PDF has no extractable text. Open it to run local OCR first."
+        )
     budget = 120_000 if scope == "Whole paper" else 24_000
     if scope == "Relevant passages":
         chunks.sort(key=lambda part: (-part[0], part[1], part[2]))
@@ -244,6 +252,8 @@ def extract_context(path, question, scope, quote, cancelled, password=""):
     passages = [{"page": p, "text": text} for p, _, text in chosen]
     limited = len(chosen) < len(chunks) or extraction_limited
     description = f"{len({p for p, _, _ in chosen})} pages · {used:,} characters"
+    if prepared and prepared.ocr_pages:
+        description += " · includes local OCR text"
     if scope == "Whole paper" and limited:
         description += " · paper truncated to context limit"
     elif limited:
