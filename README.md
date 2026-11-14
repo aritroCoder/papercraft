@@ -148,9 +148,13 @@ page links are navigation aids, not verification of a claim.
 The paper picker is inside the bottom-left corner of the message box. The open
 paper is selected by default; with no sources it shows **+**. Click it to open an
 upward checklist, search the added folder, select any number of papers, or clear
-the selection. Selection changes apply immediately. **Done**, Escape, or clicking
-outside closes the picker. Attached passages automatically retain their paper
+the selection. Selection changes apply immediately; Escape or clicking outside
+closes the picker. Arrow keys navigate, and Space or Enter toggles a paper. The
+compact menu uses one-line titles with full metadata in tooltips; passage-bound
+sources show a lock and a **Passage** label. Attached passages retain their paper
 reference until the passage is removed. Source choices are saved per conversation.
+The model selector sits beside the source control inside the composer, which grows
+from a compact initial height as the question gets longer.
 
 There is no context-mode setting. The model receives references rather than full
 papers and can use three tools:

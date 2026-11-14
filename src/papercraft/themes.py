@@ -90,6 +90,22 @@ THEMES = {
 }
 
 
+def context_muted(theme):
+    """Keep compact context controls readable against their paper surface."""
+
+    def luminance(color):
+        values = [color.redF(), color.greenF(), color.blueF()]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in values]
+        return sum(v * weight for v, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+    color, background = QColor(theme.muted), luminance(QColor(theme.paper))
+    while (max(luminance(color), background) + 0.05) / (
+        min(luminance(color), background) + 0.05
+    ) < 4.5:
+        color = color.darker(105)
+    return color.name()
+
+
 def serif_family() -> str:
     available = set(QFontDatabase.families())
     return next(
@@ -106,6 +122,7 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         return
     target.setProperty("papercraftTheme", theme.name)
     t = theme
+    context_dim = context_muted(t)
     if not app.property("papercraftFusion"):
         app.setStyle("Fusion")
         app.setProperty("papercraftFusion", True)
@@ -222,6 +239,7 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QWidget#chatPanel {{ background: {chat}; border-left: 1px solid {t.line}; }}
         QWidget#chatMessages {{ background: {chat}; }}
         QLabel#chatTitle {{ font: 25px "{family}"; color: {t.ink}; }}
+        QWidget#chatPanel QLabel#chatTitle {{ font: 17px "{sans}"; color: {t.ink}; }}
         QLabel#chatPaper {{ color: {t.muted}; font-size: 12px; }}
         QLabel#chatPrompt {{ font: 19px "{family}"; padding: 10px 0; }}
         QLabel#chatStatus {{ color: {t.muted}; font-size: 11px; }}
@@ -308,34 +326,51 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QToolButton#iconButton:hover, QPushButton#iconButton:hover,
         QToolButton#iconButton:checked {{ background: {soft}; }}
         QPushButton#quietButton {{ padding: 7px 10px; font-size: 12px; }}
-        QComboBox#modelPicker {{ background: {t.paper}; border-radius: 14px; font-size: 11px; }}
+        QComboBox#modelPicker {{ background: transparent; border: none;
+            border-radius: 4px; padding: 2px;
+            color: {context_dim}; font-size: 12px; min-height: 0; }}
+        QComboBox#modelPicker:hover {{ color: {t.ink}; }}
+        QComboBox#modelPicker::drop-down {{ width: 15px; }}
         QFrame#composerCard {{ background: {t.paper};
             border: 1px solid {t.line};
-            border-radius: {t.radius}px;
+            border-radius: 14px;
             }}
         QPlainTextEdit#chatComposer {{ background: transparent;
             border: none;
             padding: 0;
             font-size: 13px;
             }}
-        QPushButton#sourcePickerButton {{ background: {t.background};
-            border: 1px solid {t.line}; border-radius: {t.radius}px;
-            padding: 5px 8px; font-size: 11px; text-align: left; }}
+        QPushButton#sourcePickerButton {{ background: transparent;
+            border: none; border-radius: 5px;
+            padding: 2px 5px; font-size: 12px; color: {context_dim}; text-align: left; }}
+        QPushButton#sourcePickerButton:hover {{ background: {soft}; color: {t.ink}; }}
+        QPushButton#sourcePickerButton:focus {{ border: 1px solid {t.muted}; }}
+        QPushButton#sourcePickerButton[empty="true"] {{ background: {soft};
+            border-radius: 13px; font-size: 19px; text-align: center; padding: 0; }}
         QFrame#paperSourcePopup {{ background: {t.paper}; color: {t.ink};
-            border: 1px solid {t.line}; border-radius: {t.radius}px; }}
-        QFrame#paperSourcePopup QListWidget {{ background: {t.paper}; }}
-        QFrame#paperSourcePopup QListWidget::item {{ padding: 5px; border-radius: {t.radius}px;
-            color: {t.ink}; }}
-        QFrame#paperSourcePopup QListWidget::item:hover {{ background: {soft}; }}
+            border: 1px solid {t.line}; border-radius: 10px; }}
+        QLineEdit#sourceSearch, QLineEdit#sourceSearch:focus {{ background: transparent;
+            border: none; border-radius: 0; padding: 5px 8px; font-size: 12px; }}
+        QListWidget#sourceList {{ background: transparent; border: none; outline: none; }}
+        QListWidget#sourceList::item {{ padding: 0; border: none; }}
+        QFrame#paperSourcePopup QScrollBar:vertical {{ width: 5px; }}
+        QFrame#sourceDivider {{ border: none; background: {t.line}; }}
+        QLabel#sourceCount {{ font-size: 11px; color: {context_dim}; }}
+        QLabel#sourceEmpty {{ font-size: 12px; color: {t.muted}; padding: 14px; }}
+        QPushButton#sourceAction {{ border: none; background: transparent;
+            padding: 3px 4px; border-radius: 3px; color: {context_dim}; font-size: 11px; }}
+        QPushButton#sourceAction:hover {{ color: {t.ink}; background: {soft}; }}
+        QPushButton#sourceAction:focus {{ border: 1px solid {t.muted}; }}
+        QPushButton#sourceAction:disabled {{ color: {t.line}; }}
         QFrame#toolActivity {{ border: 1px solid {t.line}; border-radius: {t.radius}px;
             background: transparent; }}
         QFrame#toolActivity QToolButton {{ border: none; color: {t.ink};
             background: transparent; text-align: left; font-size: 12px; }}
         QLabel#toolActivityText {{ font-size: 11px; color: {t.muted}; }}
-        QPushButton#sendButton {{ background: {t.accent};
+        QPushButton#sendButton {{ background: {t.ink};
             border: none;
-            border-radius: 6px;
-            padding: 5px;
+            border-radius: 13px;
+            padding: 4px;
             }}
         QPushButton#sendButton:disabled {{ background: {t.line}; }}
         QLabel#chatPrivacy {{ color: {t.muted}; font-size: 10px; }}

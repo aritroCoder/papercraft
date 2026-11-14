@@ -377,14 +377,14 @@ def test_composer_dropup_selection_and_persistence(qtbot, library, tmp_path, mak
     assert picker.list.count() == 2
     picker.select_all()
     assert picker.isVisible() and len(panel.source_paths) == 2
-    assert panel.source_button.text() == "2 papers ⌃"
+    assert panel.source_button.text() == "2 papers"
     assert set(panel.store.sources(first)) == panel.source_paths
     picker.search.setText("B different")
     assert picker.list.count() == 1
     qtbot.keyClick(picker.search, Qt.Key.Key_Escape)
     assert not picker.isVisible()
     panel.source_button.click()
-    picker.done.click()
+    picker.close_picker()
     assert not picker.isVisible()
     # Changing themes must leave drafts and sources intact.
     panel.composer.setPlainText("Keep my draft")
@@ -559,3 +559,71 @@ def test_retry_question_retains_original_sources(qtbot, library, tmp_path, make_
     qtbot.waitUntil(lambda: panel.job is None)
     assert seen == [{paper_id(p.path) for p in papers}]
     assert panel.store.turns(panel.conversation)[0]["question"] == turn["question"]
+
+
+def test_compact_picker_row_and_keyboard_interaction(qtbot, library, tmp_path, make_pdf):
+    window = window_with_papers(qtbot, library, tmp_path, make_pdf)
+    panel = window.chat
+    panel.set_sources(set())
+    panel.open_sources()
+    picker = panel.source_picker
+    qtbot.keyClick(picker.search, Qt.Key.Key_Down)
+    assert picker.list.currentRow() == 0
+    qtbot.keyClick(picker.list, Qt.Key.Key_Space)
+    assert len(panel.source_paths) == 1 and picker.isVisible()
+    qtbot.keyClick(picker.list, Qt.Key.Key_Return)
+    assert not panel.source_paths and picker.isVisible()
+    item = picker.list.item(1)
+    qtbot.mouseClick(
+        picker.list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=picker.list.visualItemRect(item).center(),
+    )
+    assert panel.source_paths == {item.data(Qt.ItemDataRole.UserRole)}
+    qtbot.keyClick(picker.list, Qt.Key.Key_Escape)
+    assert not picker.isVisible()
+    window.add_to_chat("Selected evidence", 1)
+    panel.open_sources()
+    required = next(
+        picker.list.item(i)
+        for i in range(picker.list.count())
+        if picker.list.item(i).data(Qt.ItemDataRole.UserRole + 2)
+    )
+    assert not required.flags() & Qt.ItemFlag.ItemIsEnabled
+    assert "passage" in required.data(Qt.ItemDataRole.AccessibleDescriptionRole)
+    picker.close_picker()
+
+
+@pytest.mark.parametrize("width", [320, 420, 560])
+def test_compact_composer_size_and_growth(qtbot, library, tmp_path, make_pdf, width):
+    window = window_with_papers(qtbot, library, tmp_path, make_pdf)
+    panel = window.chat
+    panel.setFixedWidth(width)
+    panel.composer.clear()
+    qtbot.waitUntil(lambda: panel.composer.height() == 54)
+    card = panel.source_button.parentWidget()
+    assert 95 <= card.height() <= 112
+    assert panel.models.parentWidget() is card
+    assert panel.source_button.geometry().right() < panel.models.geometry().left()
+    assert panel.models.geometry().right() < panel.send_button.geometry().left()
+    panel.composer.setPlainText("One line\n" * 10)
+    qtbot.waitUntil(lambda: panel.composer.height() == 130)
+    qtbot.waitUntil(lambda: card.height() > 160)
+    panel.composer.clear()
+    qtbot.waitUntil(lambda: panel.composer.height() == 54)
+
+
+def test_context_controls_have_readable_secondary_colors():
+    from PySide6.QtGui import QColor
+
+    from papercraft.themes import context_muted
+
+    def lum(value):
+        color = QColor(value)
+        rgb = [color.redF(), color.greenF(), color.blueF()]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return sum(v * weight for v, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+    for theme in THEMES.values():
+        dark, light = sorted([lum(context_muted(theme)), lum(theme.paper)])
+        assert (light + 0.05) / (dark + 0.05) >= 4.5

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "papercraft"
-version = "0.0.1-rc14"
+version = "0.0.1-rc15"
 description = "A quiet, native desktop library for research papers."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
