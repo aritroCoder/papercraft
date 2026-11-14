@@ -7,12 +7,26 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QTextBlockFormat, QText
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QSizePolicy,
+    QSpinBox,
     QStyle,
     QStyleOptionComboBox,
     QTextEdit,
 )
+
+
+class SpinBox(QSpinBox):
+    """Allow typing and arrow controls; leave wheel events to the scrolling page."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class DoubleSpinBox(QDoubleSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class ReadingText(QTextEdit):
@@ -123,6 +137,9 @@ class ThemeCard(QAbstractButton):
 
 class ComboBox(QComboBox):
     """A Qt combo box with a palette-aware vector chevron on every platform."""
+
+    def wheelEvent(self, event):
+        event.ignore()
 
     def paintEvent(self, event):
         super().paintEvent(event)

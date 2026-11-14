@@ -6,7 +6,6 @@ from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -19,7 +18,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSpinBox,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -29,6 +27,8 @@ from PySide6.QtWidgets import (
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox as QComboBox
+from papercraft.widgets import DoubleSpinBox as QDoubleSpinBox
+from papercraft.widgets import SpinBox as QSpinBox
 from papercraft.widgets import ThemeCard
 
 

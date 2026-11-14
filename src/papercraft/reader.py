@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
 from papercraft.icons import icon
 from papercraft.pdf_selection import SelectablePdfView
 from papercraft.widgets import ComboBox as QComboBox
+from papercraft.widgets import SpinBox as QSpinBox
 
 
 class Reader(QWidget):

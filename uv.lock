@@ -497,7 +497,7 @@ wheels = [
 
 [[package]]
 name = "papercraft"
-version = "0.0.1rc6"
+version = "0.0.1rc7"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
