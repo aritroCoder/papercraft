@@ -17,7 +17,8 @@ references; they are not part of the application or installers.
 - Paper titles from document metadata or prominent front-page text, with filename fallback.
 - Extracted abstracts, available author metadata, page counts, and file sizes.
 - Search by title, author, filename, or abstract; sort by title or file modification time.
-- Collapsible, resizable sidebar, with a saved-papers filter.
+- Collapsible, resizable sidebar, with an icon-only filter for saved papers and tags.
+- Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
 - **Ask Anything** chat sidebar in every theme, with per-paper conversation history and page links.
@@ -73,6 +74,19 @@ The book icon in the title bar opens the File, View, and Help menus.
 Refresh checks for added, changed, or removed PDFs. The library also refreshes
 on startup. **File → Re-extract all metadata** bypasses the cache after an
 extraction upgrade. Folder contents are not watched continuously.
+
+Create labels in **Settings → Tags**, choosing a name and color for each. Select
+an existing tag to rename or recolor it. In a paper’s overview, use **Add tags** or
+**Edit tags** to select multiple labels; the tag icon in the top bar also works
+while reading a PDF. Changes apply immediately and survive restarts and reindexing.
+Deleting a tag removes its assignments without deleting papers, bookmarks, or notes.
+
+The filter icon beside the library sort control combines **Saved only** with a
+searchable tag checklist. Papers match **any** selected tag; Saved only and the
+library search further narrow those results. The icon shows the number of active
+filters. Use **Clear all** in the popup to reset tag and saved filters. Tags are
+shared across folders; filters apply to the current folder and reset when changing
+folders or restarting the app.
 
 | Shortcut | Action |
 | --- | --- |
