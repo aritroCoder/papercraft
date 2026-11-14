@@ -318,12 +318,20 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             padding: 0;
             font-size: 13px;
             }}
-        QComboBox#contextPicker {{ background: transparent;
-            border: none;
-            padding: 3px 20px 3px 0;
-            font-size: 10px;
-            color: {t.muted};
-            }}
+        QPushButton#sourcePickerButton {{ background: {t.background};
+            border: 1px solid {t.line}; border-radius: {t.radius}px;
+            padding: 5px 8px; font-size: 11px; text-align: left; }}
+        QFrame#paperSourcePopup {{ background: {t.paper}; color: {t.ink};
+            border: 1px solid {t.line}; border-radius: {t.radius}px; }}
+        QFrame#paperSourcePopup QListWidget {{ background: {t.paper}; }}
+        QFrame#paperSourcePopup QListWidget::item {{ padding: 5px; border-radius: {t.radius}px;
+            color: {t.ink}; }}
+        QFrame#paperSourcePopup QListWidget::item:hover {{ background: {soft}; }}
+        QFrame#toolActivity {{ border: 1px solid {t.line}; border-radius: {t.radius}px;
+            background: transparent; }}
+        QFrame#toolActivity QToolButton {{ border: none; color: {t.ink};
+            background: transparent; text-align: left; font-size: 12px; }}
+        QLabel#toolActivityText {{ font-size: 11px; color: {t.muted}; }}
         QPushButton#sendButton {{ background: {t.accent};
             border: none;
             border-radius: 6px;

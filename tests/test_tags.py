@@ -298,3 +298,35 @@ def test_tags_use_existing_themes_at_minimum_window_size(qtbot, tagged_window, t
     window.open_settings(page="tags")
     assert not window.grab().isNull()
     assert window.settings_page.tags_page.heading.text() == "Create a tag"
+
+
+def test_tag_filters_and_source_citations_survive_library_refresh(tagged_window):
+    window, methods, foundations = tagged_window
+    panel = window.chat
+    conversation = panel.conversation
+    sources = {p.path for p in window.all_papers}
+    panel.set_sources(sources)
+    panel.composer.setPlainText("Compare these papers")
+    check_tag(window.filter_popup, methods)
+    assert titles(window) == {"Alpha methods", "Gamma both"}
+    other = next(p for p in window.all_papers if p.title == "Beta foundations")
+    window.open_source_citation(other.path, 0)
+    assert window.reader.path == other.path
+    assert panel.conversation == conversation
+    assert panel.source_paths == sources
+    window.library.set_paper_tags(other.path, [methods.id, foundations.id])
+    window.tags_changed()
+    assert titles(window) == {"Alpha methods", "Beta foundations", "Gamma both"}
+    assert panel.source_paths == sources
+    assert panel.conversation == conversation
+    assert panel.composer.toPlainText() == "Compare these papers"
+    assert window.reader.path == other.path
+    # Reconciliation must refresh the tag counts and available AI sources together.
+    removed = next(p for p in window.all_papers if p.title == "Gamma both")
+    window.library.reconcile(window.root, sources - {removed.path})
+    window.reload_library()
+    assert titles(window) == {"Alpha methods", "Beta foundations"}
+    assert panel.source_paths == sources - {removed.path}
+    assert {p.path for p in panel.available_papers} == sources - {removed.path}
+    assert panel.conversation == conversation
+    assert window.filter_popup.selected == {methods.id}
