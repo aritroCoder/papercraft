@@ -20,7 +20,8 @@ references; they are not part of the application or installers.
 - Collapsible, resizable sidebar, with a saved-papers filter.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
-- **Ask Anything** chat sidebar in every theme, with per-paper conversation history and page links.
+- **Ask Anything** in every theme, with a multi-paper picker inside the composer,
+  saved source selections, on-demand reading tools, activity, and source/page citations.
 - Native Markdown and offline LaTeX rendering, with selectable text and vector equations.
 - Select a PDF passage or abstract text and **Add to chat** with its source page.
 - Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
@@ -28,8 +29,9 @@ references; they are not part of the application or installers.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 
 Your PDFs stay where they are. Indexing and reading work offline; the app does
-not modify or upload PDF files. **Sending a chat question transmits extracted
-paper text, your question, and recent conversation to your chosen Bedrock model.**
+not modify or upload PDF files. **Sending a question shares selected-paper metadata,
+your question, any attached passage, and recent conversation with your Bedrock model.
+Paper text is sent in bounded results only when the model calls reading tools.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
@@ -98,19 +100,19 @@ extraction upgrade. Folder contents are not watched continuously.
 3. Enter a model ID or inference-profile ID/ARN. **Load models and inference profiles**
    fetches text model IDs and active inference profiles; it requires catalog permissions. You can always enter
    a deployment ID manually. The app does not hardcode a provider or model list.
-4. Choose the context and output limit. Leave temperature at **Model default**
+4. Optionally set an output limit. Leave temperature at **Model default**
    for models that do not accept a sampling temperature. Optional JSON parameters
    go to Bedrock's `additionalModelRequestFields`.
 5. **Save** or **Save & test connection**, then open **Chat** beside your paper.
    Testing sends a small inference request, without paper text, and may incur charges.
 
 This integration uses AWS **Converse**, with bearer authentication for Bedrock
-API keys and SigV4 for AWS credentials. It supports providers/models exposed by
-Converse and accepts deployment/inference-profile identifiers. An embedding,
+API keys and SigV4 for AWS credentials. It requires a model supporting
+Converse tool use and accepts deployment/inference-profile identifiers. An embedding,
 image-only, InvokeModel-only, or otherwise incompatible model cannot be used as
 a chat model. Account permissions, model access, regional availability, and
 provider-specific parameter limits still apply. Catalog membership alone does
-not establish Converse support or account access. The app reports errors and
+not establish Converse tool support or account access. The app reports errors and
 keeps your question and selection ready to retry.
 
 Credentials use Windows Credential Manager, macOS Keychain, or a supported Linux
@@ -129,23 +131,40 @@ questions are limited to 12,000 characters each. Click a response's page button
 to check the cited page in the embedded reader. Model citations can be mistaken;
 page links are navigation aids, not verification of a claim.
 
-Context modes:
+The paper picker is inside the bottom-left corner of the message box. The open
+paper is selected by default; with no sources it shows **+**. Click it to open an
+upward checklist, search the added folder, select any number of papers, or clear
+the selection. Selection changes apply immediately. **Done**, Escape, or clicking
+outside closes the picker. Attached passages automatically retain their paper
+reference until the passage is removed. Source choices are saved per conversation.
 
-- **Relevant passages:** local word matching selects up to 24,000 characters of
-  paper text, carrying PDF page numbers. No embeddings or extra model requests.
-- **Whole paper:** up to 120,000 characters in document order. The conversation
-  records when the paper exceeded that limit. Very large documents are scanned
-  up to two million extracted characters or 2,000 pages, whichever comes first.
-- **Selection only:** sends the attached quote and question, with no other paper
-  passages or previous chat. This is useful for limiting shared context.
+There is no context-mode setting. The model receives references rather than full
+papers and can use three tools:
 
-Other modes include up to eight previous turns, bounded to 20,000 characters.
-Answers appear when the model request completes. **Stop** discards an active
-answer; an already-submitted AWS request may still finish and incur charges.
-Switching papers cancels the pending answer and preserves your draft. Closing
-waits for active work to finish, with bounded network timeouts. There are no
-background Bedrock calls. **Clear chat** deletes the current paper's local history.
-PDF passwords are used only in memory, never persisted.
+- **list_papers:** selected-source metadata in batches of 20.
+- **search_papers:** local word matching across up to eight selected papers per call,
+  returning up to six excerpts of 800 characters each.
+- **read_paper:** one PDF page at a time, up to 8,000 characters, with an offset to
+  continue long pages. Text extraction/OCR is bounded to two million characters or
+  2,000 pages per paper, and reports when this limit is reached.
+
+Tool results are bounded to 64,000 characters per question, with at most 32 tool
+calls and 12 model requests. Paper activity shows search, reading/OCR progress,
+completion, and errors; expand it after an answer to inspect the calls. Failed
+reads are returned to the model explicitly. **Retry question** retries a completed
+answer that encountered unavailable evidence. Only selected sources can be read;
+tools cannot open arbitrary paths, URLs, or execute commands. The protocol follows
+[AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
+
+Up to eight previous turns are included, bounded to 20,000 characters; previous
+full tool transcripts are not resent. **Stop** discards an active answer and prevents
+further tool/model calls; an already-submitted AWS request may still finish and
+incur charges. Manually switching papers cancels an active answer and preserves
+your draft. Citation buttons instead open the original source and page while
+keeping the conversation and its selected papers. Closing waits for active work
+with bounded network timeouts. Bedrock is called only when you send or retry a
+question. **Clear chat** deletes the active conversation's local history and resets
+its sources to the open paper. PDF passwords stay in memory and are never persisted.
 
 ### Scanned PDFs and local OCR
 
@@ -153,8 +172,9 @@ Selecting a paper starts background text preparation. Pages with usable text
 skip OCR; scanned or sparse-text pages use the bundled RapidOCR PP-OCRv6 small
 models on the CPU (about 32 MB of model weights). No GPU, cloud OCR service,
 additional API key, or first-run model download is needed. A question sent while
-preparation is running waits for the text before contacting Bedrock. The reader
-and chat show page progress. Switching papers cancels preparation after the
+preparation is running can contact Bedrock with source references immediately;
+a reading tool waits for local text/OCR when needed. The reader and chat show
+page progress. Switching papers cancels preparation after the
 current page, and reopening resumes from cached pages.
 
 Recognized text is cached beside the library in SQLite, with PDF page numbers

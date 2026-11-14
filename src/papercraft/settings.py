@@ -169,9 +169,12 @@ class ConnectionSettings(QWidget):
                 "deployment; access and availability depend on your account and region."
             )
         )
-        self.scope = QComboBox()
-        self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
-        form.addRow("Default context", self.scope)
+        form.addRow(
+            plain_label(
+                "Selected papers are available through reading tools. Choose a model with "
+                "Bedrock Converse tool-use support."
+            )
+        )
         self.advanced_button = QToolButton()
         self.advanced_button.setText("Advanced settings")
         self.advanced_button.setCheckable(True)
@@ -335,7 +338,6 @@ class ConnectionSettings(QWidget):
         self.auth.setCurrentIndex(self.auth.findData(connection.auth))
         self.profile.setText(connection.profile)
         self.model.setCurrentText(connection.model)
-        self.scope.setCurrentText(connection.scope)
         self.temperature.setValue(
             connection.temperature if connection.temperature is not None else 0.5
         )
@@ -387,7 +389,6 @@ class ConnectionSettings(QWidget):
             auth=self.auth.currentData(),
             profile=self.profile.text(),
             model=self.model.currentText(),
-            scope=self.scope.currentText(),
             temperature=(
                 self.temperature.value()
                 if self.temperature_mode.currentData() == "custom"

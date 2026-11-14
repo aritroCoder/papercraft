@@ -421,6 +421,7 @@ class MainWindow(QMainWindow):
         self.chat.settings_requested.connect(lambda: self.open_settings(page="connections"))
         self.chat.close_requested.connect(lambda: self.chat_button.setChecked(False))
         self.chat.page_requested.connect(self.open_citation)
+        self.chat.source_requested.connect(self.open_source_citation)
         self.chat.idle.connect(self.chat_idle)
         self.reader.opened.connect(self.reader_opened)
         self.chat.text_preparation.updated.connect(self.text_progress)
@@ -504,6 +505,29 @@ class MainWindow(QMainWindow):
             else:
                 self.stack.setCurrentWidget(self.reader)
             self.reader.jump(page)
+
+    def open_source_citation(self, path, page):
+        paper = self.library.get(path)
+        if not paper or not Path(path).is_file():
+            self.statusBar().showMessage("This source is unavailable. Refresh the library.")
+            return
+        item = QListWidgetItem(paper.title)
+        item.setData(Qt.ItemDataRole.UserRole, paper)
+        self.select_item(item, preserve_chat=True)
+        # Keep the library selection in sync without replacing this conversation.
+        self.paper_list.blockSignals(True)
+        target = next(
+            (
+                i
+                for i in range(self.paper_list.count())
+                if self.paper_list.item(i).data(Qt.ItemDataRole.UserRole).path == path
+            ),
+            -1,
+        )
+        self.paper_list.setCurrentRow(target)
+        self.paper_list.blockSignals(False)
+        self.read_paper()
+        self.reader.jump(page)
 
     def chat_idle(self):
         if self.closing:
@@ -731,6 +755,7 @@ class MainWindow(QMainWindow):
 
     def reload_library(self, preferred=""):
         self.all_papers = self.library.papers(self.root) if self.root else []
+        self.chat.set_library(self.root, self.all_papers)
         path = preferred or (self.current.path if self.current else "")
         if self.current and not any(p.path == self.current.path for p in self.all_papers):
             self.save_notes()
@@ -798,14 +823,14 @@ class MainWindow(QMainWindow):
                 self.current = self.library.get(paper.path)
                 self.update_overview()
 
-    def select_item(self, item, previous=None):
+    def select_item(self, item, previous=None, preserve_chat=False):
         if not item:
             return
         self.save_notes()
         self.reader.close_document()
         paper = item.data(Qt.ItemDataRole.UserRole)
         self.current = self.library.get(paper.path) or paper
-        self.chat.set_paper(self.current)
+        self.chat.set_paper(self.current, preserve_conversation=preserve_chat)
         self.settings.setValue("lastPaper", paper.path)
         self.notes_edit.blockSignals(True)
         self.notes_edit.setPlainText(self.current.notes)
