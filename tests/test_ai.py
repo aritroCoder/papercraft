@@ -426,3 +426,25 @@ def test_iam_catalog_passes_profile_pagination_to_sdk(monkeypatch):
     monkeypatch.setattr(ai.boto3, "Session", Session)
     ai.aws_call(Connection(), {}, "list_inference_profiles", {"nextToken": "page2"})
     assert captured == [{"nextToken": "page2"}]
+
+
+def test_older_connections_default_to_twenty_iterations(library):
+    store = ChatStore(library)
+    with library.connect() as db:
+        db.execute(
+            "INSERT INTO ai_connections VALUES (?, ?)",
+            (
+                "old",
+                json.dumps({"id": "old", "model": "test.model"}),
+            ),
+        )
+    connection = store.connections()[0]
+    assert connection.max_iterations == 20
+    connection.validate()
+    assert "max_iterations" not in connection.inference_config()
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "20", None])
+def test_iteration_limit_must_be_positive_integer(value):
+    with pytest.raises(ChatError, match="positive integer"):
+        Connection(model="test.model", max_iterations=value).validate()

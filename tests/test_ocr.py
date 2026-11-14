@@ -270,3 +270,26 @@ def test_unlock_restarts_preparation(qtbot, library, scanned_pdf, tmp_path, monk
     assert task.password == ""
     with library.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM paper_text").fetchone()[0] == 0
+
+
+def test_preparation_preserves_large_cached_pages_and_all_document_pages(library, tmp_path):
+    path = str(tmp_path / "long.pdf")
+    with PdfWriter() as writer:
+        for _ in range(2001):
+            writer.add_blank_page(width=100, height=100)
+        writer.write(path)
+    large_text = "evidence " * 230_000
+    stamp = ocr.fingerprint(path)
+    with library.connect() as db:
+        db.executemany(
+            "INSERT INTO paper_text VALUES (?,?,?,?,?)",
+            [
+                (path, stamp, i, large_text if i == 0 else "Last page evidence", 0)
+                for i in range(2001)
+            ],
+        )
+    result = ocr.prepare_text(library, path, "", Event())
+    assert len(result.pages) == 2001
+    assert result.pages[0] == large_text
+    assert result.pages[-1] == "Last page evidence"
+    assert not result.limited

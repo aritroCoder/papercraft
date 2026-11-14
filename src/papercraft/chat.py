@@ -161,7 +161,7 @@ class ChatPanel(QWidget):
         self.composer = Composer()
         self.composer.setObjectName("chatComposer")
         self.composer.setPlaceholderText("Ask anything…")
-        self.composer.setAccessibleName("Question about selected papers")
+        self.composer.setAccessibleName("Ask a question")
         self.composer.submitted.connect(self.send)
         composer_layout.addWidget(self.composer)
         layout.addWidget(composer_card)
@@ -520,7 +520,7 @@ class ChatPanel(QWidget):
         toggle.setChecked(not complete)
         toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toggle.setArrowType(Qt.ArrowType.DownArrow if not complete else Qt.ArrowType.RightArrow)
-        toggle.setText(f"Paper activity · {len(events)} calls" if complete else "Reading sources…")
+        toggle.setText(f"Tool activity · {len(events)} calls" if complete else "Checking sources…")
         box.addWidget(toggle)
         detail = plain_label(self.activity_text(events))
         detail.setObjectName("toolActivityText")
@@ -583,12 +583,15 @@ class ChatPanel(QWidget):
             self.status.setText(event["label"])
             if self.activity_label:
                 self.activity_label.setText(self.activity_text(events))
-                self.activity_toggle.setText("Paper activity")
+                self.activity_toggle.setText("Tool activity")
                 QTimer.singleShot(0, self, self.scroll_bottom)
 
     def update_controls(self):
         busy = self.job is not None
-        self.send_button.setEnabled(bool(self.source_paths and self.connections) and not busy)
+        self.send_button.setEnabled(
+            bool((self.source_paths or self.store.connectors.get().enabled) and self.connections)
+            and not busy
+        )
         self.composer.setEnabled(not busy)
         self.models.setEnabled(not busy)
         self.source_button.setEnabled(not busy)
@@ -610,7 +613,7 @@ class ChatPanel(QWidget):
         if len(question) > 12_000:
             self.status.setText("Please keep your question under 12,000 characters.")
             return
-        if not self.source_paths:
+        if not self.source_paths and not self.store.connectors.get().enabled:
             self.open_sources()
             self.status.setText("Choose papers to ask about.")
             return
@@ -628,6 +631,7 @@ class ChatPanel(QWidget):
         papers = self.selected_papers()
         history = self.store.turns(key)
         passwords = {p.path: self.password_provider(p.path) for p in papers}
+        web_search = self.store.connectors.search if self.store.connectors.get().enabled else None
         pending = {
             "question": question,
             "quote": quote,
@@ -638,7 +642,12 @@ class ChatPanel(QWidget):
 
         def run(cancelled):
             tools = PaperTools(
-                self.store.library, papers, cancelled, passwords, job.signals.progress.emit
+                self.store.library,
+                papers,
+                cancelled,
+                passwords,
+                job.signals.progress.emit,
+                web_search,
             )
             if quote and quote.get("page"):
                 tools.citations.add((quote["paper_id"], quote["page"]))

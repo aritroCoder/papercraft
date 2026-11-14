@@ -32,11 +32,14 @@ class Connection:
     model: str = ""
     temperature: float | None = None
     max_tokens: int | None = None
+    max_iterations: int = 20
     additional: str = "{}"
     scope: str = "Relevant passages"  # Retained for old saved connections; chat uses tools.
     session_only: bool = False
 
     def validate(self, require_model=True):
+        if type(self.max_iterations) is not int or self.max_iterations < 1:
+            raise ChatError("Max iterations must be a positive integer.")
         self.name = self.name.strip()
         self.model = self.model.strip()
         self.region = self.region.strip()
@@ -122,9 +125,12 @@ class Vault:
 
 class ChatStore:
     def __init__(self, library: Library, vault=None):
+        from papercraft.connectors import ConnectorStore
+
         self.library = library
         self.vault = vault if vault is not None else Vault()
         self.session_secrets = {}
+        self.connectors = ConnectorStore(library, self.vault)
         with library.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS ai_connections (id TEXT PRIMARY KEY, data TEXT NOT NULL);
