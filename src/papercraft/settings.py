@@ -231,6 +231,14 @@ class ConnectionSettings(QWidget):
             lambda index: self.max_tokens.setVisible(index == 1)
         )
         advanced_form.addRow("Max output tokens", max_tokens_row)
+        self.max_iterations = QSpinBox()
+        self.max_iterations.setRange(1, 2_147_483_647)
+        self.max_iterations.setAccessibleName("Max iterations")
+        self.max_iterations.setToolTip(
+            "Maximum model requests per answer, including the final response. "
+            "Each iteration can request any number of parallel paper tools. Default: 20."
+        )
+        advanced_form.addRow("Max iterations", self.max_iterations)
         self.additional = QPlainTextEdit()
         self.additional.setMinimumHeight(75)
         self.additional.setMaximumHeight(130)
@@ -359,6 +367,7 @@ class ConnectionSettings(QWidget):
         )
         self.max_tokens_mode.setCurrentIndex(0 if connection.max_tokens is None else 1)
         self.max_tokens.setVisible(connection.max_tokens is not None)
+        self.max_iterations.setValue(connection.max_iterations)
         self.additional.setPlainText(connection.additional)
         self.loaded_secrets = {}
         credential_error = ""
@@ -408,6 +417,7 @@ class ConnectionSettings(QWidget):
             max_tokens=(
                 self.max_tokens.value() if self.max_tokens_mode.currentData() == "custom" else None
             ),
+            max_iterations=self.max_iterations.value(),
             additional=self.additional.toPlainText(),
             session_only=self.session_only.isChecked() and self.auth.currentData() != "profile",
         )

@@ -32,7 +32,7 @@ references; they are not part of the application or installers.
 Your PDFs stay where they are. Indexing and reading work offline; the app does
 not modify or upload PDF files. **Sending a question shares selected-paper metadata,
 your question, any attached passage, and recent conversation with your Bedrock model.
-Paper text is sent in bounded results only when the model calls reading tools.**
+Paper text is sent only when the model calls reading tools.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
@@ -159,16 +159,20 @@ from a compact initial height as the question gets longer.
 There is no context-mode setting. The model receives references rather than full
 papers and can use three tools:
 
-- **list_papers:** selected-source metadata in batches of 20.
-- **search_papers:** local word matching across up to eight selected papers per call,
-  returning up to six excerpts of 800 characters each.
-- **read_paper:** one PDF page at a time, up to 8,000 characters, with an offset to
-  continue long pages. Text extraction/OCR is bounded to two million characters or
-  2,000 pages per paper, and reports when this limit is reached.
+- **list_papers:** all selected-source metadata. The initial prompt includes the first
+  20 references; the tool can discover all remaining references at once.
+- **search_papers:** local word matching across any number of selected papers,
+  returning all matching pages ranked by relevance.
+- **read_paper:** the complete text of a requested PDF page. PDF text extraction
+  and OCR have no page-count or character cap.
 
-Tool results are bounded to 64,000 characters per question, with at most 32 tool
-calls and 12 model requests. Paper activity shows search, reading/OCR progress,
-completion, and errors; expand it after an answer to inspect the calls. Failed
+There are no app-imposed tool-call or result-size limits. Independent calls in each
+model response run concurrently, with shared per-paper text preparation. Native
+PDFium/OCR access remains serialized for thread safety. **Settings → AI connections
+→ Advanced settings → Max iterations** controls the number of model requests per
+answer (default **20**), including a final request to answer using available evidence.
+The model provider's context window still applies. Paper activity shows each call's
+search, reading/OCR progress, completion, and errors; expand it after an answer to inspect the calls. Failed
 reads are returned to the model explicitly. **Retry question** retries a completed
 answer that encountered unavailable evidence. Only selected sources can be read;
 tools cannot open arbitrary paths, URLs, or execute commands. The protocol follows

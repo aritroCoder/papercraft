@@ -155,10 +155,16 @@ def test_settings_save_session_credentials_and_validation(qtbot, library):
     dialog.additional.setPlainText("[]")
     assert not dialog.save()
     assert not store.connections()
+    assert dialog.max_iterations.value() == 20
+    dialog.max_iterations.setValue(35)
     dialog.additional.setPlainText('{"top_k": 40}')
     assert dialog.save()
     connection = store.connections()[0]
     assert connection.temperature is None
+    assert connection.max_iterations == 35
+    reopened = ConnectionSettings(store)
+    qtbot.addWidget(reopened)
+    assert reopened.max_iterations.value() == 35
     assert connection.session_only
     assert store.credentials(connection)["api_key"] == "test-only-api-key"
     field = dialog.secret_fields["api_key"]

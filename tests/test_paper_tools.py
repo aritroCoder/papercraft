@@ -1,6 +1,6 @@
 import copy
 import json
-from threading import Event
+from threading import Barrier, Event
 
 import pytest
 
@@ -61,21 +61,18 @@ def test_initial_request_only_has_paginated_metadata_and_explicit_quote(library,
     assert len(body["toolConfig"]["tools"]) == 3
     page = payload(tools.call(tool("list_papers", {"offset": 20})))
     assert page["papers"][0]["title"] == "Title 20"
-    assert page["next_offset"] == 40
+    assert page["next_offset"] is None
+    assert len(page["papers"]) == 980
 
 
-def test_read_pages_are_bounded_and_long_pages_are_reachable(library, sources):
+def test_full_pages_and_repeated_reads_have_no_size_or_call_cap(library, sources):
     tools = PaperTools(library, sources, Event())
     identifier = paper_id(sources[0].path)
-    first = payload(tools.call(tool("read_paper", {"paper_id": identifier, "page": 1})))
-    assert len(first["text"]) == 8000 and first["next_offset"] == 8000
-    rest = payload(
-        tools.call(
-            tool("read_paper", {"paper_id": identifier, "page": 1, "offset": first["next_offset"]})
-        )
-    )
-    assert rest["next_offset"] is None
-    assert len(first["text"] + rest["text"]) == 10_017
+    for _ in range(40):
+        result = tools.call(tool("read_paper", {"paper_id": identifier, "page": 1}))
+        assert result["toolResult"]["status"] == "success"
+        assert len(payload(result)["text"]) == 10_017
+        assert payload(result)["next_offset"] is None
     assert tools.references()[0]["pages"] == [1]
     assert tools.references()[1]["pages"] == []
 
@@ -88,7 +85,7 @@ def test_read_pages_are_bounded_and_long_pages_are_reachable(library, sources):
         ("read_paper", {"paper_id": "selected", "page": True}),
         ("read_paper", {"paper_id": "selected", "page": 30}),
         ("read_paper", {"paper_id": "selected", "page": 1, "path": "/etc/passwd"}),
-        ("search_papers", {"paper_ids": ["selected"] * 9, "query": "memory"}),
+        ("search_papers", {"paper_ids": [], "query": "memory"}),
         ("search_papers", {"paper_ids": ["selected"], "query": ""}),
         ("run_shell", {"command": "anything"}),
         ("read_paper", "not an object"),
@@ -106,7 +103,7 @@ def test_invalid_requests_return_tool_errors_not_access(library, sources, name, 
     assert not tools.citations
 
 
-def test_search_returns_bounded_evidence_and_reports_missing_sources(library, sources):
+def test_search_returns_full_evidence_and_reports_missing_sources(library, sources):
     from pathlib import Path
 
     Path(sources[1].path).unlink()
@@ -122,8 +119,8 @@ def test_search_returns_bounded_evidence_and_reports_missing_sources(library, so
             )
         )
     )
-    assert result["matches"] and len(result["matches"]) <= 6
-    assert all(len(m["text"]) <= 800 for m in result["matches"])
+    assert len(result["matches"]) == 2
+    assert max(len(m["text"]) for m in result["matches"]) == 10_017
     assert result["errors"][0]["paper_id"] == paper_id(sources[1].path)
     assert tools.events[0]["state"] == "partial"
     assert tools.references()[1]["pages"] == []
@@ -168,7 +165,8 @@ def test_converse_loop_pairs_tools_preserves_reasoning_and_accumulates_usage(
     results = calls[1]["messages"][-1]["content"]
     assert [r["toolResult"]["toolUseId"] for r in results] == ["list", "search"]
     assert calls[2]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "call1"
-    assert [e["state"] for e in progress] == ["running", "done"] * 3
+    for call_id in ("list", "search", "call1"):
+        assert [e["state"] for e in progress if e["id"] == call_id] == ["running", "done"]
     assert 2 in tools.references()[0]["pages"]
 
 
@@ -186,19 +184,152 @@ def test_cancel_after_model_response_prevents_tools_and_next_request(library, so
     assert tools.calls == 0
 
 
-def test_result_budget_and_round_limit(library, sources, monkeypatch):
+@pytest.mark.parametrize("limit", [1, 3, 20, 23])
+def test_configurable_iteration_limit_requests_final_answer(library, sources, monkeypatch, limit):
     tools = PaperTools(library, sources, Event())
-    monkeypatch.setattr(paper_tools, "MAX_RESULT_CHARACTERS", 100)
-    result = tools.call(tool("read_paper", {"paper_id": paper_id(sources[0].path), "page": 1}))
-    assert result["toolResult"]["status"] == "error" and not tools.citations
-    monkeypatch.setattr(paper_tools, "MAX_ROUNDS", 2)
-    monkeypatch.setattr(
-        paper_tools,
-        "aws_call",
-        lambda *_: {"output": {"message": {"content": [{"toolUse": tool("list_papers", {})}]}}},
+    calls = []
+
+    def converse(*args):
+        calls.append(copy.deepcopy(args[-1]))
+        return {"output": {"message": {"content": [{"toolUse": tool("list_papers", {})}]}}}
+
+    monkeypatch.setattr(paper_tools, "aws_call", converse)
+    with pytest.raises(ChatError, match=f"{limit}-iteration limit"):
+        paper_reply(
+            Connection(model="test.model", max_iterations=limit), {}, {"messages": []}, tools
+        )
+    assert len(calls) == limit
+    assert tools.calls == limit - 1
+    assert "final iteration" in calls[-1]["system"][-1]["text"]
+
+
+def test_final_iteration_can_return_answer(library, sources, monkeypatch):
+    def converse(*args):
+        body = args[-1]
+        if body.get("system"):
+            content = [{"text": "Answer from available evidence"}]
+        else:
+            content = [{"toolUse": tool("list_papers", {})}]
+        return {"output": {"message": {"content": content}}}
+
+    monkeypatch.setattr(paper_tools, "aws_call", converse)
+    answer, _ = paper_reply(
+        Connection(model="test.model", max_iterations=2),
+        {},
+        {"messages": []},
+        PaperTools(library, sources, Event()),
     )
-    with pytest.raises(ChatError, match="too many"):
-        paper_reply(Connection(model="test.model"), {}, {"messages": []}, tools)
+    assert answer == "Answer from available evidence"
+
+
+def test_large_batch_runs_concurrently_preserves_pairing_and_shared_cache(
+    library, sources, monkeypatch
+):
+    tools = PaperTools(library, sources, Event())
+    barrier = Barrier(40)
+    execute = tools.execute
+    preparations = []
+    prepare = paper_tools.prepare_text
+
+    def extract(*args):
+        preparations.append(args[1])
+        return prepare(*args)
+
+    def concurrent_execute(*args):
+        barrier.wait(timeout=10)  # Sequential execution cannot pass this barrier.
+        return execute(*args)
+
+    monkeypatch.setattr(paper_tools, "prepare_text", extract)
+    monkeypatch.setattr(tools, "execute", concurrent_execute)
+    requests = []
+
+    def converse(*args):
+        requests.append(copy.deepcopy(args[-1]))
+        if len(requests) == 1:
+            content = [
+                {
+                    "toolUse": tool(
+                        "read_paper",
+                        {
+                            "paper_id": paper_id(sources[i % 2].path),
+                            "page": 1,
+                        },
+                        str(i),
+                    )
+                }
+                for i in range(40)
+            ]
+        else:
+            content = [{"text": "Read all requested evidence"}]
+        return {"output": {"message": {"content": content}}}
+
+    monkeypatch.setattr(paper_tools, "aws_call", converse)
+    paper_reply(Connection(model="test.model"), {}, {"messages": []}, tools)
+    results = requests[-1]["messages"][-1]["content"]
+    assert [r["toolResult"]["toolUseId"] for r in results] == [str(i) for i in range(40)]
+    assert all(r["toolResult"]["status"] == "success" for r in results)
+    assert len(preparations) == 2  # Each PDF prepared once, despite simultaneous calls.
+    assert all(r["pages"] == [1] for r in tools.references())
+    assert len(tools.events) == tools.calls == 40
+
+
+def test_search_has_no_paper_query_or_result_cap(library, tmp_path, monkeypatch):
+    papers = []
+    for i in range(12):
+        path = tmp_path / f"{i}.pdf"
+        path.write_bytes(b"pdf")
+        papers.append(Paper(str(path), str(i)))
+    monkeypatch.setattr(paper_tools, "prepare_text", lambda *_: PaperText(["evidence " * 1000] * 9))
+    tools = PaperTools(library, papers, Event())
+    result = tools.call(
+        tool(
+            "search_papers",
+            {
+                "paper_ids": [paper_id(p.path) for p in papers],
+                "query": "evidence " * 100,
+            },
+        )
+    )
+    assert result["toolResult"]["status"] == "success"
+    assert len(payload(result)["matches"]) == 108
+    assert all(len(m["text"]) == 9000 for m in payload(result)["matches"])
+
+
+def test_parallel_failure_does_not_erase_successful_citations(library, sources, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    tools = PaperTools(library, sources, Event())
+    complete = Event()
+    execute = tools.execute
+
+    def mixed(name, args, event):
+        if name == "bad":
+            assert complete.wait(5)
+            raise ChatError("Unavailable source")
+        return execute(name, args, event)
+
+    def progress(event):
+        if event["state"] == "done":
+            complete.set()
+
+    monkeypatch.setattr(tools, "execute", mixed)
+    tools.progress = progress
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        failure = executor.submit(tools.call, tool("bad", {}, "bad"))
+        success = executor.submit(
+            tools.call,
+            tool(
+                "read_paper",
+                {
+                    "paper_id": paper_id(sources[0].path),
+                    "page": 1,
+                },
+                "good",
+            ),
+        )
+    assert success.result()["toolResult"]["status"] == "success"
+    assert failure.result()["toolResult"]["status"] == "error"
+    assert tools.references()[0]["pages"] == [1]
 
 
 def test_changed_file_cannot_reuse_stale_evidence(library, sources):
@@ -223,3 +354,30 @@ def test_ocr_failure_is_a_tool_result_not_an_aborted_conversation(library, sourc
     assert "Local text recognition failed" in payload(result)["error"]
     assert "diagnostics" not in json.dumps(result)
     assert tools.events[-1]["state"] == "error"
+
+
+def test_cancellation_during_parallel_batch_stops_next_model_request(library, sources, monkeypatch):
+    tools = PaperTools(library, sources, Event())
+    barrier = Barrier(4)
+    requests = []
+
+    def execute(*_):
+        barrier.wait(timeout=5)
+        tools.cancelled.set()
+        paper_tools.check_cancelled(tools.cancelled)
+
+    def converse(*args):
+        requests.append(args)
+        return {
+            "output": {
+                "message": {
+                    "content": [{"toolUse": tool("list_papers", {}, str(i))} for i in range(4)]
+                }
+            }
+        }
+
+    monkeypatch.setattr(tools, "execute", execute)
+    monkeypatch.setattr(paper_tools, "aws_call", converse)
+    with pytest.raises(ChatError, match="Cancelled"):
+        paper_reply(Connection(model="test.model"), {}, {"messages": []}, tools)
+    assert len(requests) == 1
