@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
+from papercraft.tags import TagSettings
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox as QComboBox
 from papercraft.widgets import DoubleSpinBox as QDoubleSpinBox
@@ -42,6 +43,7 @@ def plain_label(text):
 
 class ConnectionSettings(QWidget):
     changed = Signal()
+    tags_changed = Signal()
     finished = Signal(int)
 
     def __init__(self, store, parent=None, page="connections"):
@@ -73,11 +75,13 @@ class ConnectionSettings(QWidget):
         nav_layout.addSpacing(16)
         self.appearance_button = QPushButton("Appearance", objectName="settingsNavButton")
         self.connections_button = QPushButton("AI connections", objectName="settingsNavButton")
-        for button in (self.appearance_button, self.connections_button):
+        self.tags_button = QPushButton("Tags", objectName="settingsNavButton")
+        for button in (self.appearance_button, self.connections_button, self.tags_button):
             button.setCheckable(True)
             nav_layout.addWidget(button)
         self.appearance_button.clicked.connect(lambda: self.show_page("appearance"))
         self.connections_button.clicked.connect(lambda: self.show_page("connections"))
+        self.tags_button.clicked.connect(lambda: self.show_page("tags"))
         body.addWidget(nav)
         self.pages = QStackedWidget()
         body.addWidget(self.pages, 1)
@@ -260,6 +264,9 @@ class ConnectionSettings(QWidget):
         self.form = form
         self.refresh()
         self.build_appearance()
+        self.tags_page = TagSettings(store.library)
+        self.tags_page.changed.connect(self.tags_changed)
+        self.pages.addWidget(self.tags_page.scroll_page())
         self.show_page(page)
         self.refresh_theme()
 
@@ -291,11 +298,15 @@ class ConnectionSettings(QWidget):
 
     def show_page(self, page):
         appearance = page == "appearance"
-        self.pages.setCurrentIndex(1 if appearance else 0)
+        connections = page not in {"appearance", "tags"}
+        self.pages.setCurrentIndex(1 if appearance else 0 if connections else 2)
         self.appearance_button.setChecked(appearance)
-        self.connections_button.setChecked(not appearance)
-        self.connections_sidebar.setVisible(not appearance)
-        self.nav_spacer.setVisible(appearance)
+        self.connections_button.setChecked(connections)
+        self.tags_button.setChecked(page == "tags")
+        self.connections_sidebar.setVisible(connections)
+        self.nav_spacer.setVisible(not connections)
+        if page == "tags":
+            self.tags_page.refresh()
 
     def select_theme(self, name):
         parent = self.host

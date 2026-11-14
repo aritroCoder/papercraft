@@ -190,6 +190,14 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QFrame#settingsNav QPushButton:hover {{ background: {t.selection}; }}
         QFrame#settingsNav QPushButton:disabled {{ color: {side_muted}; }}
         QLabel#settingsTitle {{ font: 30px "{family}"; }}
+        QFrame#tagPopup, QFrame#tagEditor {{ background: {t.paper};
+            color: {t.ink}; border: 1px solid {t.line}; border-radius: {t.radius}px; }}
+        QFrame#tagPopup QCheckBox {{ color: {t.ink}; spacing: 8px; padding: 4px 0; }}
+        QFrame#tagPopup QListWidget, QListWidget#tagCatalog {{ color: {t.ink}; }}
+        QFrame#tagPopup QListWidget::item, QListWidget#tagCatalog::item {{
+            padding: 4px 6px; border-radius: {t.radius}px; }}
+        QFrame#tagPopup QListWidget::item:selected, QListWidget#tagCatalog::item:selected {{
+            background: {soft}; color: {t.ink}; }}
         QPushButton#settingsNavButton {{ border: none;
             color: {side_ink};
             text-align: left;

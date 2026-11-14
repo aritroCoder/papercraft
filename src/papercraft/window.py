@@ -1,5 +1,6 @@
 """The native desktop library and abstract workspace."""
 
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer
@@ -40,9 +41,10 @@ from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
+from papercraft.tags import FilterButton, TagChip, TagPicker, paint_tag
 from papercraft.themes import THEMES, apply_theme
 from papercraft.widgets import ComboBox as QComboBox
-from papercraft.widgets import ReadingText
+from papercraft.widgets import FlowLayout, ReadingText
 
 
 def label(text="", name="", muted=False, wrap=False) -> QLabel:
@@ -64,7 +66,8 @@ class PaperDelegate(QStyledItemDelegate):
         self.window = window
 
     def sizeHint(self, option, index):
-        return QSize(240, 80)
+        paper = index.data(Qt.ItemDataRole.UserRole)
+        return QSize(240, 106 if paper and paper.tags else 80)
 
     def paint(self, painter: QPainter, option, index):
         paper = index.data(Qt.ItemDataRole.UserRole)
@@ -122,12 +125,30 @@ class PaperDelegate(QStyledItemDelegate):
         if paper.bookmarked:
             details = "★ " + details
         painter.drawText(
-            QRect(text_rect.x(), rect.bottom() - 23, text_rect.width(), 16),
+            QRect(text_rect.x(), rect.top() + 51, text_rect.width(), 16),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             painter.fontMetrics().elidedText(
                 details, Qt.TextElideMode.ElideRight, text_rect.width()
             ),
         )
+        if paper.tags:
+            x = text_rect.x()
+            for i, tag in enumerate(paper.tags):
+                remaining = text_rect.right() - x + 1
+                reserve = 30 if i < len(paper.tags) - 1 else 0
+                width = min(
+                    painter.fontMetrics().horizontalAdvance(tag.name) + 27, remaining - reserve
+                )
+                if width < 50 or i == 2:
+                    painter.setPen(QColor(theme.sidebar_muted or theme.muted))
+                    painter.drawText(
+                        QRect(x, rect.top() + 73, remaining, 22),
+                        Qt.AlignmentFlag.AlignVCenter,
+                        f"+{len(paper.tags) - i}",
+                    )
+                    break
+                paint_tag(painter, QRect(x, rect.top() + 73, width, 22), tag, theme, sidebar=True)
+                x += width + 5
         painter.restore()
 
 
@@ -228,15 +249,17 @@ class MainWindow(QMainWindow):
         self.sort.setAccessibleName("Sort papers")
         self.sort.currentIndexChanged.connect(self.populate)
         filters.addWidget(self.sort, 1)
-        self.only_saved = QToolButton(objectName="iconButton")
-        self.only_saved.setFixedSize(32, 32)
-        self.only_saved.setIconSize(QSize(18, 18))
-        self.only_saved.setCheckable(True)
-        self.only_saved.setAccessibleName("Show bookmarked papers")
-        self.only_saved.setToolTip("Show bookmarked papers")
-        self.only_saved.toggled.connect(self.populate)
-        filters.addWidget(self.only_saved)
+        self.filter_popup = TagPicker(self, filter_mode=True)
+        self.filter_popup.changed.connect(self.populate)
+        self.filter_popup.manage_requested.connect(lambda: self.open_settings(page="tags"))
+        self.only_saved = self.filter_popup.saved
+        self.filter_button = FilterButton()
+        self.filter_button.clicked.connect(self.show_filters)
+        filters.addWidget(self.filter_button)
         side.addLayout(filters)
+        self.filter_summary = label("", muted=True, wrap=True)
+        self.filter_summary.hide()
+        side.addWidget(self.filter_summary)
         self.count_label = label("ALL PAPERS", "sectionLabel", muted=True)
         side.addWidget(self.count_label)
         self.paper_list = QListWidget()
@@ -245,7 +268,7 @@ class MainWindow(QMainWindow):
         self.paper_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.paper_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.paper_list.setMouseTracking(True)
-        self.paper_list.setUniformItemSizes(True)
+        self.paper_list.setUniformItemSizes(False)
         self.paper_list.currentItemChanged.connect(self.select_item)
         self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
         side.addWidget(self.paper_list, 1)
@@ -301,6 +324,16 @@ class MainWindow(QMainWindow):
         self.bookmark_button.clicked.connect(self.toggle_bookmark)
         self.bookmark_button.setEnabled(False)
         row.addWidget(self.bookmark_button)
+        self.tag_button = QToolButton(objectName="iconButton")
+        self.tag_button.setToolTip("Edit paper tags")
+        self.tag_button.setAccessibleName("Edit paper tags")
+        self.tag_button.setEnabled(False)
+        self.tag_button.clicked.connect(self.show_paper_tags)
+        row.addWidget(self.tag_button)
+        self.tag_popup = TagPicker(self)
+        self.tag_popup.changed.connect(self.assign_tags)
+        self.tag_popup.manage_requested.connect(lambda: self.open_settings(page="tags"))
+        self.tag_popup_path = ""
         self.notes_button = QToolButton(objectName="iconButton")
         self.notes_button.setCheckable(True)
         self.notes_button.setToolTip("Your notes")
@@ -360,6 +393,9 @@ class MainWindow(QMainWindow):
         self.authors_label = label("", muted=True, wrap=True)
         self.authors_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.sheet_layout.addWidget(self.authors_label)
+        self.tag_row = QWidget()
+        self.tag_layout = FlowLayout(self.tag_row)
+        self.sheet_layout.addWidget(self.tag_row)
         chips = QHBoxLayout()
         chips.setSpacing(8)
         self.pages_chip = label("", "chip")
@@ -459,6 +495,7 @@ class MainWindow(QMainWindow):
         if self.settings_page is None:
             self.settings_page = ConnectionSettings(self.chat_store, self, page=page)
             self.settings_page.changed.connect(self.chat.refresh_connections)
+            self.settings_page.tags_changed.connect(self.tags_changed)
             self.settings_page.finished.connect(self.settings_finished)
             self.workspace_pages.addWidget(self.settings_page)
         self.settings_page.show_page(page)
@@ -620,11 +657,15 @@ class MainWindow(QMainWindow):
         self.search_icon.setIcon(icon("search", self.theme.sidebar_muted or self.theme.muted))
         self.toggle_button.setIcon(icon("panel", self.theme.muted))
         self.bookmark_button.setIcon(icon("bookmark", self.theme.accent))
+        self.tag_button.setIcon(icon("tag", self.theme.muted))
         self.notes_button.setIcon(icon("note", self.theme.muted))
         self.read_button.setIcon(icon("book", "#ffffff"))
         side_color = self.theme.sidebar_ink or self.theme.accent
         self.folder_button.setIcon(icon("folder", side_color))
-        self.only_saved.setIcon(icon("bookmark", side_color))
+        self.filter_button.theme = self.theme
+        self.filter_button.setIcon(icon("filter", side_color))
+        self.filter_button.update()
+        self.update_tag_row()
         self.refresh_button.setIcon(icon("refresh", side_color))
         self.abstract_layout.setContentsMargins(
             20 if name in {"Margin", "Prism"} else 0,
@@ -679,7 +720,7 @@ class MainWindow(QMainWindow):
         self.folder_button.setText(folder.name or self.root)
         self.folder_button.setToolTip(self.root)
         self.search.clear()
-        self.only_saved.setChecked(False)
+        self.filter_popup.clear()
         self.reload_library()
         self.start_index()
 
@@ -756,6 +797,7 @@ class MainWindow(QMainWindow):
     def reload_library(self, preferred=""):
         self.all_papers = self.library.papers(self.root) if self.root else []
         self.chat.set_library(self.root, self.all_papers)
+        self.refresh_tag_catalog()
         path = preferred or (self.current.path if self.current else "")
         if self.current and not any(p.path == self.current.path for p in self.all_papers):
             self.save_notes()
@@ -777,6 +819,10 @@ class MainWindow(QMainWindow):
             for p in self.all_papers
             if (not self.only_saved.isChecked() or p.bookmarked)
             and (
+                not self.filter_popup.selected
+                or any(t.id in self.filter_popup.selected for t in p.tags)
+            )
+            and (
                 not query
                 or query
                 in f"{p.title} {p.authors} {p.year} {p.abstract} {Path(p.path).name}".casefold()
@@ -793,7 +839,13 @@ class MainWindow(QMainWindow):
         for paper in rows:
             item = QListWidgetItem(paper.title)
             item.setData(Qt.ItemDataRole.UserRole, paper)
-            item.setToolTip(f"{paper.title}\n{paper.authors}\n{paper.path}\n{paper.detail}")
+            tag_names = ", ".join(t.name for t in paper.tags)
+            item.setToolTip(
+                f"{paper.title}\n{paper.authors}\n{paper.path}\n{paper.detail}\n{tag_names}"
+            )
+            item.setData(
+                Qt.ItemDataRole.AccessibleTextRole, f"{paper.title}. Tags: {tag_names or 'None'}"
+            )
             self.paper_list.addItem(item)
             if paper.path == path:
                 target = item
@@ -803,9 +855,17 @@ class MainWindow(QMainWindow):
             self.paper_list.setCurrentItem(target)
         self.paper_list.blockSignals(False)
         self._populating = False
-        self.count_label.setText(
-            f"{'SAVED' if self.only_saved.isChecked() else 'ALL PAPERS'}   {len(rows):02d}"
-        )
+        active = len(self.filter_popup.selected) + int(self.only_saved.isChecked())
+        self.filter_button.set_count(active)
+        self.count_label.setText(f"{'FILTERED' if active else 'ALL PAPERS'}   {len(rows):02d}")
+        names = (["Saved only"] if self.only_saved.isChecked() else []) + [
+            t.name for t in self.library.tags() if t.id in self.filter_popup.selected
+        ]
+        summary = " · ".join(names)
+        self.filter_summary.setText(summary if len(summary) <= 100 else summary[:97] + "…")
+        self.filter_summary.setToolTip(summary)
+        self.filter_summary.setVisible(bool(active))
+        self.filter_popup.results.setText(f"{len(rows)} of {len(self.all_papers)} papers match")
         self.list_message.setText(
             "No matching papers."
             if self.all_papers
@@ -865,6 +925,8 @@ class MainWindow(QMainWindow):
         self.file_label.setToolTip(p.path)
         self.bookmark_button.setEnabled(True)
         self.bookmark_button.setChecked(bool(p.bookmarked))
+        self.tag_button.setEnabled(True)
+        self.update_tag_row()
         self.notes_button.setEnabled(True)
         self.read_button.setEnabled(Path(p.path).is_file())
         self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
@@ -876,6 +938,9 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.empty)
         self.bookmark_button.setEnabled(False)
         self.bookmark_button.setChecked(False)
+        self.tag_button.setEnabled(False)
+        self.tag_popup.close()
+        self.update_tag_row()
         self.read_button.setEnabled(False)
         self.notes_button.setEnabled(False)
         self.notes_button.setChecked(False)
@@ -885,9 +950,7 @@ class MainWindow(QMainWindow):
         self.notes_edit.blockSignals(False)
         if self.all_papers:
             self.empty_title.setText("No matching papers.")
-            self.empty_message.setText(
-                "Clear the search or saved-papers filter to choose another paper."
-            )
+            self.empty_message.setText("Clear the search or paper filters to choose another paper.")
         elif self.root:
             self.empty_title.setText("No papers found")
             self.empty_message.setText(
@@ -927,6 +990,75 @@ class MainWindow(QMainWindow):
             self.library.set_reader_state(self.current.path, bookmarked=checked)
             self.current = self.library.get(self.current.path)
             self.reload_library()
+
+    def refresh_tag_catalog(self):
+        tags = self.library.tags()
+        counts = {}
+        for paper in self.all_papers:
+            for tag in paper.tags:
+                counts[tag.id] = counts.get(tag.id, 0) + 1
+        self.filter_popup.set_tags(tags, self.filter_popup.selected, counts)
+
+    def show_filters(self):
+        self.refresh_tag_catalog()
+        self.filter_button.set_count(
+            len(self.filter_popup.selected) + int(self.only_saved.isChecked())
+        )
+        self.filter_popup.open_at(self.filter_button)
+
+    def update_tag_row(self):
+        if not hasattr(self, "tag_layout"):
+            return
+        while self.tag_layout.count():
+            widget = self.tag_layout.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        if not self.current:
+            self.tag_row.hide()
+            return
+        self.tag_row.show()
+        for tag in self.current.tags:
+            chip = TagChip(tag, self.theme)
+            chip.clicked.connect(self.show_paper_tags)
+            self.tag_layout.addWidget(chip)
+        button = QPushButton(
+            "Edit tags" if self.current.tags else "Add tags", objectName="quietButton"
+        )
+        button.setIcon(icon("tag", self.theme.accent))
+        button.clicked.connect(self.show_paper_tags)
+        self.tag_layout.addWidget(button)
+
+    def show_paper_tags(self):
+        if not self.current:
+            return
+        self.tag_popup_path = self.current.path
+        paper = self.library.get(self.tag_popup_path)
+        self.tag_popup.search.clear()
+        self.tag_popup.set_tags(self.library.tags(), {t.id for t in paper.tags})
+        anchor = self.sender()
+        self.tag_popup.open_at(anchor if isinstance(anchor, QWidget) else self.tag_button)
+
+    def assign_tags(self):
+        try:
+            self.library.set_paper_tags(self.tag_popup_path, self.tag_popup.selected)
+        except (ValueError, sqlite3.Error) as error:
+            self.tag_popup.close()
+            QMessageBox.warning(self, "Could not update tags", str(error))
+            return
+        self.tags_changed(refresh_picker=False)
+
+    def tags_changed(self, refresh_picker=True):
+        if self.current:
+            self.current = self.library.get(self.current.path)
+        self.reload_library()
+        # The open paper may be excluded by the active filters; keep its labels current.
+        if self.current:
+            self.update_overview()
+        if refresh_picker and self.tag_popup.isVisible():
+            paper = self.library.get(self.tag_popup_path)
+            self.tag_popup.set_tags(
+                self.library.tags(), {t.id for t in paper.tags} if paper else set()
+            )
 
     def toggle_notes(self, visible: bool):
         self.notes_panel.setVisible(visible and self.current is not None)
