@@ -288,3 +288,141 @@ def test_real_sdk_signs_iam_even_with_ambient_bearer_token(monkeypatch):
     assert captured[0].headers["Authorization"].startswith(b"AWS4-HMAC-SHA256")
     assert captured[0].headers["X-Amz-Security-Token"] == b"temporary-session"
     assert b"must-not-be-used" not in captured[0].headers["Authorization"]
+
+
+@pytest.mark.parametrize("header", [True, False])
+def test_bearer_validation_identifies_profile_requirement_without_echoing_data(monkeypatch, header):
+    def transport(_request):
+        return httpx.Response(
+            400,
+            headers={"x-amzn-errortype": "ValidationException"} if header else {},
+            json={"message": "Use an inference profile instead. sensitive-key private paper"},
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        ai.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(transport), **kw)
+    )
+    with pytest.raises(ChatError) as error:
+        bedrock_reply(Connection(auth="api_key", model="model"), {"api_key": "dummy"}, {})
+    assert "requires an inference profile" in str(error.value)
+    assert "sensitive-key" not in str(error.value)
+    assert "private paper" not in str(error.value)
+
+
+def test_temperature_validation_suggests_model_default_without_echoing_server_data():
+    error = ai.service_error("ValidationException", "temperature unsupported; secret private text")
+    assert "Model default" in str(error)
+    assert "secret" not in str(error)
+    assert "private text" not in str(error)
+
+
+def test_bearer_catalog_includes_paginated_profiles_and_application_arns(monkeypatch):
+    requests = []
+    arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/project"
+
+    def transport(request):
+        requests.append(request)
+        assert request.method == "GET"
+        assert request.headers["authorization"] == "Bearer dummy"
+        assert not request.content
+        if request.url.path == "/foundation-models":
+            return httpx.Response(
+                200,
+                json={
+                    "modelSummaries": [
+                        {
+                            "modelId": "provider.base",
+                            "providerName": "Provider",
+                            "outputModalities": ["TEXT"],
+                        },
+                        {"modelId": "provider.image", "outputModalities": ["IMAGE"]},
+                    ]
+                },
+            )
+        assert request.url.path == "/inference-profiles"
+        if "nextToken" not in request.url.params:
+            return httpx.Response(
+                200,
+                json={
+                    "nextToken": "page+/=2",
+                    "inferenceProfileSummaries": [
+                        {
+                            "inferenceProfileId": "us.provider.base",
+                            "inferenceProfileName": "US Provider",
+                            "status": "ACTIVE",
+                            "type": "SYSTEM_DEFINED",
+                        },
+                    ],
+                },
+            )
+        assert request.url.params["nextToken"] == "page+/=2"
+        return httpx.Response(
+            200,
+            json={
+                "inferenceProfileSummaries": [
+                    {
+                        "inferenceProfileId": "project",
+                        "inferenceProfileArn": arn,
+                        "inferenceProfileName": "Project",
+                        "status": "ACTIVE",
+                        "type": "APPLICATION",
+                    },
+                    {
+                        "inferenceProfileId": "inactive",
+                        "status": "INACTIVE",
+                        "type": "SYSTEM_DEFINED",
+                    },
+                ]
+            },
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        ai.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(transport), **kw)
+    )
+    catalog = ai.discover_models(Connection(auth="api_key"), {"api_key": "dummy"})
+    assert dict(catalog) == {
+        "us.provider.base": "US Provider",
+        arn: "Project",
+        "provider.base": "Provider",
+    }
+    assert not catalog.warning
+    assert len(requests) == 3
+
+
+def test_catalog_keeps_foundation_models_when_profile_listing_is_denied(monkeypatch):
+    def call(_connection, _secrets, operation, body=None):
+        if operation == "list_inference_profiles":
+            raise ChatError("Check IAM permissions.")
+        return {"modelSummaries": [{"modelId": "model", "outputModalities": ["TEXT"]}]}
+
+    monkeypatch.setattr(ai, "aws_call", call)
+    catalog = ai.discover_models(Connection(), {})
+    assert list(catalog) == [("model", "")]
+    assert "permissions" in catalog.warning
+    assert "manually" in catalog.warning
+
+
+def test_iam_catalog_passes_profile_pagination_to_sdk(monkeypatch):
+    captured = []
+
+    class Client:
+        def close(self):
+            pass
+
+        def list_inference_profiles(self, **kwargs):
+            captured.append(kwargs)
+            return {"inferenceProfileSummaries": []}
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        def client(self, service, config):
+            assert service == "bedrock"
+            return Client()
+
+    monkeypatch.setattr(ai.boto3, "Session", Session)
+    ai.aws_call(Connection(), {}, "list_inference_profiles", {"nextToken": "page2"})
+    assert captured == [{"nextToken": "page2"}]

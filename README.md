@@ -95,8 +95,8 @@ extraction upgrade. Folder contents are not watched continuously.
    token), or **AWS profile / credential chain**. An empty profile uses the
    standard AWS credential chain; named profiles can use existing AWS SSO/role
    configuration. Complete any AWS SSO login outside the app first.
-3. Enter a model ID or inference-profile ID/ARN. **Load region’s model catalog**
-   fetches text model IDs; it requires catalog permissions. You can always enter
+3. Enter a model ID or inference-profile ID/ARN. **Load models and inference profiles**
+   fetches text model IDs and active inference profiles; it requires catalog permissions. You can always enter
    a deployment ID manually. The app does not hardcode a provider or model list.
 4. Choose the context and output limit. Leave temperature at **Model default**
    for models that do not accept a sampling temperature. Optional JSON parameters

@@ -161,7 +161,7 @@ class ConnectionSettings(QWidget):
         self.model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.model.lineEdit().setPlaceholderText("Model ID, inference-profile ID or ARN")
         form.addRow("Model / deployment", self.model)
-        self.discover_button = QPushButton("Load region’s model catalog")
+        self.discover_button = QPushButton("Load models and inference profiles")
         self.discover_button.clicked.connect(self.discover)
         form.addRow("", self.discover_button)
         form.addRow(
@@ -424,9 +424,12 @@ class ConnectionSettings(QWidget):
             self.model.setItemData(self.model.count() - 1, provider, Qt.ItemDataRole.ToolTipRole)
         if current:
             self.model.setCurrentText(current)
+        else:
+            self.model.setCurrentIndex(-1)
         self.status.setText(
-            "Catalog loaded. Choose a Converse-compatible model and Save. "
-            "For a deployment, enter its inference-profile ID or ARN."
+            getattr(result, "warning", "")
+            or "Catalog loaded. For models requiring cross-Region inference, choose an "
+            "inference-profile ID (such as us.… or global.…) instead of the base model ID."
         )
 
     def set_busy(self, busy):

@@ -327,7 +327,10 @@ def aws_call(connection, secrets, operation, body=None):
             route = (
                 "/model/" + quote(connection.model, safe="") + "/converse"
                 if runtime
-                else "/foundation-models"
+                else {
+                    "list_foundation_models": "/foundation-models",
+                    "list_inference_profiles": "/inference-profiles",
+                }[operation]
             )
             url = f"https://{service}.{connection.region}.{suffix}{route}"
             with httpx.Client(
@@ -336,11 +339,17 @@ def aws_call(connection, secrets, operation, body=None):
                 response = client.request(
                     "POST" if runtime else "GET",
                     url,
-                    json=body,
                     headers={"Authorization": "Bearer " + secrets["api_key"]},
+                    **({"json": body} if runtime else {"params": body or {}}),
                 )
                 if response.status_code != 200:
-                    raise service_error(str(response.status_code))
+                    try:
+                        error = response.json()
+                    except ValueError:
+                        error = {}
+                    message = error.get("message", "") if isinstance(error, dict) else ""
+                    code = response.headers.get("x-amzn-errortype", "").split(":")[0]
+                    raise service_error(code or str(response.status_code), message)
                 return response.json()
         kwargs = {"region_name": connection.region}
         if connection.auth == "profile":
@@ -369,9 +378,12 @@ def aws_call(connection, secrets, operation, body=None):
         ) as client:
             if operation == "converse":
                 return client.converse(modelId=connection.model, **body)
+            if operation == "list_inference_profiles":
+                return client.list_inference_profiles(**(body or {}))
             return client.list_foundation_models(byOutputModality="TEXT")
     except ClientError as error:
-        raise service_error(error.response.get("Error", {}).get("Code", "AWS error")) from None
+        detail = error.response.get("Error", {})
+        raise service_error(detail.get("Code", "AWS error"), detail.get("Message", "")) from None
     except (httpx.HTTPError, BotoCoreError):
         raise ChatError(
             "Could not reach Bedrock or load AWS credentials. Check your connection, "
@@ -379,13 +391,50 @@ def aws_call(connection, secrets, operation, body=None):
         ) from None
 
 
+class ModelCatalog(list):
+    def __init__(self, models, warning=""):
+        super().__init__(models)
+        self.warning = warning
+
+
 def discover_models(connection, secrets):
     result = aws_call(connection, secrets, "list_foundation_models")
-    return [
+    models = [
         (model["modelId"], model.get("providerName", ""))
         for model in result.get("modelSummaries", [])
         if "TEXT" in model.get("outputModalities", [])
     ]
+    profiles = {}
+    seen_tokens = set()
+    parameters = {"maxResults": 1000}
+    try:
+        while True:
+            page = aws_call(connection, secrets, "list_inference_profiles", parameters)
+            for profile in page.get("inferenceProfileSummaries", []):
+                if profile.get("status") != "ACTIVE":
+                    continue
+                identifier = (
+                    profile.get("inferenceProfileArn")
+                    if (profile.get("type") == "APPLICATION")
+                    else profile.get("inferenceProfileId")
+                )
+                if identifier:
+                    profiles[identifier] = profile.get("inferenceProfileName", "Inference profile")
+            token = page.get("nextToken")
+            if not token:
+                break
+            if token in seen_tokens:
+                raise ChatError("The inference-profile catalog returned a repeated page.")
+            seen_tokens.add(token)
+            parameters = {"maxResults": 1000, "nextToken": token}
+    except ChatError as error:
+        return ModelCatalog(
+            sorted(profiles.items()) + models,
+            "Inference profiles could not be fully loaded. "
+            + str(error)
+            + " You can paste an inference-profile ID or ARN manually.",
+        )
+    return ModelCatalog(sorted(profiles.items()) + models)
 
 
 def bedrock_reply(connection, secrets, body):
@@ -401,13 +450,26 @@ def bedrock_reply(connection, secrets, body):
     return answer, result.get("usage", {})
 
 
-def service_error(code):
+def service_error(code, message=""):
+    # Inspect known error patterns, but never display server text or submitted data.
+    if code in {"400", "ValidationException"} and isinstance(message, str):
+        if "inference profile" in message.lower():
+            return ChatError(
+                "This model requires an inference profile. In Model / deployment, select "
+                "an inference-profile ID or ARN from the region’s catalog instead of the "
+                "base model ID. Keep your API key; this is a model configuration error."
+            )
+        if "temperature" in message.lower():
+            return ChatError(
+                "This model rejected the temperature setting. Set Temperature to Model default "
+                "and retry, or use a temperature supported by this model."
+            )
     hints = {
         "400": "Check the model ID, region, Converse support and model parameters.",
         "ValidationException": "Check the model ID, region, Converse support and model parameters.",
         "403": "Check model access, IAM permissions and whether your credentials have expired.",
         "AccessDeniedException": "Check model access, IAM permissions and credentials.",
-        "401": "The API key is invalid or expired. Update it in Settings.",
+        "401": "Check that the API key is valid, unexpired, and usable in the selected region.",
         "429": "Bedrock is rate limiting this connection. Wait briefly and retry.",
         "ThrottlingException": "Bedrock is rate limiting this connection. Wait and retry.",
         "404": "The model or inference profile was not found in this region.",
