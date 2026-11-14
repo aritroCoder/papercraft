@@ -6,7 +6,6 @@ from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -28,7 +27,6 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
-from papercraft.chrome import TitleBar, WindowResize
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox as QComboBox
 from papercraft.widgets import ThemeCard
@@ -41,28 +39,22 @@ def plain_label(text):
     return label
 
 
-class ConnectionSettings(QDialog):
+class ConnectionSettings(QWidget):
     changed = Signal()
+    finished = Signal(int)
 
     def __init__(self, store, parent=None, page="connections"):
         super().__init__(parent)
+        self.host = parent
         self.store = store
         self.connection = None
         self.job = None
         self.close_result = None
-        self.setWindowTitle("Papercraft · Settings")
-        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-        self.resize(1000, 780)
-        self.setMinimumSize(820, 620)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(1, 1, 1, 1)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        self.setObjectName("settingsWindow")
-        self.title_bar = TitleBar(self, "Papercraft · Settings", controls=False)
-        self.title_bar.subtitle.setText("Make yourself at home")
-        self.title_bar.menu_button.setEnabled(False)
-        outer.addWidget(self.title_bar)
-        self.resize_controller = WindowResize(self)
+        self.setObjectName("settingsPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         body = QHBoxLayout()
         body.setSpacing(0)
         outer.addLayout(body, 1)
@@ -71,6 +63,9 @@ class ConnectionSettings(QDialog):
         nav_layout = QVBoxLayout(nav)
         nav_layout.setContentsMargins(18, 25, 18, 18)
         nav_layout.setSpacing(12)
+        self.back_button = QPushButton("← Back to paper", objectName="quietButton")
+        self.back_button.clicked.connect(self.accept)
+        nav_layout.addWidget(self.back_button)
         heading = plain_label("Settings")
         heading.setObjectName("chatTitle")
         nav_layout.addWidget(heading)
@@ -90,10 +85,7 @@ class ConnectionSettings(QDialog):
         layout = QVBoxLayout(connections_page)
         layout.setContentsMargins(32, 28, 32, 22)
         layout.setSpacing(18)
-        eyebrow = plain_label("YOUR MODEL. YOUR WORKSPACE.")
-        eyebrow.setObjectName("eyebrow")
-        layout.addWidget(eyebrow)
-        title = plain_label("Bring your own intelligence.")
+        title = plain_label("AI connections")
         title.setObjectName("settingsTitle")
         layout.addWidget(title)
         layout.addWidget(
@@ -216,7 +208,7 @@ class ConnectionSettings(QDialog):
         self.save_button = QPushButton("Save", objectName="primary")
         self.save_button.clicked.connect(self.save)
         buttons.addWidget(self.save_button)
-        self.close_button = QPushButton("Done")
+        self.close_button = QPushButton("Back to paper")
         self.close_button.clicked.connect(self.accept)
         buttons.addWidget(self.close_button)
         layout.addLayout(buttons)
@@ -231,42 +223,21 @@ class ConnectionSettings(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(32, 30, 32, 24)
         layout.setSpacing(15)
-        eyebrow = plain_label("A SPACE THAT FEELS LIKE YOU")
-        eyebrow.setObjectName("eyebrow")
-        layout.addWidget(eyebrow)
-        title = plain_label("Find your reading mood.")
+        title = plain_label("Appearance")
         title.setObjectName("settingsTitle")
         layout.addWidget(title)
-        description = plain_label("Five quiet places to think. Choose a theme to make it yours.")
-        description.setProperty("muted", True)
-        layout.addWidget(description)
         grid = QGridLayout()
         grid.setSpacing(12)
         self.theme_cards = {}
         self.theme_group = QButtonGroup(self)
-        descriptions = [
-            "Warm paper & olive",
-            "Blue ink & marginalia",
-            "Forest green & ivory",
-            "Lilac & soft structure",
-            "Simple, open & quiet",
-        ]
         for index, (name, theme) in enumerate(THEMES.items()):
-            card = ThemeCard(theme, descriptions[index])
+            card = ThemeCard(theme)
             card.clicked.connect(lambda checked=False, name=name: self.select_theme(name))
             self.theme_group.addButton(card)
             self.theme_cards[name] = card
             grid.addWidget(card, index // 2, index % 2)
         layout.addLayout(grid)
         layout.addStretch()
-        footer = QHBoxLayout()
-        hint = plain_label("Your choice is saved automatically.")
-        hint.setProperty("muted", True)
-        footer.addWidget(hint, 1)
-        done = QPushButton("Back to paper", objectName="primary")
-        done.clicked.connect(self.accept)
-        footer.addWidget(done)
-        layout.addLayout(footer)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -282,15 +253,14 @@ class ConnectionSettings(QDialog):
         self.nav_spacer.setVisible(appearance)
 
     def select_theme(self, name):
-        parent = self.parentWidget()
+        parent = self.host
         if parent and hasattr(parent, "set_theme"):
             parent.set_theme(name)
         self.refresh_theme()
 
     def refresh_theme(self):
-        parent = self.parentWidget()
+        parent = self.host
         theme = getattr(parent, "theme", THEMES["Fieldnotes"])
-        self.title_bar.set_theme(theme)
         for name, card in self.theme_cards.items():
             card.setChecked(name == theme.name)
             card.update()
@@ -508,6 +478,17 @@ class ConnectionSettings(QDialog):
         if self.job:
             self.close_result = result
             self.job.cancelled.set()
-            self.status.setText("Finishing the connection test before closing…")
+            self.status.setText("Finishing the active connection request…")
             return
-        super().done(result)
+        self.close_result = None
+        self.finished.emit(result)
+
+    def accept(self):
+        self.done(1)
+
+    def closeEvent(self, event):
+        self.done(0)
+        if self.job:
+            event.ignore()
+        else:
+            event.accept()

@@ -148,12 +148,6 @@ class ChatPanel(QWidget):
         self.send_button.clicked.connect(self.send)
         row.addWidget(self.send_button)
         composer_layout.addLayout(row)
-        privacy = plain_label(
-            "Send shares paper text and recent chat with your model. History is saved locally."
-        )
-        privacy.setProperty("muted", True)
-        privacy.setObjectName("chatPrivacy")
-        layout.addWidget(privacy)
         self.refresh_connections()
         self.render()
 

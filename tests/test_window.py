@@ -1,8 +1,8 @@
+import pytest
 from PySide6.QtCore import QSettings, QSize
 from PySide6.QtPdf import QPdfDocument
 
 from papercraft.indexing import index_folder
-from papercraft.settings import ConnectionSettings
 from papercraft.themes import THEMES
 from papercraft.window import MainWindow
 
@@ -21,11 +21,10 @@ def test_empty_start_and_native_themes(qtbot, library, tmp_path):
     window = create_window(qtbot, library, tmp_path)
     assert window.stack.currentWidget() is window.empty
     assert not hasattr(window, "theme_picker")
-    dialog = ConnectionSettings(window.chat_store, window, page="appearance")
-    qtbot.addWidget(dialog)
-    dialog.show()
     for name in THEMES:
-        dialog.theme_cards[name].click()
+        window.open_settings()
+        window.settings_page.theme_cards[name].click()
+        window.settings_page.back_button.click()
         assert window.theme.name == name
         assert window.settings.value("theme") == name
         window.toggle_sidebar()
@@ -170,9 +169,11 @@ def test_themed_chrome_and_settings_navigation(qtbot, library, tmp_path):
     window.statusBar().showMessage("Indexing finished", 20)
     assert window.statusBar().currentMessage() == "Indexing finished"
     qtbot.waitUntil(lambda: window.statusBar().currentMessage() != "Indexing finished")
-    dialog = ConnectionSettings(window.chat_store, window, page="appearance")
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.open_settings()
+    dialog = window.settings_page
+    assert dialog.window() is window
+    assert not dialog.isWindow()
+    assert window.workspace_pages.currentWidget() is dialog
     assert dialog.pages.currentIndex() == 1
     dialog.theme_cards["Moss"].click()
     dialog.connections_button.click()
@@ -180,9 +181,10 @@ def test_themed_chrome_and_settings_navigation(qtbot, library, tmp_path):
     dialog.appearance_button.click()
     assert dialog.theme_cards["Moss"].isChecked()
     dialog.accept()
-    reopened = ConnectionSettings(window.chat_store, window, page="appearance")
-    qtbot.addWidget(reopened)
-    assert reopened.theme_cards["Moss"].isChecked()
+    assert window.workspace_pages.currentWidget() is window.splitter
+    window.open_settings()
+    assert window.settings_page is dialog
+    assert dialog.theme_cards["Moss"].isChecked()
 
 
 def test_find_shortcut_opens_collapsed_pdf_search(qtbot, library, make_pdf, tmp_path):
@@ -195,3 +197,73 @@ def test_find_shortcut_opens_collapsed_pdf_search(qtbot, library, make_pdf, tmp_
     window.focus_search()
     assert window.reader.search_panel.isVisible()
     assert window.reader.search_button.isChecked()
+
+
+def test_settings_preserves_open_paper_and_chat_draft(qtbot, library, make_pdf, tmp_path):
+    root = tmp_path / "papers"
+    make_pdf(root / "paper.pdf")
+    index_folder(library, root)
+    window = create_window(qtbot, library, tmp_path, str(root))
+    window.read_paper()
+    window.reader.jump(1)
+    window.chat_button.setChecked(True)
+    window.chat.composer.setPlainText("Keep this question")
+    window.chat.attach_quote("Keep this passage", 2)
+    path = window.reader.path
+    window.open_settings()
+    window.settings_page.theme_cards["Moss"].click()
+    window.settings_page.name.setText("Unfinished connection")
+    window.settings_page.back_button.click()
+    assert window.workspace_pages.currentWidget() is window.splitter
+    assert window.stack.currentWidget() is window.reader
+    assert window.reader.path == path
+    assert window.reader.view.pageNavigator().currentPage() == 1
+    assert window.chat.isVisible()
+    assert window.chat.composer.toPlainText() == "Keep this question"
+    assert window.chat.quote["text"] == "Keep this passage"
+    window.open_settings(page="connections")
+    assert window.settings_page.name.text() == "Unfinished connection"
+    window.show_abstract()  # Escape returns from Settings without leaving the PDF.
+    assert window.workspace_pages.currentWidget() is window.splitter
+    assert window.stack.currentWidget() is window.reader
+
+
+@pytest.mark.parametrize("close_window", [False, True])
+def test_settings_navigation_waits_for_active_request(
+    qtbot, library, tmp_path, monkeypatch, close_window
+):
+    from threading import Event
+
+    release = Event()
+    started = Event()
+
+    def discover(*_args):
+        started.set()
+        release.wait(5)
+        return [("test.model", "Provider")]
+
+    monkeypatch.setattr("papercraft.settings.discover_models", discover)
+    window = create_window(qtbot, library, tmp_path)
+    window.open_settings(page="connections")
+    page = window.settings_page
+    page.discover()
+    try:
+        qtbot.waitUntil(started.is_set)
+        job = page.job
+        if close_window:
+            window.close()
+        else:
+            page.back_button.click()
+        assert job.cancelled.is_set()
+        assert window.isVisible()
+        assert window.workspace_pages.currentWidget() is page
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: page.job is None)
+    if close_window:
+        qtbot.waitUntil(lambda: not window.isVisible())
+    else:
+        assert window.workspace_pages.currentWidget() is window.splitter
+        window.open_settings(page="connections")
+        assert page.close_result is None
+        assert page.model.findText("test.model") < 0

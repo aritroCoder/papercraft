@@ -1,3 +1,3 @@
 """Papercraft: a native, local research library."""
 
-__version__ = "0.0.1-rc3"
+__version__ = "0.0.1-rc4"

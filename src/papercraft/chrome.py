@@ -27,10 +27,6 @@ class TitleBar(QFrame):
         self.caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.caption)
         row.addStretch()
-        self.subtitle = QLabel("Your research, close at hand", objectName="windowSubtitle")
-        self.subtitle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        row.addWidget(self.subtitle)
-        row.addStretch()
         self.buttons = {}
         for name, text, callback in (
             ("minimize", "Minimize", window.showMinimized),
@@ -180,8 +176,6 @@ class StatusStrip(QFrame):
         row.setContentsMargins(18, 0, 18, 0)
         self.message = QLabel("", objectName="statusMessage")
         row.addWidget(self.message, 1)
-        self.detail = QLabel("PDF library · stored on your device", objectName="statusDetail")
-        row.addWidget(self.detail)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.clearMessage)
@@ -189,11 +183,12 @@ class StatusStrip(QFrame):
     def showMessage(self, message, timeout=0):
         self.timer.stop()
         self.message.setText(message)
+        self.setVisible(bool(message))
         if timeout:
             self.timer.start(timeout)
 
     def clearMessage(self):
-        self.message.setText("Local files. A little more clarity.")
+        self.showMessage("")
 
     def currentMessage(self):
         return self.message.text()

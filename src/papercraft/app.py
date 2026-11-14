@@ -23,7 +23,6 @@ def smoke_test(app: QApplication) -> int:
 
     from papercraft.ai import Connection, request_body
     from papercraft.indexing import index_folder
-    from papercraft.settings import ConnectionSettings
     from papercraft.themes import THEMES
 
     with (
@@ -98,11 +97,13 @@ def smoke_test(app: QApplication) -> int:
         connection = Connection(model="packaging.test", name="Packaging smoke connection")
         window.chat_store.save_connection(connection)
         window.chat.refresh_connections()
-        dialog = ConnectionSettings(window.chat_store, window)
-        dialog.show()
+        window.open_settings(page="connections")
+        panel = window.settings_page
         app.processEvents()
-        assert dialog.model.currentText() == connection.model
-        dialog.close()
+        assert panel.model.currentText() == connection.model
+        assert panel.window() is window
+        panel.back_button.click()
+        assert window.workspace_pages.currentWidget() is window.splitter
         body = request_body(connection, "Test", [], window.chat.quote, [])
         assert body["messages"]
         client = boto3.Session(

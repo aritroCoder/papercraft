@@ -21,7 +21,6 @@ class Theme:
     sidebar_muted: str = ""
     serif: bool = True
     radius: int = 6
-    motto: str = "THE READING ROOM"
 
 
 THEMES = {
@@ -47,7 +46,6 @@ THEMES = {
         "#3569ce",
         "#e4edff",
         radius=12,
-        motto="IDEAS WORTH KEEPING",
     ),
     "Moss": Theme(
         "Moss",
@@ -62,7 +60,6 @@ THEMES = {
         sidebar_ink="#eef1e5",
         sidebar_muted="#aebfae",
         radius=14,
-        motto="MAKE SPACE FOR THOUGHT",
     ),
     "Prism": Theme(
         "Prism",
@@ -76,7 +73,6 @@ THEMES = {
         "#e9e1f6",
         serif=False,
         radius=12,
-        motto="A LITTLE MORE CLARITY",
     ),
     "Still": Theme(
         "Still",
@@ -90,7 +86,6 @@ THEMES = {
         "#eeeeef",
         serif=False,
         radius=5,
-        motto="ONE PAPER AT A TIME",
     ),
 }
 
@@ -159,7 +154,7 @@ def apply_theme(app: QApplication, theme: Theme):
     title_size = {"Fieldnotes": 39, "Margin": 42, "Moss": 37, "Prism": 34, "Still": 33}[t.name]
     app.setStyleSheet(f"""
         QWidget {{ font-family: "{sans}"; font-size: 13px; }}
-        QFrame#windowShell, QDialog#settingsWindow {{ background: {t.background};
+        QFrame#windowShell, QWidget#settingsPage {{ background: {t.background};
             border: 1px solid {t.line};
             }}
         QFrame#windowbar {{ background: {t.sidebar};

@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(820, 620)
         self.resize(1180, 820)
         self.setAcceptDrops(True)
+        self.settings_page = None
         self.build_ui()
         self.build_menu()
         self.resize_controller = WindowResize(self)
@@ -192,7 +193,9 @@ class MainWindow(QMainWindow):
         self.splitter.setObjectName("workspace")
         self.splitter.setHandleWidth(1)
         self.splitter.setChildrenCollapsible(False)
-        shell_layout.addWidget(self.splitter, 1)
+        self.workspace_pages = QStackedWidget()
+        self.workspace_pages.addWidget(self.splitter)
+        shell_layout.addWidget(self.workspace_pages, 1)
         shell_layout.addWidget(self.status_strip)
         self.sidebar = QWidget(objectName="sidebar")
         self.sidebar.setMinimumWidth(240)
@@ -250,7 +253,7 @@ class MainWindow(QMainWindow):
         self.progress.setTextVisible(False)
         self.progress.hide()
         side.addWidget(self.progress)
-        self.library_status = label("Local files. A little more clarity.", muted=True, wrap=True)
+        self.library_status = label("", muted=True, wrap=True)
         self.library_status.hide()
         refresh_row = QHBoxLayout()
         self.refresh_button = QPushButton("Refresh")
@@ -282,7 +285,7 @@ class MainWindow(QMainWindow):
         self.toggle_button.setAccessibleName("Toggle library sidebar")
         self.toggle_button.clicked.connect(self.toggle_sidebar)
         row.addWidget(self.toggle_button)
-        self.breadcrumb = label("Your research, close at hand", muted=True)
+        self.breadcrumb = label("Library", muted=True)
         row.addWidget(self.breadcrumb, 1)
         self.bookmark_button = QToolButton(objectName="iconButton")
         self.bookmark_button.setCheckable(True)
@@ -325,12 +328,10 @@ class MainWindow(QMainWindow):
         empty_layout.setContentsMargins(60, 60, 60, 50)
         empty_layout.setSpacing(22)
         empty_layout.addStretch()
-        empty_layout.addWidget(label("A HOME FOR YOUR RESEARCH", "eyebrow"))
-        self.empty_title = label("Good papers.\nA quieter place to read.", "emptyTitle", wrap=True)
+        self.empty_title = label("Add papers", "emptyTitle", wrap=True)
         empty_layout.addWidget(self.empty_title)
         self.empty_message = label(
-            "Choose the folder where you keep your PDFs. Papercraft will organize your papers "
-            "and bring their abstracts into view.\n\nIndexing and reading work entirely offline.",
+            "Choose a folder to index your PDFs.",
             muted=True,
             wrap=True,
         )
@@ -351,8 +352,6 @@ class MainWindow(QMainWindow):
         self.sheet_layout = QVBoxLayout(self.sheet)
         self.sheet_layout.setContentsMargins(28, 22, 28, 30)
         self.sheet_layout.setSpacing(18)
-        self.eyebrow = label("", "eyebrow")
-        self.sheet_layout.addWidget(self.eyebrow)
         self.title_label = label("", "title", wrap=True)
         self.title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.sheet_layout.addWidget(self.title_label)
@@ -406,7 +405,7 @@ class MainWindow(QMainWindow):
         self.notes_panel = QWidget()
         notes_layout = QVBoxLayout(self.notes_panel)
         notes_layout.setContentsMargins(28, 12, 28, 18)
-        notes_layout.addWidget(label("YOUR NOTES · SAVED LOCALLY", "sectionLabel"))
+        notes_layout.addWidget(label("NOTES", "sectionLabel"))
         self.notes_edit = QPlainTextEdit()
         self.notes_edit.setAccessibleName("Notes for the selected paper")
         self.notes_edit.setPlaceholderText("What would you like to remember?")
@@ -451,10 +450,20 @@ class MainWindow(QMainWindow):
         return self.status_strip
 
     def open_settings(self, checked=False, page="appearance"):
-        dialog = ConnectionSettings(self.chat_store, self, page=page)
-        dialog.changed.connect(self.chat.refresh_connections)
-        dialog.exec()
-        dialog.deleteLater()
+        if self.settings_page is None:
+            self.settings_page = ConnectionSettings(self.chat_store, self, page=page)
+            self.settings_page.changed.connect(self.chat.refresh_connections)
+            self.settings_page.finished.connect(self.settings_finished)
+            self.workspace_pages.addWidget(self.settings_page)
+        self.settings_page.show_page(page)
+        self.settings_page.refresh_theme()
+        self.workspace_pages.setCurrentWidget(self.settings_page)
+        self.settings_page.back_button.setFocus()
+
+    def settings_finished(self, _result):
+        self.workspace_pages.setCurrentWidget(self.splitter)
+        if self.closing:
+            self.close()
 
     def paper_password(self, path):
         return self.reader.document.password() if self.reader.path == path else ""
@@ -538,7 +547,7 @@ class MainWindow(QMainWindow):
             lambda: QMessageBox.about(
                 self,
                 "About Papercraft",
-                f"Papercraft {__version__}\n\nA quiet, native library for research papers.\n"
+                f"Papercraft {__version__}\n\nA native PDF library.\n"
                 "Built with Qt Widgets, Qt PDF, and pypdf.\n"
                 "Local reading with optional AWS Bedrock chat.\n"
                 "Chat sends selected context to your configured model.\n\n"
@@ -556,7 +565,6 @@ class MainWindow(QMainWindow):
         self.theme = THEMES[name]
         apply_theme(QApplication.instance(), self.theme)
         self.settings.setValue("theme", name)
-        self.eyebrow.setText(self.theme.motto)
         self.setWindowIcon(icon("book", self.theme.accent))
         self.title_bar.set_theme(self.theme)
         self.settings_button.setIcon(icon("settings", self.theme.muted))
@@ -590,6 +598,8 @@ class MainWindow(QMainWindow):
         self.chat.set_theme(self.theme)
         self.reader.set_theme(self.theme)
         self.update_sheet_width()
+        if self.settings_page is not None:
+            self.settings_page.refresh_theme()
 
     def toggle_sidebar(self):
         visible = not self.sidebar.isVisibleTo(self)
@@ -712,7 +722,7 @@ class MainWindow(QMainWindow):
             self.reader.close_document()
             self.current = None
         self.populate(preferred=path)
-        self.library_status.setText(f"{len(self.all_papers)} PDFs · stored locally")
+        self.library_status.setText(f"{len(self.all_papers)} PDFs")
         if self.current is None:
             self.update_empty()
 
@@ -809,7 +819,8 @@ class MainWindow(QMainWindow):
                 "error": "This PDF could not be indexed.",
             }.get(p.status, "An abstract wasn’t found in this PDF.")
         )
-        self.extraction_note.setText(p.detail)
+        self.extraction_note.setText(p.detail if p.status != "ready" else "")
+        self.extraction_note.setVisible(bool(self.extraction_note.text()))
         self.file_label.setText(Path(p.path).name)
         self.file_label.setToolTip(p.path)
         self.bookmark_button.setEnabled(True)
@@ -817,9 +828,7 @@ class MainWindow(QMainWindow):
         self.notes_button.setEnabled(True)
         self.read_button.setEnabled(Path(p.path).is_file())
         self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
-        self.reading_hint.setText(
-            f"Continue on page {p.page + 1}" if p.page else "Opens here, in the app"
-        )
+        self.reading_hint.setText(f"Continue on page {p.page + 1}" if p.page else "")
 
     def update_empty(self):
         self.chat.set_paper(None)
@@ -840,12 +849,12 @@ class MainWindow(QMainWindow):
                 "Clear the search or saved-papers filter to choose another paper."
             )
         elif self.root:
-            self.empty_title.setText("Your next discovery\nstarts here.")
+            self.empty_title.setText("No papers found")
             self.empty_message.setText(
                 "No indexed PDFs yet. Add papers to this folder and refresh, "
                 "or choose another folder. Subfolders are included."
             )
-        self.breadcrumb.setText("Your research, close at hand")
+        self.breadcrumb.setText("Library")
 
     def read_paper(self):
         if not self.current:
@@ -864,6 +873,9 @@ class MainWindow(QMainWindow):
         self.reader.open(self.current.path, self.current.page)
 
     def show_abstract(self):
+        if self.workspace_pages.currentWidget() is self.settings_page:
+            self.settings_page.accept()
+            return
         if self.current:
             self.stack.setCurrentWidget(self.overview)
             self.breadcrumb.setText("Library / Paper overview")
@@ -903,6 +915,11 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
+        if self.settings_page is not None and self.settings_page.job:
+            self.closing = True
+            self.settings_page.done(0)
+            event.ignore()
+            return
         if self.chat.job:
             self.closing = True
             self.chat.stop()

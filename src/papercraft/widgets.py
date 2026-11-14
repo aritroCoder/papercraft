@@ -58,16 +58,15 @@ class ReadingText(QTextEdit):
 class ThemeCard(QAbstractButton):
     """A native, keyboard-accessible theme preview, drawn from the real palette."""
 
-    def __init__(self, theme, description, parent=None):
+    def __init__(self, theme, parent=None):
         super().__init__(parent)
         self.theme = theme
-        self.description = description
         self.setText(theme.name)
-        self.setAccessibleName(f"{theme.name} theme — {description}")
+        self.setAccessibleName(f"{theme.name} theme")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(180)
-        self.setFixedHeight(154)
+        self.setFixedHeight(138)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def paintEvent(self, event):
@@ -83,7 +82,7 @@ class ThemeCard(QAbstractButton):
         )
         painter.setBrush(QColor(t.paper))
         painter.drawRoundedRect(outer, 9, 9)
-        preview = outer.adjusted(10, 10, -10, -55)
+        preview = outer.adjusted(10, 10, -10, -40)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(t.background))
         painter.drawRoundedRect(preview, 5, 5)
@@ -111,22 +110,13 @@ class ThemeCard(QAbstractButton):
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.drawText(
-            QRectF(outer.x() + 12, outer.bottom() - 45, outer.width() - 24, 20),
+            QRectF(outer.x() + 12, outer.bottom() - 30, outer.width() - 24, 20),
             Qt.AlignmentFlag.AlignLeft,
             t.name,
         )
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.Normal)
-        painter.setFont(font)
-        painter.setPen(QColor(t.muted))
-        painter.drawText(
-            QRectF(outer.x() + 12, outer.bottom() - 23, outer.width() - 24, 18),
-            Qt.AlignmentFlag.AlignLeft,
-            self.description,
-        )
         if self.isChecked():
             painter.setPen(QPen(QColor(t.accent), 2))
-            x, y = outer.right() - 23, outer.bottom() - 36
+            x, y = outer.right() - 23, outer.bottom() - 21
             painter.drawLine(QPointF(x - 4, y), QPointF(x, y + 4))
             painter.drawLine(QPointF(x, y + 4), QPointF(x + 7, y - 4))
 

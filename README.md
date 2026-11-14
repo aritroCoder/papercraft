@@ -67,7 +67,8 @@ sudo apt-get install libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 \
 ```
 
 Open **Settings → Appearance** to choose Fieldnotes, Margin, Moss, Prism, or Still.
-The title bar, footer, sidebar, reader controls, and chat follow your theme.
+Settings opens inside the main window. **Back to paper** returns to your open
+paper and chat. The title bar, sidebar, reader controls, and chat follow your theme.
 The book icon in the title bar opens the File, View, and Help menus.
 Refresh checks for added, changed, or removed PDFs. The library also refreshes
 on startup. **File → Re-extract all metadata** bypasses the cache after an
