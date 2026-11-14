@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -171,6 +172,22 @@ class ConnectionSettings(QWidget):
         self.scope = QComboBox()
         self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
         form.addRow("Default context", self.scope)
+        self.advanced_button = QToolButton()
+        self.advanced_button.setText("Advanced settings")
+        self.advanced_button.setCheckable(True)
+        self.advanced_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.advanced_button.setArrowType(Qt.ArrowType.RightArrow)
+        form.addRow(self.advanced_button)
+        self.advanced_settings = QWidget()
+        advanced_form = QFormLayout(self.advanced_settings)
+        advanced_form.setContentsMargins(0, 0, 0, 0)
+        advanced_form.setVerticalSpacing(12)
+        advanced_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        advanced_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        form.addRow(self.advanced_settings)
+        form.setRowVisible(self.advanced_settings, False)
+        self.advanced_button.toggled.connect(self.toggle_advanced)
+        advanced_form.addRow(plain_label("Use model defaults unless you choose custom values."))
         temperature_row = QWidget()
         temperature_layout = QHBoxLayout(temperature_row)
         temperature_layout.setContentsMargins(0, 0, 0, 0)
@@ -188,20 +205,34 @@ class ConnectionSettings(QWidget):
         self.temperature_mode.currentIndexChanged.connect(
             lambda index: self.temperature.setVisible(index == 1)
         )
-        form.addRow("Temperature", temperature_row)
+        advanced_form.addRow("Temperature", temperature_row)
+        max_tokens_row = QWidget()
+        max_tokens_layout = QHBoxLayout(max_tokens_row)
+        max_tokens_layout.setContentsMargins(0, 0, 0, 0)
+        self.max_tokens_mode = QComboBox()
+        self.max_tokens_mode.addItem("Model default", "default")
+        self.max_tokens_mode.addItem("Custom value", "custom")
+        self.max_tokens_mode.setAccessibleName("Max output tokens mode")
+        self.max_tokens_mode.setToolTip("Model default sends no output token limit override.")
+        max_tokens_layout.addWidget(self.max_tokens_mode, 1)
         self.max_tokens = QSpinBox()
         self.max_tokens.setRange(1, 65536)
         self.max_tokens.setSingleStep(256)
-        form.addRow("Max output tokens", self.max_tokens)
+        self.max_tokens.setAccessibleName("Custom max output tokens")
+        max_tokens_layout.addWidget(self.max_tokens)
+        self.max_tokens_mode.currentIndexChanged.connect(
+            lambda index: self.max_tokens.setVisible(index == 1)
+        )
+        advanced_form.addRow("Max output tokens", max_tokens_row)
         self.additional = QPlainTextEdit()
         self.additional.setMinimumHeight(75)
         self.additional.setMaximumHeight(130)
         self.additional.setAccessibleName("Additional model request fields as JSON")
-        form.addRow("Model parameters (JSON)", self.additional)
+        advanced_form.addRow("Model parameters (JSON)", self.additional)
+        advanced_form.addRow(plain_label("Leave model parameters as {} to use model defaults."))
         form.addRow(
             plain_label(
-                "Model-specific fields pass to additionalModelRequestFields. Some models require "
-                "different output limits or sampling parameters. Test sends a small request to AWS "
+                "Test sends a small request to AWS "
                 "and may incur inference charges; no paper text is included."
             )
         )
@@ -310,7 +341,11 @@ class ConnectionSettings(QWidget):
         )
         self.temperature_mode.setCurrentIndex(0 if connection.temperature is None else 1)
         self.temperature.setVisible(connection.temperature is not None)
-        self.max_tokens.setValue(connection.max_tokens)
+        self.max_tokens.setValue(
+            connection.max_tokens if connection.max_tokens is not None else 2048
+        )
+        self.max_tokens_mode.setCurrentIndex(0 if connection.max_tokens is None else 1)
+        self.max_tokens.setVisible(connection.max_tokens is not None)
         self.additional.setPlainText(connection.additional)
         self.loaded_secrets = {}
         credential_error = ""
@@ -325,6 +360,12 @@ class ConnectionSettings(QWidget):
         self.delete_button.setEnabled(bool(connection.id))
         self.status.setText(credential_error)
         self.auth_changed()
+
+    def toggle_advanced(self, expanded):
+        self.form.setRowVisible(self.advanced_settings, expanded)
+        self.advanced_button.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
 
     def auth_changed(self):
         auth = self.auth.currentData()
@@ -352,7 +393,9 @@ class ConnectionSettings(QWidget):
                 if self.temperature_mode.currentData() == "custom"
                 else None
             ),
-            max_tokens=self.max_tokens.value(),
+            max_tokens=(
+                self.max_tokens.value() if self.max_tokens_mode.currentData() == "custom" else None
+            ),
             additional=self.additional.toPlainText(),
             session_only=self.session_only.isChecked() and self.auth.currentData() != "profile",
         )
@@ -478,14 +521,7 @@ class ConnectionSettings(QWidget):
             return
         body = {
             "messages": [{"role": "user", "content": [{"text": "Reply with OK."}]}],
-            "inferenceConfig": {
-                "maxTokens": connection.max_tokens,
-                **(
-                    {"temperature": connection.temperature}
-                    if connection.temperature is not None
-                    else {}
-                ),
-            },
+            "inferenceConfig": connection.inference_config(),
         }
         import json
 

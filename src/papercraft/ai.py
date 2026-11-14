@@ -31,7 +31,7 @@ class Connection:
     profile: str = ""
     model: str = ""
     temperature: float | None = None
-    max_tokens: int = 2048
+    max_tokens: int | None = None
     additional: str = "{}"
     scope: str = "Relevant passages"
     session_only: bool = False
@@ -54,10 +54,20 @@ class Connection:
             raise ChatError("Additional model parameters must be valid JSON.") from None
         if not isinstance(extra, dict):
             raise ChatError("Additional model parameters must be a JSON object.")
-        if (self.temperature is not None and not 0 <= self.temperature <= 1) or not (
-            1 <= self.max_tokens <= 65536
+        if (self.temperature is not None and not 0 <= self.temperature <= 1) or (
+            self.max_tokens is not None and not 1 <= self.max_tokens <= 65536
         ):
             raise ChatError("Check temperature (0–1) and maximum output tokens (1–65536).")
+
+    def inference_config(self):
+        return {
+            key: value
+            for key, value in {
+                "maxTokens": self.max_tokens,
+                "temperature": self.temperature,
+            }.items()
+            if value is not None
+        }
 
 
 class Vault:
@@ -308,14 +318,7 @@ def request_body(connection, question, passages, quote, history):
     body = {
         "messages": messages,
         "system": [{"text": SYSTEM}],
-        "inferenceConfig": {
-            "maxTokens": connection.max_tokens,
-            **(
-                {"temperature": connection.temperature}
-                if connection.temperature is not None
-                else {}
-            ),
-        },
+        "inferenceConfig": connection.inference_config(),
     }
     extra = json.loads(connection.additional)
     if extra:

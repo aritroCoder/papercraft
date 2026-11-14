@@ -14,6 +14,8 @@ PATHS = {
     "chat": '<path d="M21 11a8 8 0 0 1-8 8H7l-5 3 2-6a8 8 0 1 1 17-5z"/>',
     "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "copy": '<rect x="8" y="8" width="13" height="13" rx="2"/>'
+    '<path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     "arrow": '<path d="M4 12h16m-6-6 6 6-6 6"/>',
     "book": '<path d="M3 4h5a4 4 0 0 1 4 4v13a5 5 0 0 0-5-3H3z"/>'
     '<path d="M21 4h-5a4 4 0 0 0-4 4v13a5 5 0 0 1 5-3h4z"/>',

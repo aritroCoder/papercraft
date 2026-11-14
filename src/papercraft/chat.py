@@ -46,6 +46,7 @@ class ChatPanel(QWidget):
 
     def __init__(self, store, settings, password_provider, parent=None):
         super().__init__(parent)
+        self.copy_icon = icon("copy", self.palette().buttonText().color().name())
         self.store = store
         self.settings = settings
         self.password_provider = password_provider
@@ -164,6 +165,9 @@ class ChatPanel(QWidget):
             button.setIcon(icon(name, theme.muted))
             button.setIconSize(QSize(15, 15))
         self.send_button.setIcon(icon("arrow", "#ffffff"))
+        self.copy_icon = icon("copy", theme.muted)
+        for button in self.scroll.findChildren(QPushButton, "copyMessage"):
+            button.setIcon(self.copy_icon)
 
     def refresh_connections(self):
         active = self.models.currentData() or self.settings.value("ai/connection", "")
@@ -320,7 +324,10 @@ class ChatPanel(QWidget):
         name.setObjectName("messageRole")
         header = QHBoxLayout()
         header.addWidget(name, 1)
-        copy = QPushButton("Copy", objectName="copyMessage")
+        copy = QPushButton(objectName="copyMessage")
+        copy.setIcon(self.copy_icon)
+        copy.setIconSize(QSize(15, 15))
+        copy.setFixedSize(28, 28)
         copy.setToolTip("Copy the original Markdown, including LaTeX")
         copy.setAccessibleName("Copy message as Markdown")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(text))

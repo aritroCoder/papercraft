@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from papercraft.ai import ChatError, ChatStore, Connection
+from papercraft.ai import ChatError, ChatStore, Connection, request_body
 from papercraft.settings import ConnectionSettings
 
 
@@ -72,3 +72,87 @@ def test_unavailable_credentials_show_error_without_fake_mask(qtbot, library):
     panel.name.setText("Renamed while keyring is locked")
     assert panel.save()
     assert "unlock" in panel.status.text()
+
+
+def test_advanced_settings_start_collapsed_and_use_model_defaults(qtbot, library, monkeypatch):
+    captured = []
+
+    def reply(_connection, _secrets, body):
+        captured.append(body)
+        return "OK", {}
+
+    monkeypatch.setattr("papercraft.settings.bedrock_reply", reply)
+    store = ChatStore(library)
+    panel = ConnectionSettings(store)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.model.setCurrentText("test.model")
+    assert not panel.advanced_button.isChecked()
+    assert not panel.temperature_mode.isVisible()
+    assert not panel.max_tokens_mode.isVisible()
+    assert not panel.additional.isVisible()
+    panel.advanced_button.click()
+    assert panel.temperature_mode.isVisible()
+    assert panel.max_tokens_mode.isVisible()
+    assert panel.additional.isVisible()
+    assert not panel.temperature.isVisible()
+    assert not panel.max_tokens.isVisible()
+    panel.advanced_button.click()
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    connection = store.connections()[0]
+    assert connection.temperature is None
+    assert connection.max_tokens is None
+    for body in (captured[-1], request_body(connection, "Question", [], None, [])):
+        assert body["inferenceConfig"] == {}
+        assert "additionalModelRequestFields" not in body
+
+
+@pytest.mark.parametrize("max_tokens", [2048, 8192])
+def test_collapsed_advanced_values_are_preserved_and_can_return_to_defaults(
+    qtbot, library, monkeypatch, max_tokens
+):
+    captured = []
+
+    def reply(_connection, _secrets, body):
+        captured.append(body)
+        return "OK", {}
+
+    monkeypatch.setattr("papercraft.settings.bedrock_reply", reply)
+    store = ChatStore(library)
+    store.save_connection(
+        Connection(
+            model="test.model", temperature=0.0, max_tokens=max_tokens, additional='{"top_k": 20}'
+        )
+    )
+    panel = ConnectionSettings(store)
+    qtbot.addWidget(panel)
+    panel.show()
+    assert not panel.advanced_button.isChecked()
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    connection = store.connections()[0]
+    for body in (captured[-1], request_body(connection, "Question", [], None, [])):
+        assert body["inferenceConfig"] == {"temperature": 0.0, "maxTokens": max_tokens}
+        assert body["additionalModelRequestFields"] == {"top_k": 20}
+    panel.advanced_button.click()
+    assert panel.temperature.isVisible()
+    assert panel.max_tokens.isVisible()
+    panel.max_tokens.setValue(4096)
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert captured[-1]["inferenceConfig"]["maxTokens"] == 4096
+    panel.temperature_mode.setCurrentIndex(0)
+    panel.max_tokens_mode.setCurrentIndex(0)
+    panel.additional.setPlainText("{}")
+    panel.advanced_button.click()
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    reopened = ConnectionSettings(store)
+    qtbot.addWidget(reopened)
+    assert reopened.temperature_mode.currentText() == "Model default"
+    assert reopened.max_tokens_mode.currentText() == "Model default"
+    connection = store.connections()[0]
+    for body in (captured[-1], request_body(connection, "Question", [], None, [])):
+        assert body["inferenceConfig"] == {}
+        assert "additionalModelRequestFields" not in body

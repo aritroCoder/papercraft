@@ -186,6 +186,9 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             }}
         QFrame#settingsNav QLabel {{ color: {side_ink}; }}
         QFrame#settingsNav QLabel#sectionLabel {{ color: {side_muted}; }}
+        QFrame#settingsNav QPushButton {{ color: {side_ink}; border-color: {side_line}; }}
+        QFrame#settingsNav QPushButton:hover {{ background: {t.selection}; }}
+        QFrame#settingsNav QPushButton:disabled {{ color: {side_muted}; }}
         QLabel#settingsTitle {{ font: 30px "{family}"; }}
         QPushButton#settingsNavButton {{ border: none;
             color: {side_ink};
@@ -223,7 +226,7 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QFrame#assistantMessage {{ background: transparent; }}
         QFrame#quoteCard {{ background: {t.background}; border-left: 2px solid {t.accent};
             border-radius: {t.radius}px; }}
-        QPushButton#copyMessage {{ padding: 3px 7px; font-size: 11px; }}
+        QPushButton#copyMessage {{ padding: 0; }}
         QPushButton#suggestion {{ text-align: left; font-size: 12px; padding: 11px; }}
         QLabel#brand {{ font: 25px "{family}"; }}
         QLabel#eyebrow {{ color: {t.accent}; font-size: 10px; font-weight: 600;
