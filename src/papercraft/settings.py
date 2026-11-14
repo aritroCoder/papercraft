@@ -173,11 +173,24 @@ class ConnectionSettings(QWidget):
         self.scope = QComboBox()
         self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
         form.addRow("Default context", self.scope)
+        temperature_row = QWidget()
+        temperature_layout = QHBoxLayout(temperature_row)
+        temperature_layout.setContentsMargins(0, 0, 0, 0)
+        self.temperature_mode = QComboBox()
+        self.temperature_mode.addItem("Model default", "default")
+        self.temperature_mode.addItem("Custom value", "custom")
+        self.temperature_mode.setAccessibleName("Temperature mode")
+        self.temperature_mode.setToolTip("Model default sends no temperature override.")
+        temperature_layout.addWidget(self.temperature_mode, 1)
         self.temperature = QDoubleSpinBox()
-        self.temperature.setRange(-0.1, 1)
-        self.temperature.setSpecialValueText("Model default")
+        self.temperature.setRange(0, 1)
         self.temperature.setSingleStep(0.1)
-        form.addRow("Temperature", self.temperature)
+        self.temperature.setAccessibleName("Custom temperature")
+        temperature_layout.addWidget(self.temperature)
+        self.temperature_mode.currentIndexChanged.connect(
+            lambda index: self.temperature.setVisible(index == 1)
+        )
+        form.addRow("Temperature", temperature_row)
         self.max_tokens = QSpinBox()
         self.max_tokens.setRange(1, 65536)
         self.max_tokens.setSingleStep(256)
@@ -295,8 +308,10 @@ class ConnectionSettings(QWidget):
         self.model.setCurrentText(connection.model)
         self.scope.setCurrentText(connection.scope)
         self.temperature.setValue(
-            connection.temperature if connection.temperature is not None else -0.1
+            connection.temperature if connection.temperature is not None else 0.5
         )
+        self.temperature_mode.setCurrentIndex(0 if connection.temperature is None else 1)
+        self.temperature.setVisible(connection.temperature is not None)
         self.max_tokens.setValue(connection.max_tokens)
         self.additional.setPlainText(connection.additional)
         for field in self.secret_fields.values():
@@ -327,7 +342,11 @@ class ConnectionSettings(QWidget):
             profile=self.profile.text(),
             model=self.model.currentText(),
             scope=self.scope.currentText(),
-            temperature=self.temperature.value() if self.temperature.value() >= 0 else None,
+            temperature=(
+                self.temperature.value()
+                if self.temperature_mode.currentData() == "custom"
+                else None
+            ),
             max_tokens=self.max_tokens.value(),
             additional=self.additional.toPlainText(),
             session_only=self.session_only.isChecked() and self.auth.currentData() != "profile",

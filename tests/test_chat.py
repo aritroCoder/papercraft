@@ -285,3 +285,39 @@ def test_refresh_losing_filtered_paper_clears_chat_and_reader(
     assert window.current.path == remaining and window.chat.paper.path == remaining
     assert window.read_button.isEnabled() and window.chat.send_button.isEnabled()
     assert not window.chat.composer.toPlainText()
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.3])
+def test_explicit_default_temperature_removes_override_from_saved_test_requests(
+    qtbot, library, monkeypatch, temperature
+):
+    captured = []
+
+    def reply(connection, _secrets, body):
+        captured.append((connection.temperature, body["inferenceConfig"]))
+        return "OK", {}
+
+    monkeypatch.setattr("papercraft.settings.bedrock_reply", reply)
+    store = ChatStore(library)
+    panel = ConnectionSettings(store)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.model.setCurrentText("test.model")
+    assert panel.temperature_mode.currentText() == "Model default"
+    panel.temperature_mode.setCurrentIndex(1)
+    panel.temperature.setValue(temperature)
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert captured[-1][0] == temperature
+    assert captured[-1][1]["temperature"] == temperature
+    assert panel.temperature_mode.currentText() == "Custom value"
+    panel.temperature_mode.setCurrentIndex(0)
+    assert not panel.temperature.isVisible()
+    panel.test_connection()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert captured[-1][0] is None
+    assert "temperature" not in captured[-1][1]
+    reopened = ConnectionSettings(store)
+    qtbot.addWidget(reopened)
+    assert reopened.temperature_mode.currentText() == "Model default"
+    assert store.connections()[0].temperature is None
