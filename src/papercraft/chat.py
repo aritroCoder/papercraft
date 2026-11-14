@@ -32,6 +32,28 @@ from papercraft.widgets import FlowLayout
 class Composer(QPlainTextEdit):
     submitted = Signal()
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(54)
+        self.textChanged.connect(self.schedule_size)
+
+    def schedule_size(self):
+        QTimer.singleShot(0, self, self.fit_height)
+
+    def fit_height(self):
+        block = self.document().begin()
+        lines = 0
+        while block.isValid():
+            lines += max(1, block.layout().lineCount())
+            block = block.next()
+        height = max(54, min(130, lines * self.fontMetrics().lineSpacing() + 10))
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.schedule_size()
+
     def keyPressEvent(self, event):
         if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and not (
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
@@ -94,21 +116,19 @@ class ChatPanel(QWidget):
         layout.addLayout(row)
         self.paper_label = plain_label("Choose a paper to start a conversation.")
         self.paper_label.setObjectName("chatPaper")
-        layout.addWidget(self.paper_label)
-        row = QHBoxLayout()
+        self.paper_label.hide()
         self.models = QComboBox(objectName="modelPicker")
         self.models.setMinimumWidth(60)
         self.models.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.models.setAccessibleName("Chat model connection")
         self.models.currentIndexChanged.connect(self.model_changed)
-        row.addWidget(self.models, 1)
         self.settings_button = QPushButton(objectName="iconButton")
         self.settings_button.setFixedSize(30, 30)
         self.settings_button.setAccessibleName("AI connections")
         self.settings_button.setToolTip("AI connections")
         self.settings_button.clicked.connect(self.settings_requested)
-        row.addWidget(self.settings_button)
-        layout.addLayout(row)
+        # Connection settings stay in the header; the model lives in the composer.
+        layout.itemAt(0).layout().insertWidget(2, self.settings_button)
         self.source_button = SourceButton()
         self.source_picker = SourcePicker(self.source_button, self)
         self.source_button.clicked.connect(self.open_sources)
@@ -136,15 +156,12 @@ class ChatPanel(QWidget):
         layout.addWidget(self.quote_card)
         composer_card = QFrame(objectName="composerCard")
         composer_layout = QVBoxLayout(composer_card)
-        composer_layout.setContentsMargins(12, 10, 12, 10)
+        composer_layout.setContentsMargins(10, 10, 10, 8)
         composer_layout.setSpacing(6)
         self.composer = Composer()
         self.composer.setObjectName("chatComposer")
         self.composer.setPlaceholderText("Ask anything…")
         self.composer.setAccessibleName("Question about selected papers")
-        self.composer.setMinimumHeight(60)
-        self.composer.setMaximumHeight(88)
-        composer_card.setMaximumHeight(145)
         self.composer.submitted.connect(self.send)
         composer_layout.addWidget(self.composer)
         layout.addWidget(composer_card)
@@ -153,7 +170,10 @@ class ChatPanel(QWidget):
         self.status.setObjectName("chatStatus")
         layout.addWidget(self.status)
         row = QHBoxLayout()
-        row.addWidget(self.source_button, 1)
+        row.setSpacing(7)
+        row.addWidget(self.source_button)
+        self.models.setFixedHeight(26)
+        row.addWidget(self.models, 1)
         row.addStretch()
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop)
@@ -162,7 +182,7 @@ class ChatPanel(QWidget):
         self.send_button = QPushButton(objectName="sendButton")
         self.send_button.setAccessibleName("Send question")
         self.send_button.setToolTip("Send · Enter")
-        self.send_button.setFixedSize(32, 30)
+        self.send_button.setFixedSize(26, 26)
         self.send_button.clicked.connect(self.send)
         row.addWidget(self.send_button)
         composer_layout.addLayout(row)
@@ -177,7 +197,10 @@ class ChatPanel(QWidget):
         ):
             button.setIcon(icon(name, theme.muted))
             button.setIconSize(QSize(15, 15))
-        self.send_button.setIcon(icon("arrow", "#ffffff"))
+        self.send_button.setIcon(icon("send_up", theme.paper))
+        self.send_button.setIconSize(QSize(15, 15))
+        self.source_picker.set_theme(theme)
+        self.model_changed()
         self.copy_icon = icon("copy", theme.muted)
         for button in self.scroll.findChildren(QPushButton, "copyMessage"):
             button.setIcon(self.copy_icon)
@@ -204,6 +227,9 @@ class ChatPanel(QWidget):
         if connection:
             self.settings.setValue("ai/connection", connection.id)
             self.models.setToolTip(connection.model + " · " + connection.region)
+            self.models.setMaximumWidth(
+                min(190, self.models.fontMetrics().horizontalAdvance(connection.name) + 25)
+            )
 
     def selected_papers(self):
         available = {p.path: p for p in self.available_papers}
