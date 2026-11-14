@@ -1,6 +1,7 @@
 import pytest
 from PySide6.QtCore import QSettings, QSize
 from PySide6.QtPdf import QPdfDocument
+from PySide6.QtWidgets import QApplication
 
 from papercraft.indexing import index_folder
 from papercraft.themes import THEMES
@@ -19,6 +20,7 @@ def create_window(qtbot, library, tmp_path, folder=""):
 
 def test_empty_start_and_native_themes(qtbot, library, tmp_path):
     window = create_window(qtbot, library, tmp_path)
+    global_stylesheet = QApplication.instance().styleSheet()
     assert window.stack.currentWidget() is window.empty
     assert not hasattr(window, "theme_picker")
     for name in THEMES:
@@ -27,6 +29,8 @@ def test_empty_start_and_native_themes(qtbot, library, tmp_path):
         window.settings_page.back_button.click()
         assert window.theme.name == name
         assert window.settings.value("theme") == name
+        assert window.styleSheet()
+        assert QApplication.instance().styleSheet() == global_stylesheet
         window.toggle_sidebar()
         assert not window.sidebar.isVisible()
         window.toggle_sidebar()

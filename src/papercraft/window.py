@@ -576,7 +576,7 @@ class MainWindow(QMainWindow):
         if name not in THEMES:
             return
         self.theme = THEMES[name]
-        apply_theme(QApplication.instance(), self.theme)
+        apply_theme(QApplication.instance(), self.theme, self)
         self.settings.setValue("theme", name)
         self.setWindowIcon(icon("book", self.theme.accent))
         self.title_bar.set_theme(self.theme)

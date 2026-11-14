@@ -98,12 +98,13 @@ def serif_family() -> str:
     )
 
 
-def apply_theme(app: QApplication, theme: Theme):
-    # Reapplying an identical application stylesheet repolishes every Qt widget,
-    # including windows pending deferred deletion. Leave an unchanged theme alone.
-    if app.property("papercraftTheme") == theme.name:
+def apply_theme(app: QApplication, theme: Theme, window=None):
+    # Scope application-window styles to that window. Global stylesheet changes
+    # repolish unrelated widgets, including windows pending deferred deletion.
+    target = window if window is not None else app
+    if target.property("papercraftTheme") == theme.name:
         return
-    app.setProperty("papercraftTheme", theme.name)
+    target.setProperty("papercraftTheme", theme.name)
     t = theme
     if not app.property("papercraftFusion"):
         app.setStyle("Fusion")
@@ -157,7 +158,7 @@ def apply_theme(app: QApplication, theme: Theme):
     }[t.name]
     side_line = "#43594a" if t.name == "Moss" else t.line
     title_size = {"Fieldnotes": 39, "Margin": 42, "Moss": 37, "Prism": 34, "Still": 33}[t.name]
-    app.setStyleSheet(f"""
+    target.setStyleSheet(f"""
         QWidget {{ font-family: "{sans}"; font-size: 13px; }}
         QFrame#windowShell, QWidget#settingsPage {{ background: {t.background};
             border: 1px solid {t.line};
@@ -337,16 +338,16 @@ def apply_theme(app: QApplication, theme: Theme):
             padding: 5px; }}
     """)
     if t.name == "Margin":
-        app.setStyleSheet(
-            app.styleSheet()
+        target.setStyleSheet(
+            target.styleSheet()
             + f"""
             QFrame#abstractCard {{ border-top: none; border-left: 2px solid {t.accent}; }}
         """
         )
 
     if t.name == "Margin":
-        app.setStyleSheet(
-            app.styleSheet()
+        target.setStyleSheet(
+            target.styleSheet()
             + f"""
             QLabel#brand {{ font-style: italic; }}
             QLabel#chatTitle {{ font-style: italic; }}
@@ -356,8 +357,8 @@ def apply_theme(app: QApplication, theme: Theme):
         """
         )
     elif t.name == "Moss":
-        app.setStyleSheet(
-            app.styleSheet()
+        target.setStyleSheet(
+            target.styleSheet()
             + f"""
             QWidget#readingSheet {{ border-radius: 3px; border-bottom-right-radius: 30px; }}
             QPushButton#primary {{ border-radius: 21px; }}
@@ -365,8 +366,8 @@ def apply_theme(app: QApplication, theme: Theme):
         """
         )
     elif t.name == "Prism":
-        app.setStyleSheet(
-            app.styleSheet()
+        target.setStyleSheet(
+            target.styleSheet()
             + f"""
             QFrame#abstractCard {{ border: none; }}
             QLabel#chip {{ background: {t.paper};
@@ -382,8 +383,8 @@ def apply_theme(app: QApplication, theme: Theme):
         """
         )
     elif t.name == "Still":
-        app.setStyleSheet(
-            app.styleSheet()
+        target.setStyleSheet(
+            target.styleSheet()
             + """
             QFrame#abstractCard, QFrame#topbar { border: none; }
             QLabel#chip { background: transparent; border: none; padding: 5px 8px; }
