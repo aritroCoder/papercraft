@@ -23,6 +23,7 @@ from papercraft.ocr import TextPreparation
 from papercraft.rich_text import ChatText, warm_markdown
 from papercraft.settings import plain_label
 from papercraft.widgets import ComboBox as QComboBox
+from papercraft.widgets import FlowLayout
 
 
 class Composer(QPlainTextEdit):
@@ -338,7 +339,7 @@ class ChatPanel(QWidget):
         cited = sorted(set(int(n) for n in re.findall(r"\[p\.\s*(\d+)\]", text)))
         allowed = set(pages or [])
         if cited and allowed:
-            row = QHBoxLayout()
+            row = FlowLayout()
             for page in [p for p in cited if p in allowed][:8]:
                 button = QPushButton(f"p. {page}")
                 button.setToolTip("Check this citation in the PDF")
@@ -346,7 +347,6 @@ class ChatPanel(QWidget):
                     lambda _checked=False, p=page: self.page_requested.emit(p - 1)
                 )
                 row.addWidget(button)
-            row.addStretch()
             box.addLayout(row)
         layout.addWidget(card)
 
