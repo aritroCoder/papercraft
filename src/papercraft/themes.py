@@ -326,6 +326,16 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             min-height: 30px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+        QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 0;
+            border: none; }}
+        QScrollBar::handle:horizontal {{ background: {t.line}; border-radius: 4px;
+            min-width: 36px; }}
+        QScrollBar::handle:horizontal:hover {{ background: {t.muted}; }}
+        QScrollBar::handle:horizontal:pressed {{ background: {t.accent}; }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+            width: 0; border: none; background: transparent; }}
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+            background: transparent; }}
         QSplitter::handle {{ background: {t.line}; width: 1px; }}
         QStatusBar {{ background: {t.background}; color: {t.muted}; font-size: 11px; }}
         QProgressBar {{ border: none; background: {t.line}; height: 3px; max-height: 3px; }}
