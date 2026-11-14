@@ -127,7 +127,9 @@ def test_settings_save_session_credentials_and_validation(qtbot, library):
     assert connection.temperature is None
     assert connection.session_only
     assert store.credentials(connection)["api_key"] == "test-only-api-key"
-    assert not dialog.secret_fields["api_key"].text()
+    field = dialog.secret_fields["api_key"]
+    assert field.text() == "test-only-api-key"
+    assert field.displayText() and "test-only-api-key" not in field.displayText()
     dialog.name.setText("Renamed connection")
     assert dialog.save()
     assert store.credentials(store.connections()[0])["api_key"] == "test-only-api-key"

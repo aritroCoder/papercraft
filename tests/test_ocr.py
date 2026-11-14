@@ -181,7 +181,7 @@ def test_chat_waits_for_background_ocr(qtbot, library, scanned_pdf, tmp_path, mo
         window.chat.send()
         assert window.chat.job is not None
         assert not captured
-        assert "scanned" in window.reader.ocr_status.text()
+        qtbot.waitUntil(lambda: "scanned" in window.reader.ocr_status.text())
         release.set()
         qtbot.waitUntil(lambda: window.chat.job is None)
         source = json.loads(captured[0]["messages"][-1]["content"][0]["text"].split("\n", 1)[1])

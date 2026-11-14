@@ -149,9 +149,7 @@ class ConnectionSettings(QWidget):
             field = QLineEdit()
             field.setAccessibleName(title)
             field.setEchoMode(QLineEdit.EchoMode.Password)
-            field.setPlaceholderText(
-                "Leave all blank to keep; otherwise replace the full credential set"
-            )
+            field.setPlaceholderText("Optional" if key == "session_token" else "Enter " + title)
             self.secret_fields[key] = field
             form.addRow(title, field)
         self.session_only = QCheckBox("Use credentials for this session only")
@@ -314,11 +312,18 @@ class ConnectionSettings(QWidget):
         self.temperature.setVisible(connection.temperature is not None)
         self.max_tokens.setValue(connection.max_tokens)
         self.additional.setPlainText(connection.additional)
-        for field in self.secret_fields.values():
-            field.clear()
+        self.loaded_secrets = {}
+        credential_error = ""
+        if connection.id and connection.auth != "profile":
+            try:
+                self.loaded_secrets = dict(self.store.credentials(connection))
+            except ChatError as error:
+                credential_error = str(error)
+        for key, field in self.secret_fields.items():
+            field.setText(self.loaded_secrets.get(key, ""))
         self.session_only.setChecked(connection.session_only)
         self.delete_button.setEnabled(bool(connection.id))
-        self.status.clear()
+        self.status.setText(credential_error)
         self.auth_changed()
 
     def auth_changed(self):
@@ -359,7 +364,9 @@ class ConnectionSettings(QWidget):
         }.get(connection.auth, [])
         secrets = {key: self.secret_fields[key].text().strip() for key in keys}
         if keys and (
-            not connection.id or any(secrets.values()) or connection.auth != self.connection.auth
+            not connection.id
+            or secrets != {key: self.loaded_secrets.get(key, "") for key in keys}
+            or connection.auth != self.connection.auth
         ):
             return secrets
         return None
@@ -382,9 +389,11 @@ class ConnectionSettings(QWidget):
             self.status.setText(str(error))
             return False
         self.refresh(connection.id)
+        credential_notice = self.status.text()
         self.status.setText(
             "Connection saved."
             + (" Credentials will be cleared when you quit." if connection.session_only else "")
+            + (" " + credential_notice if credential_notice else "")
         )
         self.changed.emit()
         return True

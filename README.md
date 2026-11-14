@@ -116,9 +116,10 @@ keeps your question and selection ready to retry.
 Credentials use Windows Credential Manager, macOS Keychain, or a supported Linux
 desktop credential store through `keyring`. There is no plaintext fallback. If a
 keyring is unavailable, choose **Use credentials for this session only** or an
-AWS profile. Session credentials must be entered again after quitting. Leave all
-credential fields blank to keep the existing credential set; enter the complete
-set to replace it. Deleting a connection removes its stored credentials.
+AWS profile. Session credentials must be entered again after quitting. Saved
+credentials appear masked when you select a connection. Leave them unchanged to
+keep them, or edit the fields to replace them. Deleting a connection removes its
+stored credentials.
 
 Drag across text in the PDF, then click **Add to chat** in the reader toolbar or
 right-click the selection. Selection is confined to one PDF page at a time.
