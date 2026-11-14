@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
+from papercraft.connector_settings import ConnectorSettings
 from papercraft.tags import TagSettings
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox as QComboBox
@@ -75,12 +76,19 @@ class ConnectionSettings(QWidget):
         nav_layout.addSpacing(16)
         self.appearance_button = QPushButton("Appearance", objectName="settingsNavButton")
         self.connections_button = QPushButton("AI connections", objectName="settingsNavButton")
+        self.connectors_button = QPushButton("Connectors", objectName="settingsNavButton")
         self.tags_button = QPushButton("Tags", objectName="settingsNavButton")
-        for button in (self.appearance_button, self.connections_button, self.tags_button):
+        for button in (
+            self.appearance_button,
+            self.connections_button,
+            self.connectors_button,
+            self.tags_button,
+        ):
             button.setCheckable(True)
             nav_layout.addWidget(button)
         self.appearance_button.clicked.connect(lambda: self.show_page("appearance"))
         self.connections_button.clicked.connect(lambda: self.show_page("connections"))
+        self.connectors_button.clicked.connect(lambda: self.show_page("connectors"))
         self.tags_button.clicked.connect(lambda: self.show_page("tags"))
         body.addWidget(nav)
         self.pages = QStackedWidget()
@@ -275,6 +283,17 @@ class ConnectionSettings(QWidget):
         self.tags_page = TagSettings(store.library)
         self.tags_page.changed.connect(self.tags_changed)
         self.pages.addWidget(self.tags_page.scroll_page())
+        self.connectors_page = ConnectorSettings(store.connectors)
+        self.connectors_page.changed.connect(self.changed)
+        self.connectors_sidebar = QWidget()
+        connector_nav = QVBoxLayout(self.connectors_sidebar)
+        connector_nav.setContentsMargins(0, 12, 0, 0)
+        connector_heading = plain_label("CONNECTORS")
+        connector_heading.setObjectName("sectionLabel")
+        connector_nav.addWidget(connector_heading)
+        connector_nav.addWidget(self.connectors_page.categories)
+        nav_layout.insertWidget(nav_layout.indexOf(self.nav_spacer), self.connectors_sidebar, 1)
+        self.pages.addWidget(self.connectors_page.scroll_page())
         self.show_page(page)
         self.refresh_theme()
 
@@ -306,13 +325,15 @@ class ConnectionSettings(QWidget):
 
     def show_page(self, page):
         appearance = page == "appearance"
-        connections = page not in {"appearance", "tags"}
-        self.pages.setCurrentIndex(1 if appearance else 0 if connections else 2)
+        connections = page not in {"appearance", "tags", "connectors"}
+        self.pages.setCurrentIndex({"appearance": 1, "tags": 2, "connectors": 3}.get(page, 0))
         self.appearance_button.setChecked(appearance)
         self.connections_button.setChecked(connections)
         self.tags_button.setChecked(page == "tags")
+        self.connectors_button.setChecked(page == "connectors")
         self.connections_sidebar.setVisible(connections)
-        self.nav_spacer.setVisible(not connections)
+        self.connectors_sidebar.setVisible(page == "connectors")
+        self.nav_spacer.setVisible(not connections and page != "connectors")
         if page == "tags":
             self.tags_page.refresh()
 

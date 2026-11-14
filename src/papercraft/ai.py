@@ -125,9 +125,12 @@ class Vault:
 
 class ChatStore:
     def __init__(self, library: Library, vault=None):
+        from papercraft.connectors import ConnectorStore
+
         self.library = library
         self.vault = vault if vault is not None else Vault()
         self.session_secrets = {}
+        self.connectors = ConnectorStore(library, self.vault)
         with library.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS ai_connections (id TEXT PRIMARY KEY, data TEXT NOT NULL);

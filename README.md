@@ -171,11 +171,11 @@ model response run concurrently, with shared per-paper text preparation. Native
 PDFium/OCR access remains serialized for thread safety. **Settings → AI connections
 → Advanced settings → Max iterations** controls the number of model requests per
 answer (default **20**), including a final request to answer using available evidence.
-The model provider's context window still applies. Paper activity shows each call's
+The model provider's context window still applies. Tool activity shows each call's
 search, reading/OCR progress, completion, and errors; expand it after an answer to inspect the calls. Failed
 reads are returned to the model explicitly. **Retry question** retries a completed
-answer that encountered unavailable evidence. Only selected sources can be read;
-tools cannot open arbitrary paths, URLs, or execute commands. The protocol follows
+answer that encountered unavailable evidence. Paper tools can read only selected sources;
+they cannot open arbitrary paths, URLs, or execute commands. The protocol follows
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
 Up to eight previous turns are included, bounded to 20,000 characters; previous
@@ -187,6 +187,26 @@ keeping the conversation and its selected papers. Closing waits for active work
 with bounded network timeouts. Bedrock is called only when you send or retry a
 question. **Clear chat** deletes the active conversation's local history and resets
 its sources to the open paper. PDF passwords stay in memory and are never persisted.
+
+### Connectors and web search
+
+Open **Settings → Connectors → Web search**. **Tavily** is the available provider.
+Enter a Tavily API key, enable web search, and save. The key uses the same OS
+credential store as AI connections, under a separate connector entry; alternatively,
+choose session-only storage. **Remove key** deletes the saved key and disables search.
+
+When enabled, the assistant receives a **web_search** tool for information beyond
+selected papers. It also works with no papers selected. Disabled connectors are
+omitted from the model's tools, and disabling Tavily prevents subsequent searches.
+Only model-generated search queries are submitted to Tavily; paper files and API
+keys are not included in model context. Search results provide titles, URLs, and
+content; the assistant is instructed to cite web evidence with clickable links
+and distinguish it from paper evidence. Web calls share the parallel tool loop,
+iteration setting, and visible activity/error reporting. Stop discards a pending
+search result; a request already sent may complete and incur Tavily usage.
+
+The integration uses the [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search).
+Tavily's account limits and the model provider's context window still apply.
 
 ### Scanned PDFs and local OCR
 
