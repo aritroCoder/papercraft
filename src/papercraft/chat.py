@@ -193,7 +193,7 @@ class ChatPanel(QWidget):
             self.paper = paper
             self.prepare_text()
             return
-        if self.paper:
+        if self.paper and not (self.pending and self.pending[0] == self.paper.path):
             self.drafts[self.paper.path] = (self.composer.toPlainText(), self.quote)
         if self.job:
             self.stop()
@@ -426,8 +426,10 @@ class ChatPanel(QWidget):
             }
 
         self.pending = (path, pending)
+        self.drafts[path] = (self.composer.toPlainText(), quote)
         self.job = Job(run)
         self.job.signals.done.connect(self.finished)
+        self.composer.clear()
         self.update_controls()
         self.status.setText("Preparing paper text and waiting for the model…")
         self.render(pending)
@@ -455,6 +457,9 @@ class ChatPanel(QWidget):
                 self.show_quote()
                 self.status.setText(result["context"])
         elif current:
+            draft, self.quote = self.drafts.get(path, (_pending["question"], _pending["quote"]))
+            self.composer.setPlainText(draft)
+            self.show_quote()
             self.status.setText(
                 "Stopped. Your question is ready to edit or retry."
                 if cancelled or error == "Cancelled"

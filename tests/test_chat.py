@@ -85,6 +85,34 @@ def test_switch_papers_cancels_response_and_preserves_draft(
     assert window.chat.composer.toPlainText() == "My first draft"
 
 
+@pytest.mark.parametrize("submit", ["enter", "button"])
+def test_send_clears_composer_before_response(
+    qtbot, library, tmp_path, make_pdf, monkeypatch, submit
+):
+    window = window_with_papers(qtbot, library, tmp_path, make_pdf)
+    release = Event()
+
+    def reply(*_args):
+        assert release.wait(5)
+        return "Answer", {}
+
+    monkeypatch.setattr("papercraft.chat.bedrock_reply", reply)
+    window.chat.composer.setPlainText("Explain the paper")
+    try:
+        if submit == "enter":
+            qtbot.keyClick(window.chat.composer, Qt.Key.Key_Return)
+        else:
+            window.chat.send_button.click()
+        assert window.chat.job is not None
+        assert not window.chat.composer.toPlainText()
+        assert window.chat.pending[1]["question"] == "Explain the paper"
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: window.chat.job is None)
+    assert not window.chat.composer.toPlainText()
+    assert window.chat_store.turns(window.current.path)[0]["question"] == "Explain the paper"
+
+
 def test_selection_only_sends_no_other_paper_text(qtbot, library, tmp_path, make_pdf, monkeypatch):
     window = window_with_papers(qtbot, library, tmp_path, make_pdf)
     window.chat_store.append(
