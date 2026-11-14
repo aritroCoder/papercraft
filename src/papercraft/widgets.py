@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from papercraft.icons import icon
+
 
 class FlowLayout(QLayout):
     """Native controls that wrap to the available width instead of stretching a panel."""
@@ -229,11 +231,6 @@ class ComboBox(QComboBox):
         )
         center = arrow.center()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self.palette().text().color(), 1.2))
-        painter.drawLine(
-            QPointF(center.x() - 3, center.y() - 1), QPointF(center.x(), center.y() + 2)
-        )
-        painter.drawLine(
-            QPointF(center.x(), center.y() + 2), QPointF(center.x() + 3, center.y() - 1)
+        icon("chevron_down", self.palette().text().color().name()).paint(
+            painter, QRect(center.x() - 8, center.y() - 8, 16, 16)
         )

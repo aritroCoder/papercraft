@@ -377,7 +377,7 @@ def test_composer_dropup_selection_and_persistence(qtbot, library, tmp_path, mak
     assert picker.list.count() == 2
     picker.select_all()
     assert picker.isVisible() and len(panel.source_paths) == 2
-    assert panel.source_button.text() == "2 papers ⌃"
+    assert panel.source_button.text() == "2 papers"
     assert set(panel.store.sources(first)) == panel.source_paths
     picker.search.setText("B different")
     assert picker.list.count() == 1

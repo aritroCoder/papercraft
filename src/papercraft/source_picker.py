@@ -54,8 +54,16 @@ class SourceButton(QPushButton):
             self.fontMetrics().elidedText(
                 self.label, Qt.TextElideMode.ElideRight, max(15, self.width() - 25)
             )
-            + (" ⌃" if self.label != "+" else "")
         )
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.label != "+":
+            painter = QPainter(self)
+            color = self.palette().buttonText().color().name()
+            icon("chevron_up", color).paint(
+                painter, QRect(self.width() - 20, (self.height() - 16) // 2, 16, 16)
+            )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
