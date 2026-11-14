@@ -1,7 +1,8 @@
 """Themed native window chrome with operating-system drag and resize support."""
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
+from shiboken6 import isValid
 
 from papercraft.icons import icon
 
@@ -95,12 +96,15 @@ class WindowResize(QObject):
         self.window = window
         self.cursor_widget = None
         self.previous_cursor = None
+        self.had_cursor = False
         QApplication.instance().installEventFilter(self)
 
     def edges_at(self, position):
         if self.window.isMaximized() or self.window.isFullScreen():
             return Qt.Edge(0)
         rect = self.window.rect()
+        if not rect.contains(position):
+            return Qt.Edge(0)
         edges = Qt.Edge(0)
         if position.x() < 6:
             edges |= Qt.Edge.LeftEdge
@@ -112,16 +116,36 @@ class WindowResize(QObject):
             edges |= Qt.Edge.BottomEdge
         return edges
 
+    def restore_cursor(self):
+        widget = self.cursor_widget
+        self.cursor_widget = None
+        if widget is not None and isValid(widget):
+            if self.had_cursor:
+                widget.setCursor(self.previous_cursor)
+            else:
+                widget.unsetCursor()
+
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Leave and watched is self.cursor_widget:
-            watched.setCursor(self.previous_cursor)
-            self.cursor_widget = None
+            self.restore_cursor()
+        if watched is self.window and event.type() in {
+            QEvent.Type.WindowDeactivate,
+            QEvent.Type.WindowStateChange,
+            QEvent.Type.Hide,
+        }:
+            self.restore_cursor()
+        if event.type() == QEvent.Type.Enter and watched is not self.cursor_widget:
+            self.restore_cursor()
         if event.type() not in {QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress}:
             return False
-        if not hasattr(watched, "window") or watched.window() is not self.window:
+        if not isinstance(watched, QWidget) or watched.window() is not self.window:
             return False
         position = self.window.mapFromGlobal(event.globalPosition().toPoint())
         edges = self.edges_at(position)
+        # Mouse events can propagate through several parents without a Leave event.
+        # Restore the previous owner before reading another widget's inherited cursor.
+        if watched is not self.cursor_widget or not edges:
+            self.restore_cursor()
         if event.type() == QEvent.Type.MouseButtonPress:
             if edges and event.button() == Qt.MouseButton.LeftButton:
                 handle = self.window.windowHandle()
@@ -141,11 +165,9 @@ class WindowResize(QObject):
                 )
             if self.cursor_widget is not watched:
                 self.previous_cursor = watched.cursor()
+                self.had_cursor = watched.testAttribute(Qt.WidgetAttribute.WA_SetCursor)
             watched.setCursor(cursor)
             self.cursor_widget = watched
-        elif self.cursor_widget is watched:
-            watched.setCursor(self.previous_cursor)
-            self.cursor_widget = None
         return False
 
 
