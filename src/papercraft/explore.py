@@ -88,6 +88,7 @@ class PaperNode(QGraphicsObject):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"{paper.title}\n{paper.authors}\n{paper.year}\n{paper.detail}")
+        self.warning_icon = icon("warning", "#543900")
 
     def boundingRect(self):
         return QRectF(0, 0, self.width, self.height)
@@ -111,7 +112,9 @@ class PaperNode(QGraphicsObject):
         caption = "SEED" if self.level == 0 else f"LEVEL {self.level}"
         if self.shared:
             caption += f" · {self.shared} CITING PAPERS"
-        painter.drawText(QRectF(13, 10, 192, 13), caption)
+        painter.drawText(QRectF(13, 10, 170 if self.paper.needs_doi else 192, 13), caption)
+        if self.paper.needs_doi:
+            self.warning_icon.paint(painter, 190, 8, 18, 18)
         font.setPixelSize(12)
         painter.setFont(font)
         painter.setPen(QColor(t.ink))
@@ -283,6 +286,7 @@ class ExplorePanel(QWidget):
     library_changed = Signal(str)
     idle = Signal()
     busy_changed = Signal(bool)
+    graph_changed = Signal(object)
 
     def __init__(self, library, parent=None):
         super().__init__(parent)
@@ -294,6 +298,7 @@ class ExplorePanel(QWidget):
         self.seeds = set()
         self.graph = ReferenceGraph()
         self.selected = ""
+        self.pending_selection = ""
         self.job = None
         self.importing = False
         self.indexing = False
@@ -344,7 +349,7 @@ class ExplorePanel(QWidget):
         controls.addWidget(self.search)
         layout.addLayout(controls)
         self.progress_label = text_label(
-            "Build map looks up titles and DOIs with Crossref. PDFs stay on this device.",
+            "Automatic lookup uses Crossref and DataCite. PDFs stay on this device.",
             "exploreMuted",
         )
         self.progress_label.setAccessibleName("Discovery status")
@@ -450,6 +455,7 @@ class ExplorePanel(QWidget):
         self.refresh_controls()
 
     def show_seed_graph(self):
+        self.pending_selection = ""
         graph = ReferenceGraph(depth=self.depth.currentIndex() + 1)
         for paper in self.papers:
             if paper.path not in self.seeds:
@@ -496,7 +502,7 @@ class ExplorePanel(QWidget):
                 client.close()
 
         self.start_task(discover)
-        self.progress_label.setText("Discovering references with Crossref…")
+        self.progress_label.setText("Automatically resolving papers and references…")
 
     def start_task(self, function, importing=False):
         self.importing = importing
@@ -519,7 +525,7 @@ class ExplorePanel(QWidget):
         if isinstance(result, ReferenceGraph):
             self.show_graph(result, fit=True)
             self.progress_label.setText(
-                "Map ready · Crossref metadata · cached for 7 days."
+                "Map ready · DOI registry metadata · cached for 7 days."
                 if result.complete and not result.warnings
                 else "Partial map · see discovery notices below."
             )
@@ -529,6 +535,7 @@ class ExplorePanel(QWidget):
         if error:
             self.warning.setText(error)
             self.warning.show()
+        self.pending_selection = ""
         self.busy_changed.emit(False)
         self.refresh_controls()
         self.idle.emit()
@@ -563,6 +570,9 @@ class ExplorePanel(QWidget):
                 (node.id for node in graph.nodes.values() if paths.intersection(node.local_paths)),
                 next(iter(graph.nodes), ""),
             )
+        if self.pending_selection in graph.nodes:
+            self.selected = self.pending_selection
+            self.pending_selection = ""
         self.view.set_graph(graph, self.selected, fit=fit)
         shared = sum(len(graph.parents(identity)) > 1 for identity in graph.nodes)
         self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
@@ -570,6 +580,7 @@ class ExplorePanel(QWidget):
         self.warning.setVisible(bool(graph.warnings))
         self.filter_papers()
         self.update_details()
+        self.graph_changed.emit(graph)
 
     def filter_papers(self):
         query = self.search.text().casefold().strip()
@@ -582,7 +593,15 @@ class ExplorePanel(QWidget):
             if identity in self.view.nodes:
                 self.view.nodes[identity].setOpacity(1 if match else 0.18)
             if match:
-                self.paper_picker.addItem(paper.title, identity)
+                if paper.needs_doi:
+                    self.paper_picker.addItem(icon("warning", "#543900"), paper.title, identity)
+                else:
+                    self.paper_picker.addItem(paper.title, identity)
+                self.paper_picker.setItemData(
+                    self.paper_picker.count() - 1,
+                    paper.detail,
+                    Qt.ItemDataRole.ToolTipRole,
+                )
         self.paper_picker.setCurrentIndex(self.paper_picker.findData(self.selected))
         self.paper_picker.blockSignals(False)
         if query and self.paper_picker.count() == 0:
@@ -613,7 +632,15 @@ class ExplorePanel(QWidget):
         self.add_button.setEnabled(bool(paper and not paper.local_paths and self.root) and not busy)
         self.local_button.setEnabled(self.add_button.isEnabled())
         self.local_button.setVisible(bool(paper and not paper.local_paths and paper.pdf_url))
-        self.doi_button.setVisible(bool(paper and paper.local_paths))
+        self.doi_button.setVisible(
+            bool(paper and (paper.needs_doi or (paper.local_paths and paper.doi)))
+        )
+        self.doi_button.setText("Change DOI…" if paper and paper.doi else "Link DOI…")
+        self.doi_button.setIcon(
+            icon("warning", "#543900")
+            if paper and paper.needs_doi
+            else icon("note", self.theme.accent)
+        )
         self.doi_button.setEnabled(not busy)
         if paper is None:
             self.paper_title.setText("Select a paper")
@@ -629,7 +656,19 @@ class ExplorePanel(QWidget):
         level = self.graph.levels.get(paper.id, 0)
         self.level_label.setText(f"SELECTED PAPER · LEVEL {level}")
         self.paper_title.setText(paper.title)
-        self.metadata.setText("\n".join(filter(None, [paper.authors, paper.year, paper.doi])))
+        self.metadata.setText(
+            "\n".join(
+                filter(
+                    None,
+                    [
+                        paper.authors,
+                        paper.year,
+                        paper.doi,
+                        paper.source,
+                    ],
+                )
+            )
+        )
         self.abstract.setText(
             paper.abstract[:1800] or "No abstract available. Preview shows the full metadata."
         )
@@ -670,7 +709,7 @@ class ExplorePanel(QWidget):
         content.addWidget(text_label(paper.title, "explorePaperTitle"))
         content.addWidget(text_label(" · ".join(filter(None, [paper.authors, paper.year]))))
         content.addWidget(text_label(paper.doi, "exploreMuted"))
-        abstract = text_label(paper.abstract or "No abstract was deposited with Crossref.")
+        abstract = text_label(paper.abstract or "No abstract was deposited with the DOI registry.")
         abstract.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         content.addWidget(abstract)
         content.addWidget(text_label(paper.detail, "exploreMuted"))
@@ -724,13 +763,21 @@ class ExplorePanel(QWidget):
 
     def link_doi(self):
         paper = self.graph.nodes.get(self.selected)
-        if not paper or not paper.local_paths or self.job:
+        if not paper or self.job or self.indexing:
             return
+        if not paper.local_paths and not paper.needs_doi:
+            return
+        linked = paper.doi
+        if not linked and paper.local_paths:
+            local = self.store.library.get(paper.local_paths[0])
+            linked = self.store.linked_doi(local) if local else ""
+        elif not linked:
+            linked = self.store.reference_doi(paper.id)
         value, accepted = QInputDialog.getText(
             self,
-            "Link this seed to a DOI",
+            "Link paper DOI",
             "DOI or doi.org URL for this paper:",
-            text=paper.doi,
+            text=linked,
         )
         if not accepted:
             return
@@ -740,6 +787,9 @@ class ExplorePanel(QWidget):
                 local = self.store.library.get(path)
                 if local:
                     self.store.link(local, doi)
+            if not paper.local_paths:
+                self.store.link_reference(paper.id, doi)
+            self.pending_selection = "doi:" + doi
         except DiscoveryError as error:
             self.warning.setText(str(error))
             self.warning.show()
@@ -755,3 +805,4 @@ class ExplorePanel(QWidget):
         font.setPixelSize(29)
         self.title.setFont(font)
         self.view.set_graph(self.graph, self.selected)
+        self.update_details()

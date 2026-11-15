@@ -5,6 +5,9 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PATHS = {
+    "warning": '<circle cx="12" cy="12" r="10" fill="#f4c542" stroke="#b58109"/>'
+    '<path d="M12 6v7" stroke="#543900" stroke-width="2"/>'
+    '<circle cx="12" cy="17" r="1" fill="#543900" stroke="none"/>',
     "tree": '<rect x="2" y="9" width="5" height="6" rx="1"/>'
     '<rect x="17" y="2" width="5" height="6" rx="1"/>'
     '<rect x="17" y="16" width="5" height="6" rx="1"/>'

@@ -33,6 +33,9 @@ class FakeClient:
     def resolve(self, paper):
         return self.records.get(self.matches.get(paper.path))
 
+    def resolve_reference(self, reference, identity):
+        return None
+
     def work(self, doi):
         self.requests.append(doi)
         return self.records.get(doi)
@@ -144,7 +147,7 @@ def test_cache_exact_match_and_fingerprint_invalidation(library):
     # The next session resolves by the saved DOI, using the first search's cached work.
     assert client.resolve(seed)["DOI"] == "10.1234/a"
     assert store.linked_doi(Paper(seed.path, seed.title, size=21, mtime_ns=13)) == ""
-    client.request("/works", {"query.bibliographic": seed.title, "rows": 10})
+    client.request("/works", {"query.bibliographic": seed.title, "rows": 20})
     assert len(calls) == 1
     assert "a.pdf" not in str(calls[0].url)
     assert list(calls[0].url.params) == ["query.bibliographic", "rows"]
@@ -165,8 +168,11 @@ def test_no_fuzzy_or_ambiguous_automatic_matches(library):
             Event(),
             httpx.Client(
                 transport=httpx.MockTransport(
-                    lambda _, rows=candidates: httpx.Response(
-                        200, json={"message": {"items": rows}}
+                    lambda request, rows=candidates: httpx.Response(
+                        200,
+                        json={"data": []}
+                        if request.url.host == "api.datacite.org"
+                        else {"message": {"items": rows}},
                     )
                 )
             ),

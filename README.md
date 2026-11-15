@@ -171,22 +171,36 @@ distance from any selected seed.
    bookmarks, reading pages, and source files are preserved.
 
 Discovery uses the public [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
-without an API key. Only seed titles and DOI identifiers are sent; PDF contents
-and local paths are not uploaded. Responses are cached in the local database
-for seven days, including across restarts. PDF downloads contact the public
-source supplied in the metadata. All network and import operations run off the
-UI thread and can be cancelled. A cancelled or failed discovery retains its
-partial map; failed imports remove partial files.
+and [DataCite REST API](https://support.datacite.org/docs/api) without an API key.
+Papercraft checks PDF document metadata, XMP, and the first two text pages for DOI
+and arXiv identifiers, then verifies them against registry metadata. It also
+searches by title, author, and year, and looks up bibliographic references that
+lack a DOI. Exact titles are accepted when unambiguous and consistent with the
+available metadata; small title variations require supporting author evidence.
+Competing matches are left unresolved instead of guessing.
 
-Coverage depends on the bibliography deposited with Crossref. This is not a
-full-text reference extractor: unindexed papers, preprints without a matching
-record, and references without DOIs may not expand. Exact, unambiguous title
-matches are used automatically. For an unmatched seed, **Link DOI…** lets you
-supply its identity explicitly. Bibliographic entries without DOIs remain
-visible with an explanation. The map is bounded to 200 papers and 50 outgoing
-references per paper; truncation is reported, and fewer seeds can be selected
-to inspect another branch. Discovery errors and unmatched references are never
-replaced with invented metadata.
+Only bibliographic metadata (titles, authors, years, reference citations, and
+identifiers) is sent to the registries. PDF files and local paths stay on your
+device. Responses are cached locally for seven days, including across restarts.
+PDF downloads contact the public source supplied in the metadata. All network
+and import operations run off the UI thread and can be cancelled. A cancelled or
+failed discovery retains its partial map; failed imports remove partial files.
+
+A yellow **!** appears on a paper only when automatic matching finishes without
+a unique DOI. It appears on the map, in the paper selector, and beside unmatched
+folder seeds. Select the paper (or click its sidebar **!**) and use **Link DOI…**
+for manual linking as a last resort. Links are saved for future builds. Resolved
+folder papers offer **Change DOI…** for corrections. Papers still awaiting lookup,
+network errors, and papers with no deposited references do not get this warning.
+
+Coverage depends on the bibliographies deposited with the registries. Some papers
+have no DOI or no deposited references, so their branches may not expand. This is
+not a full-text bibliography extractor and does not OCR scanned PDFs during
+lookup. The map is bounded to 200 papers, 50 outgoing references per paper, and
+400 network requests per build; limits are reported and fewer seeds can be
+selected to inspect another branch. Cached responses do not count toward the
+request limit. Discovery errors and unmatched references are never replaced with
+invented metadata.
 
 ## Ask Anything and Bedrock
 

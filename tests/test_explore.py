@@ -284,3 +284,100 @@ def test_reading_filters_do_not_hide_seeds_or_block_preview(
     assert not window.filter_popup.selected
     assert window.filter_button.isVisible()
     assert window.tag_button.isVisible()
+
+
+def test_doi_warning_only_after_failed_lookup_and_badge_selects_without_toggling(
+    qtbot, library, tmp_path, make_pdf
+):
+    from dataclasses import replace
+
+    from PySide6.QtCore import QPoint
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    panel = window.explore
+    graph = fake_graph(window)
+    panel.show_graph(graph)
+    panel.select_paper("a")
+    assert not panel.doi_button.isVisible()
+    assert not window.seed_list.item(0).data(Qt.ItemDataRole.UserRole + 2)
+    graph.nodes["a"] = replace(
+        graph.nodes["a"], needs_doi=True, detail="Automatic DOI lookup found no unique match."
+    )
+    graph.nodes["b"] = replace(graph.nodes["b"], doi="10.1234/b")
+    panel.show_graph(graph)
+    item = window.seed_list.item(0)
+    for theme in THEMES:
+        window.set_theme(theme)
+        assert item.data(Qt.ItemDataRole.UserRole + 2)
+        assert "Click !" in item.toolTip()
+        assert "needs help" in item.data(Qt.ItemDataRole.AccessibleTextRole)
+        assert panel.view.nodes["a"].paper.needs_doi
+        index = panel.paper_picker.findData("a")
+        assert not panel.paper_picker.itemIcon(index).isNull()
+        assert panel.paper_picker.itemIcon(panel.paper_picker.findData("b")).isNull()
+        panel.select_paper("b")
+        assert panel.doi_button.text() == "Change DOI…"
+        seeds = set(panel.seeds)
+        rect = window.seed_list.visualItemRect(item)
+        qtbot.mouseClick(
+            window.seed_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=QPoint(rect.right() - 14, rect.top() + 22),
+        )
+        assert panel.selected == "a"
+        assert panel.graph is graph
+        assert panel.seeds == seeds
+        assert item.checkState() == Qt.CheckState.Checked
+        assert panel.doi_button.isVisible()
+        assert panel.doi_button.text() == "Link DOI…"
+    graph.nodes["a"] = replace(graph.nodes["a"], needs_doi=False, doi="10.1234/a")
+    panel.show_graph(graph)
+    assert not item.data(Qt.ItemDataRole.UserRole + 2)
+    assert "Click !" not in item.toolTip()
+
+
+def test_manual_reference_link_rebuilds_and_clears_warning(
+    qtbot, library, tmp_path, make_pdf, monkeypatch
+):
+    from PySide6.QtWidgets import QInputDialog
+
+    from papercraft.references import CrossrefClient, build_graph, reference_stub
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    panel = window.explore
+    reference = {"unstructured": "An obscure reference without sufficient metadata"}
+    identity = reference_stub(reference, "doi:10.1234/seed", 0).id
+
+    class LocalClient(CrossrefClient):
+        def resolve(self, paper):
+            return {"DOI": "10.1234/seed", "title": [paper.title], "reference": [reference]}
+
+        def search_match(self, *args):
+            return None
+
+        def work(self, doi):
+            return {"DOI": doi, "title": ["The manually linked reference"]}
+
+    from threading import Event
+
+    client = LocalClient(panel.store, Event())
+    try:
+        graph = build_graph(window.all_papers, 1, client, Event())
+    finally:
+        client.close()
+    panel.show_graph(graph)
+    panel.select_paper(identity)
+    assert panel.doi_button.isVisible()
+    assert panel.graph.nodes[identity].needs_doi
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("10.1234/manual", True))
+    panel.client_factory = LocalClient
+    panel.doi_button.click()
+    qtbot.waitUntil(lambda: panel.job is None, timeout=10000)
+    assert panel.store.reference_doi(identity) == "10.1234/manual"
+    assert identity not in panel.graph.nodes
+    assert panel.selected == "doi:10.1234/manual"
+    assert not panel.graph.nodes[panel.selected].needs_doi
+    assert not panel.doi_button.isVisible()
+    assert not panel.graph.warnings
