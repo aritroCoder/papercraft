@@ -37,10 +37,16 @@
     #pc-annotation-preview .pc-toolbar{display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--pc-line);padding:8px 13px}
     #pc-annotation-preview .pc-divider{height:20px;border-left:1px solid var(--pc-line);margin:0 5px}
     #pc-annotation-preview .pc-save-group{margin-left:auto;display:flex;gap:4px}
+    #pc-annotation-preview .pc-tool-group{display:inline-flex;align-items:center;gap:2px}
+    #pc-annotation-preview .pc-icon{display:inline-block;width:16px;height:16px;flex:none;vertical-align:middle}
+    #pc-annotation-preview i.pc-icon[data-lucide^=chevron]{position:relative}
+    #pc-annotation-preview i.pc-icon[data-lucide^=chevron]::before{content:"";position:absolute;width:7px;height:7px;left:4px;top:2px;border-right:1.75px solid currentColor;border-bottom:1.75px solid currentColor;transform:rotate(45deg);border-radius:1px}
+    #pc-annotation-preview i.pc-icon[data-lucide=chevron-left]::before{transform:rotate(135deg);top:4px;left:6px}
+    #pc-annotation-preview i.pc-icon[data-lucide=chevron-right]::before{transform:rotate(-45deg);top:4px;left:2px}
     #pc-annotation-preview .pc-nib{height:11px;width:4px;display:inline-block;background:#3569ce;transform:rotate(35deg);border-radius:1px}
     #pc-annotation-preview .pc-marker{height:10px;width:11px;display:inline-block;background:#f0ce43;transform:skew(-18deg);border-bottom:3px solid #846c17}
     #pc-annotation-preview .pc-workspace{position:relative;padding:23px 30px 25px;background:var(--pc-bg)}
-    #pc-annotation-preview .pc-tool-menu{position:absolute;right:18px;top:15px;width:211px;background:var(--pc-tool);border:1px solid var(--pc-line);padding:14px;border-radius:9px;z-index:4;box-shadow:0 8px 22px #15200e1c;font-size:12px}
+    #pc-annotation-preview .pc-tool-menu{position:absolute;width:211px;max-width:calc(100% - 16px);background:var(--pc-tool);border:1px solid var(--pc-line);padding:14px;border-radius:9px;z-index:4;box-shadow:0 8px 22px #15200e1c;font-size:12px}
     #pc-annotation-preview .pc-tool-menu header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-weight:500}
     #pc-annotation-preview .pc-tool-menu header button{min-height:24px;padding:0 6px}
     #pc-annotation-preview .pc-tool-menu label{display:block;margin:12px 0 5px;color:var(--pc-dim)}
@@ -82,7 +88,7 @@
     #pc-annotation-preview .pc-menu-list{display:grid;gap:5px}
     #pc-annotation-preview .pc-menu-list .pc-button{justify-content:flex-start}
     #pc-annotation-preview .pc-menu-list small{color:var(--pc-dim);font-size:11px}
-    @media(max-width:650px){#pc-annotation-preview .preview-nav{padding-right:0}#pc-annotation-preview .theme-label{margin-left:0}#pc-annotation-preview .pc-tool-menu{position:relative;right:auto;top:auto;width:auto;margin:0 auto 16px;max-width:650px}#pc-annotation-preview .pc-workspace{padding:15px}#pc-annotation-preview .pc-paper{padding:24px;min-height:620px}#pc-annotation-preview .pc-topbar{padding:12px}#pc-annotation-preview .pc-brand{font-size:21px}#pc-annotation-preview .pc-topbar .pc-button{display:none}#pc-annotation-preview .pc-filename{font-size:11px}#pc-annotation-preview .pc-tool-menu .pc-swatches{gap:10px}#pc-annotation-preview .pc-divider{display:none}#pc-annotation-preview .pc-save-group{margin-left:0}}
+    @media(max-width:650px){#pc-annotation-preview .preview-nav{padding-right:0}#pc-annotation-preview .theme-label{margin-left:0}#pc-annotation-preview .pc-workspace{padding:15px}#pc-annotation-preview .pc-paper{padding:24px;min-height:620px}#pc-annotation-preview .pc-topbar{padding:12px}#pc-annotation-preview .pc-brand{font-size:21px}#pc-annotation-preview .pc-topbar .pc-button{display:none}#pc-annotation-preview .pc-filename{font-size:11px}#pc-annotation-preview .pc-tool-menu .pc-swatches{gap:10px}#pc-annotation-preview .pc-divider{display:none}#pc-annotation-preview .pc-save-group{margin-left:0}}
     @media(pointer:coarse){#pc-annotation-preview button,#pc-annotation-preview select{min-height:44px}#pc-annotation-preview .pc-swatch{width:38px}#pc-annotation-preview .pc-swatch span{margin:auto}#pc-annotation-preview input{min-height:32px}}
   </style>
 
@@ -96,22 +102,22 @@
   <section class="pc-window" id="pc-window" data-theme="Fieldnotes" aria-label="Papercraft PDF annotation mockup">
     <header class="pc-titlebar"><strong>Papercraft</strong><span>− □ ×</span></header>
     <div class="pc-topbar"><span class="pc-brand">Papercraft</span><span class="pc-filename" id="pc-filename">Learning with a smaller memory.pdf</span><span class="pc-button pc-outline">Ask Anything</span></div>
-    <div class="pc-reader-nav"><span>‹ Abstract</span><span class="pc-pages">‹ <span class="pc-page-number">3</span> / 18 ›</span><span>Fit width ▾ &nbsp; ⌕</span></div>
+    <div class="pc-reader-nav"><span><i class="pc-icon" data-lucide="chevron-left" aria-hidden="true"></i> Abstract</span><span class="pc-pages"><i class="pc-icon" data-lucide="chevron-left" aria-hidden="true"></i> <span class="pc-page-number">3</span> / 18 <i class="pc-icon" data-lucide="chevron-right" aria-hidden="true"></i></span><span>Fit width &nbsp; ⌕</span></div>
     <div class="pc-toolbar" role="toolbar" aria-label="PDF annotations">
       <button type="button" class="pc-button" data-tool="select" aria-pressed="false">↖ Select</button>
-      <button type="button" class="pc-button" data-tool="pen" aria-pressed="true"><span class="pc-nib" aria-hidden="true"></span>Pen</button>
-      <button type="button" class="pc-button" data-menu="pen" aria-label="Pen settings" aria-expanded="true">⌄</button>
-      <button type="button" class="pc-button" data-tool="highlight" aria-pressed="false"><span class="pc-marker" aria-hidden="true"></span>Highlighter</button>
-      <button type="button" class="pc-button" data-menu="highlight" aria-label="Highlighter settings" aria-expanded="false">⌄</button>
+      <div class="pc-tool-group"><button type="button" class="pc-button" data-tool="pen" aria-pressed="true"><span class="pc-nib" aria-hidden="true"></span>Pen</button>
+      <button type="button" class="pc-button" data-menu="pen" aria-label="Pen settings" aria-controls="pc-tool-menu" aria-expanded="false"><i class="pc-icon" data-lucide="chevron-down" aria-hidden="true"></i></button></div>
+      <div class="pc-tool-group"><button type="button" class="pc-button" data-tool="highlight" aria-pressed="false"><span class="pc-marker" aria-hidden="true"></span>Highlighter</button>
+      <button type="button" class="pc-button" data-menu="highlight" aria-label="Highlighter settings" aria-controls="pc-tool-menu" aria-expanded="false"><i class="pc-icon" data-lucide="chevron-down" aria-hidden="true"></i></button></div>
       <button type="button" class="pc-button" data-tool="erase" aria-pressed="false">Eraser</button>
       <span class="pc-divider" aria-hidden="true"></span>
       <button type="button" class="pc-button" id="pc-undo" aria-label="Undo annotation">↶</button>
       <button type="button" class="pc-button" id="pc-redo" aria-label="Redo annotation" disabled>↷</button>
-      <div class="pc-save-group"><button type="button" class="pc-button pc-primary" id="pc-save">Save</button><button type="button" class="pc-button pc-outline" data-menu="save" aria-label="Save options" aria-expanded="false">⌄</button></div>
+      <div class="pc-save-group"><button type="button" class="pc-button pc-primary" id="pc-save">Save</button><button type="button" class="pc-button pc-outline" data-menu="save" aria-label="Save options" aria-controls="pc-tool-menu" aria-expanded="false"><i class="pc-icon" data-lucide="chevron-down" aria-hidden="true"></i></button></div>
     </div>
+    <aside class="pc-tool-menu" id="pc-tool-menu" aria-label="Annotation settings" hidden></aside>
 
     <div class="pc-workspace">
-      <aside class="pc-tool-menu" id="pc-tool-menu" aria-label="Annotation settings"></aside>
       <div class="pc-notice" id="pc-notice" role="status" hidden></div>
       <div class="pc-selection-actions" id="pc-selection-actions" aria-label="Selected passage actions" hidden>
         <button type="button" class="pc-button" id="pc-highlight-selection">Highlight selection</button><span class="pc-divider" aria-hidden="true"></span><span class="pc-button">Copy</span><span class="pc-button">Add to chat</span>
@@ -142,7 +148,7 @@
     const key = 'papercraft-annotation-design-v1';
     const colors = {blue:'#3569ce',red:'#bd5148',green:'#4d7951',black:'#30392b',yellow:'#f4d958',pink:'#efa8c0',mint:'#a9d4a1',sky:'#9bc9ee'};
     const names = {blue:'Blue',red:'Red',green:'Green',black:'Graphite',yellow:'Yellow',pink:'Pink',mint:'Mint',sky:'Sky'};
-    let tool='pen', openMenu='pen', scenario='pen', highMode='text', penColor='blue', markColor='yellow', penWidth=2, markWidth=18;
+    let tool='pen', openMenu='', scenario='pen', highMode='text', penColor='blue', markColor='yellow', penWidth=2, markWidth=18;
     let marks=[], past=[], future=[], saved='[]', notice='', selected=false, current=null, dragging=false, failed=false;
     const clone=()=>JSON.parse(JSON.stringify(marks));
     const sample = () => [
@@ -170,12 +176,21 @@
     function status(message){get('pc-save-status').textContent=message}
     function changed(){failed=false;future=[];draw();status(dirty()?(recoveryWrite()?'Unsaved changes · Recovery saved locally':'Unsaved changes · Recovery unavailable'):'Saved to PDF (simulated)')}
     function add(mark){past.push(clone());marks.push(mark);selected=false;changed()}
+    function positionMenu(){
+      if(!openMenu||menu.hidden)return;
+      const trigger=root.querySelector('[data-menu="'+openMenu+'"]');
+      const window=get('pc-window'), bounds=window.getBoundingClientRect(), anchor=trigger.getBoundingClientRect();
+      const left=Math.max(8,Math.min(anchor.left-bounds.left-window.clientLeft,window.clientWidth-menu.offsetWidth-8));
+      menu.style.left=left+'px';
+      menu.style.top=(anchor.bottom-bounds.top-window.clientTop+4)+'px';
+    }
     function settings(){
       menu.hidden=!openMenu;
       root.querySelectorAll('[data-menu]').forEach(b=>b.setAttribute('aria-expanded',String(b.dataset.menu===openMenu)));
       if(!openMenu)return;
       if(openMenu==='save'){
         menu.innerHTML='<header>Save annotations<button type="button" class="pc-button" data-close aria-label="Close save options">×</button></header><div class="pc-menu-list"><button type="button" class="pc-button" data-copy>Save a copy…</button><button type="button" class="pc-button" data-reopen>Reopen saved PDF</button><small>Preview actions simulate PDF persistence.</small></div>';
+        positionMenu();
         return;
       }
       const pen=openMenu==='pen', chosen=pen?penColor:markColor, list=pen?['blue','red','green','black']:['yellow','pink','mint','sky'];
@@ -183,6 +198,7 @@
         (pen?'':'<div class="pc-mode-options"><button type="button" class="pc-button" data-high-mode="text" aria-pressed="'+(highMode==='text')+'">Text</button><button type="button" class="pc-button" data-high-mode="freehand" aria-pressed="'+(highMode==='freehand')+'">Freehand</button></div><label>Color</label>')+
         '<div class="pc-swatches">'+list.map(c=>'<button type="button" class="pc-swatch" data-color="'+c+'" aria-label="'+names[c]+'" aria-pressed="'+(chosen===c)+'"><span style="--swatch:'+colors[c]+'"></span></button>').join('')+'</div>'+
         (pen||highMode==='freehand'?'<div class="pc-width-label"><span>Thickness</span><output id="pc-width-value">'+(pen?penWidth:markWidth)+' pt</output></div><input type="range" aria-label="'+(pen?'Pen':'Highlighter')+' thickness in PDF points" min="'+(pen?1:8)+'" max="'+(pen?8:30)+'" value="'+(pen?penWidth:markWidth)+'"><div class="pc-stroke-sample"><span style="background:'+colors[chosen]+';height:'+Math.min(pen?penWidth:markWidth,12)+'px;opacity:'+(pen?1:.45)+'"></span></div>':'');
+      positionMenu();
     }
     function mode(){
       paper.dataset.input=tool==='erase'?'erase':tool==='pen'||(tool==='highlight'&&highMode==='freehand')?'draw':'select';
@@ -196,7 +212,7 @@
       if(notice==='restored')el.innerHTML='<p>Draft restored.<small>Save to write these annotations into the PDF.</small></p><button type="button" class="pc-button pc-outline" data-dismiss>Dismiss</button>';
     }
     function state(next,persist=true){
-      scenario=next;tool=next==='highlight'?'highlight':next==='recovery'?'select':'pen';openMenu=next==='recovery'?'':tool;
+      scenario=next;tool=next==='highlight'?'highlight':next==='recovery'?'select':'pen';openMenu='';
       get('pc-filename').textContent='Learning with a smaller memory.pdf';
       marks=sample();past=[[],[marks[0]]];future=[];saved='[]';selected=next==='highlight';notice=next==='recovery'?'error':'';failed=next==='recovery';current=null;
       root.querySelectorAll('[data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===next)));
@@ -214,7 +230,7 @@
       if(button.dataset.scenario){state(button.dataset.scenario);return}
       if(button.dataset.tool){tool=button.dataset.tool;openMenu='';selected=false;mode();settings();draw();return}
       if(button.dataset.menu){openMenu=openMenu===button.dataset.menu?'':button.dataset.menu;if(openMenu==='pen'||openMenu==='highlight'){tool=openMenu;mode()}settings();return}
-      if(button.hasAttribute('data-close')){openMenu='';settings()}
+      if(button.hasAttribute('data-close')){const trigger=root.querySelector('[data-menu="'+openMenu+'"]');openMenu='';settings();trigger?.focus()}
       if(button.dataset.color){if(openMenu==='pen')penColor=button.dataset.color;else markColor=button.dataset.color;mode();settings()}
       if(button.dataset.highMode){highMode=button.dataset.highMode;mode();settings()}
       if(button.id==='pc-highlight-selection')add({type:'highlight',color:colors[markColor]});
@@ -253,7 +269,10 @@
     });
     paper.addEventListener('pointercancel',()=>{dragging=false;current=null;draw()});
     paper.addEventListener('lostpointercapture',()=>{if(dragging){dragging=false;current=null;draw()}});
-    root.addEventListener('keydown',event=>{if(/INPUT|SELECT|TEXTAREA/.test(event.target.tagName))return;if(event.key==='Escape'){dragging=false;current=null;openMenu='';tool='select';selected=false;settings();mode();draw()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();save()}});
+    document.addEventListener('pointerdown',event=>{if(openMenu&&!menu.contains(event.target)&&!event.target.closest('[data-menu]')){openMenu='';settings()}});
+    root.addEventListener('keydown',event=>{if(event.key==='Escape'&&openMenu){event.preventDefault();const trigger=root.querySelector('[data-menu="'+openMenu+'"]');openMenu='';settings();trigger?.focus();return}if(/INPUT|SELECT|TEXTAREA/.test(event.target.tagName))return;if(event.key==='Escape'){dragging=false;current=null;tool='select';selected=false;mode();draw()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();save()}});
+    new ResizeObserver(positionMenu).observe(root.querySelector('.pc-toolbar'));
+    if(globalThis.lucide?.createIcons)lucide.createIcons({attrs:{width:16,height:16}});
     let recovered=null;
     try{const parsed=JSON.parse(localStorage.getItem(key));if(parsed&&parsed.version===1&&Array.isArray(parsed.marks)&&typeof parsed.saved==='string'&&Array.isArray(JSON.parse(parsed.saved))&&parsed.marks.every(m=>m&&['ink','freehand','highlight'].includes(m.type)&&/^#[0-9a-f]{6}$/i.test(m.color)&&(m.type==='highlight'||(Number.isFinite(m.width)&&Array.isArray(m.points)&&m.points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))))))recovered=parsed}catch{}
     state('pen',false);

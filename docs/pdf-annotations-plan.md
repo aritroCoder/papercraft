@@ -19,6 +19,10 @@ are simulations; no PDF is opened or modified.
 - Keep the existing reader navigation row. Add a separate annotation row below
   it: **Select · Pen ▾ · Highlighter ▾ · Eraser | Undo · Redo | Save · ▾**.
   This avoids squeezing more controls into the current 48px navigation bar.
+- Use proper chevron icons for dropdown triggers. Each menu opens immediately
+  below its own button, including in compact windows; clamp horizontally at the
+  window edge. Keep a tool and its chevron together when the toolbar wraps.
+  Click outside or press Escape to dismiss; Escape returns focus to the trigger.
 - Select is the default mode. It keeps text selection, Copy, Add to chat, and
   normal link/navigation behavior. Selection actions gain Highlight.
 - Pen uses mouse or stylus input and has remembered color and thickness (1–8
