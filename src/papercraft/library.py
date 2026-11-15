@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -184,9 +184,11 @@ class Library:
             except sqlite3.IntegrityError as error:
                 raise ValueError("One of these tags no longer exists.") from error
 
-    def upsert(self, root: str, paper: Paper):
+    def upsert(self, root: str, paper: Paper, *, connection=None):
+        # Imports can register the DOI and PDF in one transaction. Other callers
+        # still own one connection per operation.
         # Reindexing metadata must never overwrite a reader's own state.
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             db.execute(
                 """
                 INSERT INTO papers

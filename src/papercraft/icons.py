@@ -5,6 +5,10 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PATHS = {
+    "tree": '<rect x="2" y="9" width="5" height="6" rx="1"/>'
+    '<rect x="17" y="2" width="5" height="6" rx="1"/>'
+    '<rect x="17" y="16" width="5" height="6" rx="1"/>'
+    '<path d="M7 12h5V5h5M12 12v7h5"/>',
     "select": '<path d="m5 3 14 9-7 1-3 7z"/>',
     "pen": '<path d="m4 20 4-1L21 6l-3-3L5 16zM15 6l3 3"/>',
     "highlight": '<path d="m4 14 6 6 11-11-6-6zM3 21h8M5 15l-2 5 5-2"/>',

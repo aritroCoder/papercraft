@@ -1,0 +1,286 @@
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+from papercraft.annotations import Annotation
+from papercraft.indexing import index_folder
+from papercraft.references import Cancelled, ReferenceGraph, ReferencePaper
+from papercraft.themes import THEMES
+from papercraft.window import MainWindow
+
+
+def make_window(qtbot, library, tmp_path, make_pdf):
+    folder = tmp_path / "papers"
+    make_pdf(folder / "a.pdf", title="A paper about agent trust")
+    make_pdf(folder / "b.pdf", title="B paper about agent trust")
+    index_folder(library, folder)
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("folder", str(folder))
+    window = MainWindow(library, settings, auto_index=False)
+    qtbot.addWidget(window)
+    window.resize(1400, 900)
+    window.show()
+    return window
+
+
+def fake_graph(window):
+    paths = [p.path for p in window.all_papers]
+    return ReferenceGraph(
+        nodes={
+            "a": ReferencePaper("a", "Agent identity", local_paths=(paths[0],)),
+            "b": ReferencePaper("b", "Agent reputation", local_paths=(paths[1],)),
+            "doi:10.1234/shared": ReferencePaper(
+                "doi:10.1234/shared",
+                "A shared foundation",
+                doi="10.1234/shared",
+                abstract="Verifiable claims give agents a common basis for establishing trust.",
+            ),
+        },
+        levels={"a": 0, "b": 0, "doi:10.1234/shared": 1},
+        edges={("a", "doi:10.1234/shared"), ("b", "doi:10.1234/shared")},
+        depth=2,
+        complete=True,
+    )
+
+
+def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tmp_path, make_pdf):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.read_paper()
+    original_path = window.current.path
+    window.chat.composer.setPlainText("Keep my unsent question")
+    window.set_workspace("explore")
+    qtbot.wait(10)
+    graph = fake_graph(window)
+    window.explore.show_graph(graph, fit=True)
+    window.explore.select_paper("doi:10.1234/shared")
+    window.explore.view.zoom(1.2)
+    zoom = window.explore.view.transform().m11()
+    assert window.seed_list.isVisible()
+    assert not window.paper_list.isVisible()
+    assert not window.chat_button.isVisible()
+    window.set_workspace("reading")
+    assert window.stack.currentWidget() is window.reader
+    assert window.current.path == original_path
+    assert window.reader.path == original_path
+    assert window.chat.composer.toPlainText() == "Keep my unsent question"
+    window.set_workspace("explore")
+    assert window.explore.graph is graph
+    assert window.explore.selected == "doi:10.1234/shared"
+    assert window.explore.view.transform().m11() == zoom
+
+
+def test_explore_preview_cancel_preserves_unsaved_annotations(
+    qtbot, library, tmp_path, make_pdf, monkeypatch
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.read_paper()
+    original_path = window.current.path
+    original_pdf = Path(original_path).read_bytes()
+    mark = Annotation.create(0, "ink", "#3569ce", paths=(((50, 80), (100, 100)),))
+    window.reader.view.commit_annotations([mark])
+    window.set_workspace("explore")
+    assert window.reader.path == original_path
+    assert window.reader.view.annotations == [mark]
+    assert window.reader.view.dirty
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("b")
+    prompts = []
+
+    def cancel(*args):
+        prompts.append(args)
+        return QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(QMessageBox, "warning", cancel)
+    window.explore.preview_button.click()
+    assert len(prompts) == 1
+    assert window.workspace_mode == "reading"
+    assert window.current.path == original_path
+    assert window.reader.path == original_path
+    assert window.stack.currentWidget() is window.reader
+    assert window.reader.view.annotations == [mark]
+    assert window.reader.view.dirty
+    assert Path(original_path).read_bytes() == original_pdf
+    window.reader.close_document(force=True)
+
+
+def test_native_graph_all_themes_search_and_seed_selection(qtbot, library, tmp_path, make_pdf):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    window.explore.show_graph(fake_graph(window))
+    for theme in THEMES:
+        window.set_theme(theme)
+        assert window.explore.view.theme.name == theme
+        assert len(window.explore.view.nodes) == 3
+        assert len(window.explore.view.links) == 2
+        assert window.explore.view.nodes["doi:10.1234/shared"].shared == 2
+    window.explore.search.setText("shared")
+    assert window.explore.paper_picker.count() == 1
+    window.explore.paper_picker.setCurrentIndex(0)
+    assert window.explore.selected == "doi:10.1234/shared"
+    assert window.explore.add_button.isEnabled()
+    window.explore.search.setText("not found")
+    assert window.explore.paper_picker.count() == 0
+    for i in range(window.seed_list.count()):
+        window.seed_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+    assert not window.explore.build_button.isEnabled()
+    assert not window.explore.graph.nodes
+    assert not window.explore.preview_button.isEnabled()
+
+
+def test_local_preview_returns_to_existing_reading_workspace(qtbot, library, tmp_path, make_pdf):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("b")
+    assert not window.explore.add_button.isEnabled()
+    window.explore.preview_button.click()
+    assert window.workspace_mode == "reading"
+    assert window.current.path.endswith("b.pdf")
+    assert window.stack.currentWidget() is window.overview
+
+
+def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
+    qtbot,
+    library,
+    tmp_path,
+    make_pdf,
+    monkeypatch,
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    original = window.current.path
+    source = make_pdf(tmp_path / "outside" / "reference.pdf", title="A shared foundation")
+    window.set_workspace("explore")
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("doi:10.1234/shared")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+
+    class LocalClient:
+        def __init__(self, store, cancel):
+            self.store = store
+
+        def resolve(self, paper):
+            doi = self.store.linked_doi(paper)
+            return {"DOI": doi, "title": [paper.title]} if doi else None
+
+        def close(self):
+            pass
+
+    window.explore.client_factory = LocalClient
+    window.explore.add_button.click()
+    qtbot.waitUntil(lambda: len(window.all_papers) == 3, timeout=10000)
+    qtbot.waitUntil(
+        lambda: (
+            window.explore.job is None
+            and window.explore.graph.levels.get("doi:10.1234/shared") == 0
+        ),
+        timeout=10000,
+    )
+    assert window.current.path == original
+    assert window.workspace_mode == "explore"
+    assert len(list(Path(window.root).glob("*.pdf"))) == 3
+    assert source.is_file()
+    assert window.explore.graph.levels["doi:10.1234/shared"] == 0
+    assert window.seed_list.count() == 3
+    window.explore.select_paper("doi:10.1234/shared")
+    assert not window.explore.add_button.isEnabled()
+    window.explore.preview_button.click()
+    assert window.workspace_mode == "reading"
+    assert window.current.title == "A shared foundation"
+
+
+def test_close_cancels_background_work_and_folder_changes_are_guarded(
+    qtbot,
+    library,
+    tmp_path,
+    make_pdf,
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+
+    class WaitingClient:
+        def __init__(self, store, cancel):
+            self.cancel = cancel
+
+        def resolve(self, paper):
+            self.cancel.wait(3)
+            raise Cancelled()
+
+        def close(self):
+            pass
+
+    window.explore.client_factory = WaitingClient
+    window.set_workspace("explore")
+    window.explore.build_button.click()
+    assert window.explore.job is not None
+    assert not window.seed_list.isEnabled()
+    old_root = window.root
+    other = tmp_path / "other"
+    other.mkdir()
+    window.set_folder(other)
+    assert window.root == old_root
+    window.close()
+    qtbot.waitUntil(lambda: window.explore.job is None, timeout=5000)
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
+
+
+def test_folder_switch_clears_reference_graph_and_import_controls(
+    qtbot, library, tmp_path, make_pdf
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    window.explore.show_graph(fake_graph(window))
+    other = tmp_path / "other"
+    other.mkdir()
+    window.set_folder(other)
+    qtbot.waitUntil(lambda: window.worker is None, timeout=5000)
+    assert window.explore.root == str(other)
+    assert not window.explore.graph.nodes
+    assert not window.explore.add_button.isEnabled()
+
+
+def test_escape_in_explore_preserves_open_reader_and_seed_row_toggles(
+    qtbot,
+    library,
+    tmp_path,
+    make_pdf,
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.read_paper()
+    window.set_workspace("explore")
+    window.explore.search.setText("missing")
+    window.show_abstract()
+    assert window.explore.search.text() == ""
+    assert window.stack.currentWidget() is window.reader
+    assert window.breadcrumb.text() == "Library / Explore"
+    item = window.seed_list.item(0)
+    rect = window.seed_list.visualItemRect(item)
+    qtbot.mouseClick(window.seed_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    assert item.checkState() == Qt.CheckState.Unchecked
+    assert item.data(Qt.ItemDataRole.UserRole) not in window.explore.seeds
+
+
+def test_reading_filters_do_not_hide_seeds_or_block_preview(
+    qtbot,
+    library,
+    tmp_path,
+    make_pdf,
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    tag = library.save_tag("Focus", "#3569ce")
+    library.set_paper_tags(window.all_papers[0].path, [tag.id])
+    window.reload_library()
+    window.filter_popup.set_tags(library.tags(), {tag.id})
+    window.populate()
+    assert window.paper_list.count() == 1
+    window.set_workspace("explore")
+    assert window.seed_list.count() == 2
+    assert not window.filter_button.isVisible()
+    assert not window.filter_summary.isVisible()
+    assert not window.tag_button.isVisible()
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("b")
+    window.explore.preview_button.click()
+    assert window.current.path.endswith("b.pdf")
+    assert not window.filter_popup.selected
+    assert window.filter_button.isVisible()
+    assert window.tag_button.isVisible()

@@ -1,0 +1,207 @@
+from threading import Event
+
+import httpx
+import pytest
+
+from papercraft.library import Paper
+from papercraft.references import (
+    Cancelled,
+    CrossrefClient,
+    DiscoveryError,
+    ReferenceStore,
+    build_graph,
+    normalize_doi,
+    parse_work,
+)
+
+
+def work(doi, title=None, refs=()):
+    return {
+        "DOI": doi,
+        "title": [title or doi],
+        "published": {"date-parts": [[2020]]},
+        "reference": [{"DOI": ref} for ref in refs],
+    }
+
+
+class FakeClient:
+    def __init__(self, records, matches):
+        self.records = records
+        self.matches = matches
+        self.requests = []
+
+    def resolve(self, paper):
+        return self.records.get(self.matches.get(paper.path))
+
+    def work(self, doi):
+        self.requests.append(doi)
+        return self.records.get(doi)
+
+
+@pytest.fixture
+def bibliography():
+    records = {
+        "10.1234/a": work("10.1234/a", "Paper A", ["10.1234/c", "10.1234/b"]),
+        "10.1234/b": work("10.1234/b", "Paper B", ["10.1234/c"]),
+        "10.1234/c": work("10.1234/c", "Shared paper", ["10.1234/d", "10.1234/a"]),
+        "10.1234/d": work("10.1234/d", "Older paper", ["10.1234/e"]),
+        "10.1234/e": work("10.1234/e", "Oldest paper"),
+    }
+    return FakeClient(records, {"a.pdf": "10.1234/a", "b.pdf": "10.1234/b"})
+
+
+def test_shared_references_shortest_depth_and_cycles(bibliography):
+    seeds = [Paper("a.pdf", "Paper A"), Paper("b.pdf", "Paper B")]
+    graph = build_graph(seeds, 2, bibliography, Event())
+    assert graph.complete
+    assert graph.levels == {
+        "doi:10.1234/a": 0,
+        "doi:10.1234/b": 0,
+        "doi:10.1234/c": 1,
+        "doi:10.1234/d": 2,
+    }
+    assert graph.parents("doi:10.1234/c") == ["doi:10.1234/a", "doi:10.1234/b"]
+    assert ("doi:10.1234/c", "doi:10.1234/a") in graph.edges
+    assert "10.1234/e" not in bibliography.requests
+    assert bibliography.requests.count("10.1234/c") == 1
+
+
+def test_promoted_reference_is_level_zero_and_expands_new_neighborhood(bibliography):
+    bibliography.matches["c.pdf"] = "10.1234/c"
+    graph = build_graph([Paper("a.pdf", "A"), Paper("c.pdf", "C")], 2, bibliography, Event())
+    assert graph.levels["doi:10.1234/c"] == 0
+    assert graph.levels["doi:10.1234/d"] == 1
+    assert graph.levels["doi:10.1234/e"] == 2
+    assert graph.nodes["doi:10.1234/c"].local_paths == ("c.pdf",)
+
+
+def test_two_local_copies_share_identity(bibliography):
+    bibliography.matches["copy.pdf"] = "10.1234/a"
+    graph = build_graph([Paper("a.pdf", "A"), Paper("copy.pdf", "A")], 1, bibliography, Event())
+    assert graph.nodes["doi:10.1234/a"].local_paths == ("a.pdf", "copy.pdf")
+    assert sum(level == 0 for level in graph.levels.values()) == 1
+
+
+def test_cap_and_unresolved_bibliographic_entries_are_explicit(bibliography):
+    bibliography.records["10.1234/a"]["reference"].insert(0, {"unstructured": "A printed book"})
+    graph = build_graph([Paper("a.pdf", "A")], 4, bibliography, Event(), max_nodes=3)
+    assert len(graph.nodes) <= 3
+    assert graph.truncated
+    assert any(p.title == "A printed book" for p in graph.nodes.values())
+    assert any("without a DOI" in warning for warning in graph.warnings)
+    assert any("Partial map" in warning for warning in graph.warnings)
+    graph = build_graph([Paper("a.pdf", "A")], 4, bibliography, Event(), max_references=1)
+    assert len(graph.edges) == 1
+    assert graph.truncated
+
+
+def test_unmatched_seeds_and_missing_doi_are_retained(bibliography):
+    bibliography.records.pop("10.1234/c")
+    graph = build_graph(
+        [Paper("a.pdf", "A"), Paper("other.pdf", "Unknown")], 2, bibliography, Event()
+    )
+    assert "local:other.pdf" in graph.nodes
+    assert graph.nodes["doi:10.1234/c"].doi == "10.1234/c"
+    assert "unavailable" in " ".join(graph.warnings)
+    assert "Link DOI" in " ".join(graph.warnings)
+
+
+def test_cancellation_and_failure_keep_partial_graph(bibliography):
+    cancel = Event()
+
+    def cancel_at_reference(graph, message):
+        if message.startswith("Level"):
+            cancel.set()
+
+    graph = build_graph([Paper("a.pdf", "A")], 4, bibliography, cancel, cancel_at_reference)
+    assert not graph.complete
+    assert "doi:10.1234/a" in graph.nodes
+    assert "cancelled" in " ".join(graph.warnings)
+
+    def offline(_doi):
+        raise DiscoveryError("Offline")
+
+    bibliography.work = offline
+    graph = build_graph([Paper("a.pdf", "A")], 4, bibliography, Event())
+    assert not graph.complete and graph.nodes
+    assert "Offline" in graph.warnings
+
+
+def test_cache_exact_match_and_fingerprint_invalidation(library):
+    store = ReferenceStore(library)
+    seed = Paper("a.pdf", "A sufficiently long title", size=20, mtime_ns=12)
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return httpx.Response(200, json={"message": {"items": [work("10.1234/a", seed.title)]}})
+
+    client = CrossrefClient(
+        store, Event(), httpx.Client(transport=httpx.MockTransport(transport)), 0
+    )
+    assert client.resolve(seed)["DOI"] == "10.1234/a"
+    assert store.linked_doi(seed) == "10.1234/a"
+    # The next session resolves by the saved DOI, using the first search's cached work.
+    assert client.resolve(seed)["DOI"] == "10.1234/a"
+    assert store.linked_doi(Paper(seed.path, seed.title, size=21, mtime_ns=13)) == ""
+    client.request("/works", {"query.bibliographic": seed.title, "rows": 10})
+    assert len(calls) == 1
+    assert "a.pdf" not in str(calls[0].url)
+    assert list(calls[0].url.params) == ["query.bibliographic", "rows"]
+    client.close()
+
+
+def test_no_fuzzy_or_ambiguous_automatic_matches(library):
+    store = ReferenceStore(library)
+    seed = Paper("paper.pdf", "A sufficiently long title")
+    for candidates in [
+        [work("10.1234/a", "A sufficiently different title")],
+        [work("10.1234/a", seed.title), work("10.1234/b", seed.title)],
+    ]:
+        with library.connect() as db:
+            db.execute("DELETE FROM reference_cache")
+        client = CrossrefClient(
+            store,
+            Event(),
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _, rows=candidates: httpx.Response(
+                        200, json={"message": {"items": rows}}
+                    )
+                )
+            ),
+            0,
+        )
+        assert client.resolve(seed) is None
+        assert not store.linked_doi(seed)
+        client.close()
+
+
+def test_api_error_does_not_cache_failure_and_cancel_interrupts_wait(library):
+    store = ReferenceStore(library)
+    cancel = Event()
+
+    def handler(_request):
+        cancel.set()
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    client = CrossrefClient(store, cancel, httpx.Client(transport=httpx.MockTransport(handler)), 0)
+    with pytest.raises(Cancelled):
+        client.work("10.1234/a")
+    assert store.cached("/works/10.1234%2Fa{}") is None
+    client.close()
+
+
+def test_only_explicit_open_license_supplies_download_url():
+    item = work("10.1234/a", "<b>Title &amp; data</b>")
+    item["link"] = [{"content-type": "application/pdf", "URL": "https://example.org/paper.pdf"}]
+    item["abstract"] = "<jats:p>A safe &lt;plain&gt; abstract.</jats:p>"
+    assert not parse_work(item).pdf_url
+    item["license"] = [{"URL": "https://creativecommons.org/licenses/by/4.0/", "delay-in-days": 0}]
+    parsed = parse_work(item)
+    assert parsed.pdf_url == "https://example.org/paper.pdf"
+    assert parsed.title == "Title & data"
+    assert parsed.abstract == "A safe <plain> abstract."
+    assert normalize_doi("https://doi.org/10.1234/ABC") == "10.1234/abc"
+    with pytest.raises(DiscoveryError):
+        normalize_doi("file:///tmp/example.pdf")

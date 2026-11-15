@@ -229,6 +229,17 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             color: {side_ink};
             }}
 
+        QWidget#explorePanel {{ background: {t.background}; color: {t.ink}; }}
+        QLabel#exploreTitle {{ font: 29px "{family}"; color: {t.ink}; }}
+        QLabel#explorePaperTitle {{ font: 22px "{family}"; color: {t.ink}; }}
+        QLabel#exploreMuted {{ color: {t.muted}; font-size: 11px; }}
+        QLabel#exploreNotice {{ background: {soft}; color: {t.ink};
+            padding: 8px; border-radius: {t.radius}px; font-size: 11px; }}
+        QScrollArea#exploreInspector, QScrollArea#exploreInspector > QWidget > QWidget {{
+            background: {t.paper}; border-radius: {t.radius}px; }}
+        QGraphicsView#referenceView {{ background: {t.background}; border: none; }}
+        QPushButton#workspaceSwitch {{ text-align: left; padding: 10px;
+            border-radius: {t.radius}px; font-size: 13px; }}
         QMainWindow, QWidget#workspace, QWidget#main, QStackedWidget {{
             background: {t.background}; color: {t.ink};
         }}
