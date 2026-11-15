@@ -349,7 +349,7 @@ class ExplorePanel(QWidget):
         controls.addWidget(self.search)
         layout.addLayout(controls)
         self.progress_label = text_label(
-            "Automatic lookup uses Crossref and DataCite. PDFs stay on this device.",
+            "Lookup uses Crossref, DataCite and OpenAlex. Text recognition runs locally.",
             "exploreMuted",
         )
         self.progress_label.setAccessibleName("Discovery status")
@@ -525,7 +525,7 @@ class ExplorePanel(QWidget):
         if isinstance(result, ReferenceGraph):
             self.show_graph(result, fit=True)
             self.progress_label.setText(
-                "Map ready · DOI registry metadata · cached for 7 days."
+                "Map ready · scholarly metadata · cached for 7 days."
                 if result.complete and not result.warnings
                 else "Partial map · see discovery notices below."
             )
@@ -665,6 +665,9 @@ class ExplorePanel(QWidget):
                         paper.year,
                         paper.doi,
                         paper.source,
+                        "No DOI listed; identified by OpenAlex."
+                        if paper.openalex_id and not paper.doi
+                        else "",
                     ],
                 )
             )
@@ -709,7 +712,7 @@ class ExplorePanel(QWidget):
         content.addWidget(text_label(paper.title, "explorePaperTitle"))
         content.addWidget(text_label(" · ".join(filter(None, [paper.authors, paper.year]))))
         content.addWidget(text_label(paper.doi, "exploreMuted"))
-        abstract = text_label(paper.abstract or "No abstract was deposited with the DOI registry.")
+        abstract = text_label(paper.abstract or "No abstract available from the metadata sources.")
         abstract.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         content.addWidget(abstract)
         content.addWidget(text_label(paper.detail, "exploreMuted"))

@@ -1,4 +1,4 @@
-"""Bounded citation discovery from DOI registries, with a persistent response cache.
+"""Bounded citation discovery from scholarly metadata sources, with a persistent response cache.
 
 Only bibliographic metadata leaves the device. PDFs are never uploaded.
 """
@@ -22,16 +22,29 @@ from papercraft.doi_matching import (
     bibliographic_match,
     corroborates_pdf,
     extract_dois,
+    frontmatter_match,
+    frontmatter_queries,
+    frontmatter_text,
     pdf_evidence,
     title_key,
     words,
     years,
 )
 from papercraft.library import Library, Paper
+from papercraft.openalex import normalize_work as openalex_work
+from papercraft.openalex import work_id as openalex_id
 
 
 class DiscoveryError(Exception):
     """An actionable, credential-free error for the Explore UI."""
+
+
+class LookupIncomplete(DiscoveryError):
+    pass
+
+
+class ProviderError(DiscoveryError):
+    """A provider failure that another independent source may recover from."""
 
 
 class Cancelled(Exception):
@@ -67,6 +80,7 @@ class ReferencePaper:
     detail: str = ""
     needs_doi: bool = False
     source: str = ""
+    openalex_id: str = ""
 
 
 @dataclass
@@ -187,19 +201,28 @@ class CrossrefClient:
         self.network_requests = 0
         self.reference_matches = {}
         self.missing_works = set()
+        self.provider_errors = {}
+        self.notices = []
+        self.ambiguous = False
+        self.progress = lambda _message: None
 
     def close(self):
         self.client.close()
 
     def request(self, path, params=None, provider="crossref"):
         check_cancel(self.cancel)
-        base_url = self.base_url if provider == "crossref" else "https://api.datacite.org"
-        name = "Crossref" if provider == "crossref" else "DataCite"
-        key = ("datacite:" if provider == "datacite" else "") + path
+        base_url, name = {
+            "crossref": (self.base_url, "Crossref"),
+            "datacite": ("https://api.datacite.org", "DataCite"),
+            "openalex": ("https://api.openalex.org", "OpenAlex"),
+        }[provider]
+        key = (provider + ":" if provider != "crossref" else "") + path
         key += json.dumps(params or {}, sort_keys=True)
         cached = self.store.cached(key)
         if cached is not None:
             return cached
+        if provider in self.provider_errors:
+            raise ProviderError(self.provider_errors[provider])
         for attempt in range(3):
             delay = max(0, self.last_request + self.interval - time.monotonic())
             if self.cancel.wait(delay):
@@ -217,9 +240,7 @@ class CrossrefClient:
                     return None
                 if response.status_code in {429, 502, 503, 504}:
                     if attempt == 2:
-                        raise DiscoveryError(
-                            f"{name} is busy or rate-limited. Try Build map later."
-                        )
+                        raise ProviderError(f"{name} is busy or rate-limited. Try Build map later.")
                     try:
                         wait = min(10, max(1, float(response.headers.get("Retry-After", 2))))
                     except ValueError:
@@ -228,41 +249,115 @@ class CrossrefClient:
                         raise Cancelled()
                     continue
                 response.raise_for_status()
-                payload = response.json()["message" if provider == "crossref" else "data"]
+                payload = response.json()
+                if provider != "openalex":
+                    payload = payload["message" if provider == "crossref" else "data"]
                 if not isinstance(payload, (dict, list) if provider == "datacite" else dict):
                     raise ValueError()
                 self.store.cache(key, payload)
                 return payload
             except (httpx.HTTPError, ValueError, KeyError) as error:
-                raise DiscoveryError(
+                raise ProviderError(
                     f"Could not read {name} metadata. Check your connection and retry."
                 ) from error
         return None
 
+    def optional_request(self, path, params=None, provider="crossref"):
+        try:
+            return self.request(path, params, provider)
+        except ProviderError as error:
+            self.provider_errors[provider] = str(error)
+            if str(error) not in self.notices:
+                self.notices.append(str(error))
+            return None
+
+    def incomplete_lookup(self):
+        if self.provider_errors:
+            raise LookupIncomplete(
+                "Automatic lookup is incomplete because a metadata service is unavailable. "
+                "Try Build map later; manual linking is not required yet."
+            )
+
+    def openalex_work(self, identity):
+        identifier = openalex_id(identity)
+        path = identifier or "https://doi.org/" + normalize_doi(identity)
+        record = self.optional_request("/works/" + quote(path, safe=""), provider="openalex")
+        item = openalex_work(record) if record else None
+        # A DOI lookup must never attach metadata for a different DOI.
+        if item and not identifier and item["DOI"] != normalize_doi(identity):
+            return None
+        return item
+
+    def enrich(self, item):
+        if item.get("_openalex_checked") or item.get("_registry") == "OpenAlex":
+            return item
+        if item.get("abstract") and item.get("reference"):
+            return item
+        extra = self.openalex_work(item["DOI"])
+        if not extra:
+            if "openalex" not in self.provider_errors:
+                return self.remember_work({**item, "_openalex_checked": True})
+            return item
+        merged = {**item, "_openalex_checked": True, "_openalex_id": extra["_openalex_id"]}
+        added = False
+        for attribute in ("abstract", "reference"):
+            if not merged.get(attribute) and extra.get(attribute):
+                merged[attribute] = extra[attribute]
+                added = True
+        if added:
+            merged["_registry"] = item.get("_registry", "Crossref") + " + OpenAlex"
+        return self.remember_work(merged)
+
     def work(self, doi):
+        if openalex_id(doi):
+            item = self.openalex_work(doi)
+            if item:
+                return self.remember_work(item)
+            self.incomplete_lookup()
+            return None
         doi = normalize_doi(doi)
         if doi in self.missing_works:
             return None
-        item = self.request("/works/" + quote(doi, safe=""))
+        item = self.optional_request("/works/" + quote(doi, safe=""))
         if item is None:
-            record = self.request("/dois/" + quote(doi, safe=""), provider="datacite")
-            if record:
-                item = datacite_work(record)
-                self.remember_work(item)
-            else:
-                self.missing_works.add(doi)
-        return item
+            record = self.optional_request("/dois/" + quote(doi, safe=""), provider="datacite")
+            item = datacite_work(record) if record else None
+        if item is None:
+            item = self.openalex_work(doi)
+        if item:
+            return self.remember_work(self.enrich(item))
+        self.incomplete_lookup()
+        self.missing_works.add(doi)
+        return None
 
     def remember_work(self, item):
-        doi = normalize_doi(item["DOI"])
-        self.store.cache("/works/" + quote(doi, safe="") + "{}", item)
+        if item.get("DOI"):
+            doi = normalize_doi(item["DOI"])
+            self.store.cache("/works/" + quote(doi, safe="") + "{}", item)
         return item
 
+    def openalex_search(self, query, matches):
+        response = self.optional_request(
+            "/works", {"search": query[:500], "per-page": 20}, provider="openalex"
+        )
+        found = {}
+        for record in (response or {}).get("results", []):
+            if record.get("is_retracted") or record.get("is_paratext"):
+                continue
+            item = openalex_work(record)
+            if item and matches(item):
+                identity = item.get("DOI") or item["_openalex_id"]
+                found[identity] = item
+        return found
+
     def search_match(self, title="", authors="", year="", citation="", reference=None):
+        self.ambiguous = False
         query = " ".join(filter(None, [title, authors, str(year)])) if title else citation
         if len(title_key(query)) < 10:
             return None
-        response = self.request("/works", {"query.bibliographic": query[:1000], "rows": 20})
+        response = self.optional_request(
+            "/works", {"query.bibliographic": query[:1000], "rows": 20}
+        )
 
         def collect(items):
             matches = {}
@@ -299,7 +394,7 @@ class CrossrefClient:
         matches = collect((response or {}).get("items", []))
         if not matches:
             records = (
-                self.request(
+                self.optional_request(
                     "/dois",
                     {
                         "query": " ".join(words(query)),
@@ -316,9 +411,22 @@ class CrossrefClient:
                 in {"Text", "Preprint", "JournalArticle", "ConferencePaper", "Book", "BookChapter"}
             ]
             matches = collect(datacite_work(record) for record in records)
-        # Provider relevance is not identity evidence: competing DOIs remain unresolved.
+        if not matches:
+            matches = self.openalex_search(
+                title or query,
+                lambda item: (
+                    bool(collect([item]))
+                    or (
+                        not item.get("DOI")
+                        and bibliographic_match(item, title, authors, str(year), citation)
+                    )
+                ),
+            )
+        # Provider relevance is not identity evidence: competing works remain unresolved.
         if len(matches) == 1:
-            return self.remember_work(next(iter(matches.values())))
+            return self.remember_work(self.enrich(next(iter(matches.values()))))
+        self.ambiguous = len(matches) > 1
+        self.incomplete_lookup()
         return None
 
     def resolve(self, paper: Paper):
@@ -329,18 +437,75 @@ class CrossrefClient:
             if item:
                 return item
         evidence = pdf_evidence(paper.path, self.cancel)
+        local_abstract = paper.abstract
+        ocr_error = None
+        if evidence.needs_ocr:
+            from papercraft.ai import ChatError
+            from papercraft.ocr import prepare_text
+
+            try:
+                prepared = prepare_text(
+                    self.store.library, paper.path, "", self.cancel, self.progress, max_pages=2
+                )
+                text = "\n".join(prepared.pages)
+                from papercraft.indexing import extract_abstract
+
+                local_abstract = local_abstract or extract_abstract(text)
+                evidence.frontmatter = frontmatter_text(prepared.pages[0] if prepared.pages else "")
+                identifiers = extract_dois(frontmatter_text(text)) + arxiv_dois(
+                    frontmatter_text(text)
+                )
+                evidence.identifiers = list(dict.fromkeys(evidence.identifiers + identifiers))[:6]
+            except ChatError as error:
+                check_cancel(self.cancel)
+                ocr_error = error
         check_cancel(self.cancel)
         matches = {}
         for doi in evidence.identifiers:
-            item = self.work(doi)
+            try:
+                item = self.work(doi)
+            except LookupIncomplete:
+                continue
             if item and corroborates_pdf(item, paper.title, evidence, doi):
                 matches[normalize_doi(item["DOI"])] = item
         if len(matches) == 1:
             item = next(iter(matches.values()))
         else:
-            item = self.search_match(paper.title, paper.authors, paper.year)
-        if item:
+            lookup_error = None
+            try:
+                item = self.search_match(paper.title, paper.authors, paper.year)
+            except LookupIncomplete as error:
+                lookup_error = error
+                item = None
+            if not item and evidence.frontmatter and not self.ambiguous:
+                found = {}
+                for query in frontmatter_queries(evidence.frontmatter):
+                    found.update(
+                        self.openalex_search(
+                            query,
+                            lambda candidate: frontmatter_match(
+                                candidate, evidence.frontmatter, paper.year
+                            ),
+                        )
+                    )
+                if len(found) == 1:
+                    item = self.remember_work(next(iter(found.values())))
+            if not item and lookup_error:
+                raise lookup_error
+        if item and item.get("DOI"):
             self.store.link(paper, item["DOI"])
+        if not item:
+            if ocr_error:
+                raise DiscoveryError(
+                    "Local title recognition failed. Open the paper and retry."
+                ) from ocr_error
+            self.incomplete_lookup()
+        elif not item.get("abstract") and local_abstract:
+            item = {
+                **item,
+                "abstract": local_abstract,
+                "_registry": item.get("_registry", "Crossref") + " + local PDF abstract",
+            }
         return item
 
     def resolve_reference(self, reference, identity):
@@ -348,6 +513,8 @@ class CrossrefClient:
         manual = self.store.reference_doi(identity)
         if manual:
             return self.work(manual)
+        if openalex_id(reference.get("_openalex_id")):
+            return self.work(reference["_openalex_id"])
         key = json.dumps(reference, sort_keys=True)
         if key in self.reference_matches:
             return self.reference_matches[key]
@@ -420,8 +587,11 @@ def datacite_work(record):
 
 
 def parse_work(item: dict) -> ReferencePaper:
-    doi = normalize_doi(item["DOI"])
-    titles = item.get("title") or [doi]
+    doi = normalize_doi(item["DOI"]) if item.get("DOI") else ""
+    identifier = openalex_id(item.get("_openalex_id"))
+    if not doi and not identifier:
+        raise DiscoveryError("The metadata record has no stable paper identifier.")
+    titles = item.get("title") or [doi or identifier]
     authors = "; ".join(
         " ".join(filter(None, [a.get("given"), a.get("family")])) or a.get("name", "")
         for a in (item.get("author") or [])[:30]
@@ -445,7 +615,7 @@ def parse_work(item: dict) -> ReferencePaper:
         "",
     )
     return ReferencePaper(
-        "doi:" + doi,
+        "doi:" + doi if doi else "openalex:" + identifier,
         plain(titles[0])[:1000],
         authors[:2000],
         year,
@@ -453,6 +623,7 @@ def parse_work(item: dict) -> ReferencePaper:
         doi,
         pdf_url,
         source=item.get("_registry", "Crossref"),
+        openalex_id=identifier,
     )
 
 
@@ -493,6 +664,8 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
         graph.warn(f"Only the first {max_nodes} seeds are shown. Select fewer seeds to see others.")
     documents = {}
     frontier = deque()
+    if progress and hasattr(client, "progress"):
+        client.progress = lambda message: progress(graph.snapshot(), message)
     # Add every local seed before traversing so a seed reached by a citation stays level 0.
     for paper in papers:
         identity = "local:" + paper.path
@@ -548,25 +721,26 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
             if progress:
                 progress(graph.snapshot(), f"Level {level} · {node.title}")
             item = documents.get(identity)
-            if item is None and node.doi:
-                item = client.work(node.doi)
+            if item is None and (node.doi or node.openalex_id):
+                item = client.work(node.doi or node.openalex_id)
                 if item:
                     graph.nodes[identity] = replace(parse_work(item), local_paths=node.local_paths)
                 else:
                     graph.nodes[identity] = replace(
                         node,
                         detail=(
-                            "This DOI is unavailable in the DOI registries. Branch not expanded."
+                            "This paper is unavailable from the metadata sources. "
+                            "Branch not expanded."
                         ),
                     )
-                    graph.warn("Some referenced DOIs are unavailable in the DOI registries.")
+                    graph.warn("Some referenced papers are unavailable from the metadata sources.")
             if item is None or level >= depth:
                 continue
             references = item.get("reference") or []
             if not references:
-                source = graph.nodes[identity].source or "the registry"
+                source = graph.nodes[identity].source or "the metadata sources"
                 graph.nodes[identity] = replace(
-                    graph.nodes[identity], detail=f"No references deposited with {source}."
+                    graph.nodes[identity], detail=f"No references available from {source}."
                 )
             if len(references) > max_references:
                 graph.truncated = True
@@ -578,7 +752,7 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
                         graph.truncated = True
                         continue
                     if progress:
-                        progress(graph.snapshot(), "Finding reference DOI · " + child.title)
+                        progress(graph.snapshot(), "Finding reference · " + child.title)
                     resolved = client.resolve_reference(ref, child.id)
                     if resolved:
                         child = parse_work(resolved)
@@ -600,10 +774,10 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
                         continue
                     graph.nodes[child.id] = child
                     graph.levels[child.id] = level + 1
-                    if child.doi:
+                    if child.doi or child.openalex_id:
                         frontier.append(child.id)
                 graph.edges.add((identity, child.id))
-                if not child.doi:
+                if child.needs_doi:
                     graph.warn(
                         "References still without a DOI are marked ! after automatic lookup. "
                         "Select a marked paper to link it manually."
@@ -613,6 +787,8 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
         graph.warn("Discovery cancelled. The partial map is preserved.")
     except DiscoveryError as error:
         graph.warn(str(error))
+    for notice in getattr(client, "notices", []):
+        graph.warn(notice)
     if graph.truncated:
         graph.warn(
             f"Partial map: {max_nodes} paper limit, {max_references} references per paper. "
