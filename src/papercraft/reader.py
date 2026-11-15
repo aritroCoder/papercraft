@@ -1,10 +1,26 @@
 """Native PDF viewer with document search, navigation, zoom, and password handling."""
 
-from PySide6.QtCore import QMargins, QPointF, QSize, Signal
-from PySide6.QtGui import QColor, QPalette
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QBuffer,
+    QEventLoop,
+    QIODevice,
+    QMargins,
+    QObject,
+    QPointF,
+    QRunnable,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -16,10 +32,35 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft.annotation_controls import AnnotationToolbar
+from papercraft.annotations import AnnotationDocument, DraftStore
 from papercraft.icons import icon
 from papercraft.pdf_selection import SelectablePdfView
 from papercraft.widgets import ComboBox as QComboBox
 from papercraft.widgets import SpinBox as QSpinBox
+
+
+class SaveSignals(QObject):
+    finished = Signal(object, str)
+
+
+class AnnotationSave(QRunnable):
+    def __init__(self, document, marks, target):
+        super().__init__()
+        self.document, self.marks, self.target = document, list(marks), target
+        self.signals = SaveSignals()
+
+    def run(self):
+        try:
+            output = self.document.save(self.marks, self.target)
+            updated = (
+                AnnotationDocument(self.target, output)
+                if (self.target == self.document.path)
+                else None
+            )
+            self.signals.finished.emit((updated, self.marks, self.target), "")
+        except Exception as error:
+            self.signals.finished.emit(None, str(error))
 
 
 class Reader(QWidget):
@@ -27,11 +68,25 @@ class Reader(QWidget):
     back = Signal()
     page_changed = Signal(str, int)
     opened = Signal()
+    annotations_saved = Signal(str)
+    save_finished = Signal(bool)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, recovery_directory=None):
         super().__init__(parent)
         self.path = ""
         self.start_page = 0
+        self.annotation_document = None
+        self.buffer = None
+        self.job = None
+        self.save_error = ""
+        self.loading_annotations = False
+        self.drafts = DraftStore(recovery_directory) if recovery_directory else None
+        self.save_pool = QThreadPool(self)
+        self.save_pool.setMaxThreadCount(1)
+        self.recovery_timer = QTimer(self)
+        self.recovery_timer.setSingleShot(True)
+        self.recovery_timer.setInterval(250)
+        self.recovery_timer.timeout.connect(self.save_recovery)
         self.document = QPdfDocument(self)
         self.view = SelectablePdfView(self)
         self.view.add_to_chat.connect(self.quote_selected)
@@ -89,6 +144,27 @@ class Reader(QWidget):
         self.search_button.setToolTip("Find in paper · Ctrl+F")
         row.addWidget(self.search_button)
         layout.addWidget(bar)
+        self.annotation_toolbar = AnnotationToolbar(self.view, self)
+        self.annotation_toolbar.save_requested.connect(self.save_annotations)
+        self.annotation_toolbar.copy_requested.connect(self.save_copy)
+        layout.addWidget(self.annotation_toolbar)
+        self.annotation_status = QLabel()
+        self.annotation_status.setContentsMargins(16, 5, 16, 5)
+        self.annotation_status.setWordWrap(True)
+        self.annotation_status.setAccessibleName("Annotation save status")
+        self.view.annotation_hint.connect(self.annotation_status.setText)
+        layout.addWidget(self.annotation_status)
+        self.view.annotations_changed.connect(self.annotations_changed)
+        for name, shortcut, callback in (
+            ("Save PDF annotations", QKeySequence.StandardKey.Save, self.save_annotations),
+            ("Undo annotation", QKeySequence.StandardKey.Undo, self.view.undo),
+            ("Redo annotation", QKeySequence.StandardKey.Redo, self.view.redo),
+        ):
+            action = QAction(name, self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(callback)
+            self.addAction(action)
         self.ocr_status = QLabel("")
         self.ocr_status.setProperty("muted", True)
         self.ocr_status.setContentsMargins(16, 4, 16, 4)
@@ -128,6 +204,7 @@ class Reader(QWidget):
         self.search_model.countChanged.connect(self.search_count_changed)
 
     def set_theme(self, theme):
+        self.annotation_toolbar.set_theme(theme)
         palette = self.view.palette()
         for role in (QPalette.ColorRole.Dark, QPalette.ColorRole.Window, QPalette.ColorRole.Base):
             palette.setColor(role, QColor(theme.background))
@@ -146,35 +223,226 @@ class Reader(QWidget):
         self.search.setFocus()
 
     def open(self, path: str, page: int = 0):
-        self.close_document()
-        self.path = path
+        if not self.close_document():
+            return False
+        self.path = str(Path(path).resolve())
         self.start_page = page
         self.zoom.setCurrentIndex(0)
         self.search.clear()
-        self.document.setPassword("")
-        error = self.document.load(path)
-        while error == QPdfDocument.Error.IncorrectPassword:
-            password, accepted = QInputDialog.getText(
-                self,
-                "Unlock paper",
-                "PDF password (not stored):",
-                QLineEdit.EchoMode.Password,
-            )
-            if not accepted:
-                self.close_document()
+        password = ""
+        while True:
+            try:
+                self.annotation_document = AnnotationDocument.load(self.path, password)
+                break
+            except ValueError as error:
+                if str(error) != "Incorrect PDF password":
+                    self.annotation_status.setText(f"Annotations unavailable: {error}")
+                    break
+                password, accepted = QInputDialog.getText(
+                    self,
+                    "Unlock paper",
+                    "PDF password (not stored):",
+                    QLineEdit.EchoMode.Password,
+                )
+                if not accepted:
+                    self.close_document(force=True)
+                    self.back.emit()
+                    return False
+            except Exception as error:
+                self.annotation_status.setText(f"Annotations unavailable: {error}")
+                break
+        self.document.setPassword(password)
+        snapshot = self.annotation_document
+        self.view.editable = bool(snapshot and not snapshot.read_only)
+        self.annotation_toolbar.set_editable(self.view.editable)
+        self.loading_annotations = True
+        self.view.set_annotations(snapshot.marks if snapshot else [])
+        self.loading_annotations = False
+        if snapshot:
+            self.annotation_status.setText(snapshot.read_only or "Saved to PDF")
+            self.buffer = QBuffer(self)
+            self.buffer.setData(snapshot.view_data)
+            self.buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+            self.document.load(self.buffer)
+            if self.restore_recovery() is False:
+                self.close_document(force=True)
                 self.back.emit()
-                return
-            self.document.close()
-            self.document.setPassword(password)
-            error = self.document.load(path)
+                return False
+        else:
+            self.document.load(self.path)
+        return True
 
-    def close_document(self):
+    def close_document(self, *, force=False):
+        if self.job:
+            return False
+        if not force and not self.confirm_close():
+            return False
+        self.recovery_timer.stop()
+        if self.annotation_toolbar.popup:
+            self.annotation_toolbar.popup.close()
         self.ocr_status.clear()
         self.ocr_status.hide()
+        self.view.set_tool("select")
         self.view.clear_selection()
+        self.view.editable = False
+        self.annotation_document = None
+        self.view.set_annotations([])
+        self.annotation_toolbar.set_editable(False)
+        self.annotation_status.clear()
         self.path = ""
         self.document.close()
         self.document.setPassword("")
+        self.view._layout_key = None
+        if self.buffer:
+            self.buffer.close()
+            self.buffer.deleteLater()
+            self.buffer = None
+        return True
+
+    def annotations_changed(self):
+        if not self.annotation_document or self.loading_annotations:
+            return
+        if self.view.dirty:
+            self.annotation_status.setText("Unsaved changes")
+            self.recovery_timer.start()
+        else:
+            self.annotation_status.setText(self.annotation_document.read_only or "Saved to PDF")
+            self.recovery_timer.stop()
+            if self.drafts:
+                try:
+                    self.drafts.discard(self.annotation_document)
+                except OSError:
+                    self.annotation_status.setText(
+                        "Saved to PDF · Could not remove old recovery draft"
+                    )
+
+    def save_recovery(self):
+        if not self.drafts or not self.annotation_document or not self.view.dirty:
+            return
+        try:
+            self.drafts.save(self.annotation_document, self.view.annotations)
+            if not self.job:
+                self.annotation_status.setText("Unsaved changes · Recovery saved locally")
+        except (OSError, ValueError) as error:
+            self.annotation_status.setText(f"Unsaved changes · Recovery failed: {error}")
+
+    def restore_recovery(self):
+        if not self.drafts or not self.view.editable:
+            return
+        try:
+            draft = self.drafts.load(self.annotation_document)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.annotation_status.setText(str(error))
+            return
+        if draft is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Recover annotations",
+            "Unsaved annotations were found for this PDF. Restore them?",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.view.commit_annotations(draft)
+        elif answer == QMessageBox.StandardButton.No:
+            try:
+                self.drafts.discard(self.annotation_document)
+            except OSError as error:
+                self.annotation_status.setText(f"Could not discard recovery draft: {error}")
+        else:
+            return False
+
+    def confirm_close(self):
+        if self.job:
+            self.annotation_status.setText("Saving annotations… Wait before leaving this paper.")
+            return False
+        if not self.view.dirty:
+            return True
+        self.save_recovery()
+        answer = QMessageBox.warning(
+            self,
+            "Unsaved PDF annotations",
+            "Save annotations to the PDF before leaving?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save_annotations(wait=True) and not self.view.dirty
+        if answer == QMessageBox.StandardButton.Discard:
+            if self.drafts:
+                try:
+                    self.drafts.discard(self.annotation_document)
+                except OSError as error:
+                    self.annotation_status.setText(f"Could not discard recovery draft: {error}")
+                    return False
+            self.view.set_annotations(self.annotation_document.marks)
+            return True
+        return False
+
+    def save_copy(self):
+        if not self.annotation_document or self.job or not self.view.editable:
+            return
+        source = Path(self.path)
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save annotated PDF copy",
+            str(source.with_stem(source.stem + " — annotated")),
+            "PDF files (*.pdf)",
+        )
+        if target:
+            self.save_annotations(target=target)
+
+    def save_annotations(self, checked=False, *, target=None, wait=False):
+        if self.job or not self.annotation_document or not self.view.editable:
+            return False
+        if self.view.stroke:
+            self.view.finish_stroke()
+        self.recovery_timer.stop()
+        self.save_recovery()
+        target = str(Path(target or self.path).resolve())
+        self.save_error = ""
+        self.job = AnnotationSave(self.annotation_document, self.view.annotations, target)
+        self.job.signals.finished.connect(self.annotation_save_completed)
+        self.annotation_toolbar.save.setEnabled(False)
+        self.annotation_status.setText("Saving annotations…")
+        loop = QEventLoop() if wait else None
+        if loop:
+            self.save_finished.connect(loop.quit)
+        self.save_pool.start(self.job)
+        if loop:
+            loop.exec()
+            self.save_finished.disconnect(loop.quit)
+            return not self.save_error
+        return True
+
+    def annotation_save_completed(self, result, error):
+        self.job = None
+        self.annotation_toolbar.save.setEnabled(self.view.editable)
+        self.save_error = error
+        if error:
+            self.recovery_timer.stop()
+            self.save_recovery()
+            self.annotation_status.setText(f"Save failed: {error} · Retry Save or use Save a copy…")
+            self.save_finished.emit(False)
+            return
+        updated, marks, target = result
+        if updated:
+            self.annotation_document = updated
+            self.view.saved_annotations = list(marks)
+            self.annotations_changed()
+            if self.view.dirty:
+                self.save_recovery()
+            self.annotations_saved.emit(target)
+        else:
+            self.annotation_status.setText(
+                "Copy saved · Original has unsaved changes" if self.view.dirty else "Copy saved"
+            )
+        self.save_finished.emit(True)
 
     def document_status(self, status):
         ready = status == QPdfDocument.Status.Ready

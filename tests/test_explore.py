@@ -1,8 +1,9 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from papercraft.annotations import Annotation
 from papercraft.indexing import index_folder
 from papercraft.references import Cancelled, ReferenceGraph, ReferencePaper
 from papercraft.themes import THEMES
@@ -67,6 +68,40 @@ def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tm
     assert window.explore.graph is graph
     assert window.explore.selected == "doi:10.1234/shared"
     assert window.explore.view.transform().m11() == zoom
+
+
+def test_explore_preview_cancel_preserves_unsaved_annotations(
+    qtbot, library, tmp_path, make_pdf, monkeypatch
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.read_paper()
+    original_path = window.current.path
+    original_pdf = Path(original_path).read_bytes()
+    mark = Annotation.create(0, "ink", "#3569ce", paths=(((50, 80), (100, 100)),))
+    window.reader.view.commit_annotations([mark])
+    window.set_workspace("explore")
+    assert window.reader.path == original_path
+    assert window.reader.view.annotations == [mark]
+    assert window.reader.view.dirty
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("b")
+    prompts = []
+
+    def cancel(*args):
+        prompts.append(args)
+        return QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(QMessageBox, "warning", cancel)
+    window.explore.preview_button.click()
+    assert len(prompts) == 1
+    assert window.workspace_mode == "reading"
+    assert window.current.path == original_path
+    assert window.reader.path == original_path
+    assert window.stack.currentWidget() is window.reader
+    assert window.reader.view.annotations == [mark]
+    assert window.reader.view.dirty
+    assert Path(original_path).read_bytes() == original_pdf
+    window.reader.close_document(force=True)
 
 
 def test_native_graph_all_themes_search_and_seed_selection(qtbot, library, tmp_path, make_pdf):

@@ -536,7 +536,7 @@ class MainWindow(QMainWindow):
         self.overview.setWidget(outer)
         self.overview.viewport().installEventFilter(self)
         self.stack.addWidget(self.overview)
-        self.reader = Reader()
+        self.reader = Reader(recovery_directory=self.library.path.parent / "annotation-drafts")
         self.reader.back.connect(self.show_abstract)
         self.reader.page_changed.connect(self.save_page)
         self.reader.quote_selected.connect(self.add_to_chat)
@@ -561,6 +561,7 @@ class MainWindow(QMainWindow):
         self.chat.source_requested.connect(self.open_source_citation)
         self.chat.idle.connect(self.chat_idle)
         self.reader.opened.connect(self.reader_opened)
+        self.reader.annotations_saved.connect(self.pdf_annotations_saved)
         self.chat.text_preparation.updated.connect(self.text_progress)
         self.chat.text_preparation.idle.connect(self.chat_idle)
         self.reading_splitter.addWidget(self.chat)
@@ -674,7 +675,8 @@ class MainWindow(QMainWindow):
         self.search.clear()
         self.filter_popup.clear()
         self.populate(preferred=path)
-        self.show_abstract()
+        if self.current and self.current.path == path:
+            self.show_abstract()
 
     def update_sheet_width(self):
         available = max(240, self.overview.viewport().width() - 64)
@@ -718,6 +720,21 @@ class MainWindow(QMainWindow):
     def paper_password(self, path):
         return self.reader.document.password() if self.reader.path == path else ""
 
+    def pdf_annotations_saved(self, path):
+        try:
+            stamp = Path(path).stat()
+            with self.library.connect() as db:
+                db.execute("DELETE FROM paper_text WHERE path=?", (path,))
+                db.execute(
+                    "UPDATE papers SET size=?, mtime_ns=? WHERE path=?",
+                    (stamp.st_size, stamp.st_mtime_ns, path),
+                )
+            if self.current and self.current.path == path:
+                self.current = self.library.get(path) or self.current
+                self.update_overview()
+        except (OSError, sqlite3.Error) as error:
+            self.statusBar().showMessage(f"PDF saved. Library refresh failed: {error}")
+
     def reader_opened(self):
         task = self.chat.prepare_text()
         if task:
@@ -757,7 +774,8 @@ class MainWindow(QMainWindow):
             return
         item = QListWidgetItem(paper.title)
         item.setData(Qt.ItemDataRole.UserRole, paper)
-        self.select_item(item, preserve_chat=True)
+        if not self.select_item(item, preserve_chat=True):
+            return
         # Keep the library selection in sync without replacing this conversation.
         self.paper_list.blockSignals(True)
         target = next(
@@ -938,7 +956,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Folder unavailable", f"Cannot open folder:\n{folder}")
             return
         self.save_notes()
-        self.reader.close_document()
+        if not self.reader.close_document():
+            return
         self.current = None
         self.root = str(folder.resolve())
         self.settings.setValue("folder", self.root)
@@ -1028,7 +1047,8 @@ class MainWindow(QMainWindow):
         path = preferred or (self.current.path if self.current else "")
         if self.current and not any(p.path == self.current.path for p in self.all_papers):
             self.save_notes()
-            self.reader.close_document()
+            if not self.reader.close_document():
+                return
             self.current = None
         self.populate(preferred=path)
         self.explore.set_library(self.root, self.all_papers)
@@ -1116,9 +1136,20 @@ class MainWindow(QMainWindow):
 
     def select_item(self, item, previous=None, preserve_chat=False):
         if not item:
-            return
+            return False
         self.save_notes()
-        self.reader.close_document()
+        if not self.reader.close_document():
+            self.paper_list.blockSignals(True)
+            for index in range(self.paper_list.count()):
+                candidate = self.paper_list.item(index)
+                if (
+                    self.current
+                    and candidate.data(Qt.ItemDataRole.UserRole).path == self.current.path
+                ):
+                    self.paper_list.setCurrentItem(candidate)
+                    break
+            self.paper_list.blockSignals(False)
+            return False
         paper = item.data(Qt.ItemDataRole.UserRole)
         self.current = self.library.get(paper.path) or paper
         self.chat.set_paper(self.current, preserve_conversation=preserve_chat)
@@ -1129,6 +1160,7 @@ class MainWindow(QMainWindow):
         self.update_overview()
         self.show_abstract()
         self.overview.verticalScrollBar().setValue(0)
+        return True
 
     def update_overview(self):
         p = self.current
@@ -1164,8 +1196,9 @@ class MainWindow(QMainWindow):
         self.reading_hint.setText(f"Continue on page {p.page + 1}" if p.page else "")
 
     def update_empty(self):
+        if not self.reader.close_document():
+            return
         self.chat.set_paper(None)
-        self.reader.close_document()
         self.stack.setCurrentWidget(self.empty)
         self.bookmark_button.setEnabled(False)
         self.bookmark_button.setChecked(False)
@@ -1218,6 +1251,8 @@ class MainWindow(QMainWindow):
             self.explore.search.clear()
             return
         if self.current:
+            if self.stack.currentWidget() is self.reader and not self.reader.confirm_close():
+                return
             self.stack.setCurrentWidget(self.overview)
             self.breadcrumb.setText("Library / Paper overview")
             self.current = self.library.get(self.current.path) or self.current
@@ -1355,7 +1390,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.save_notes()
-        self.reader.close_document()
+        if not self.reader.close_document():
+            self.closing = False
+            event.ignore()
+            return
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())
         self.settings.setValue("chat/splitter", self.reading_splitter.saveState())

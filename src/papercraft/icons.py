@@ -9,6 +9,13 @@ PATHS = {
     '<rect x="17" y="2" width="5" height="6" rx="1"/>'
     '<rect x="17" y="16" width="5" height="6" rx="1"/>'
     '<path d="M7 12h5V5h5M12 12v7h5"/>',
+    "select": '<path d="m5 3 14 9-7 1-3 7z"/>',
+    "pen": '<path d="m4 20 4-1L21 6l-3-3L5 16zM15 6l3 3"/>',
+    "highlight": '<path d="m4 14 6 6 11-11-6-6zM3 21h8M5 15l-2 5 5-2"/>',
+    "erase": '<path d="m3 14 10-11 8 8-9 10H9zM8 9l8 8M12 21h9"/>',
+    "undo": '<path d="M9 5 3 11l6 6M3 11h10a7 7 0 0 1 7 7v2"/>',
+    "redo": '<path d="m15 5 6 6-6 6M21 11h-10a7 7 0 0 0-7 7v2"/>',
+    "color": '<circle cx="12" cy="12" r="8" fill="currentColor"/>',
     "chevron_up": '<path d="m6 15 6-6 6 6"/>',
     "chevron_down": '<path d="m6 9 6 6 6-6"/>',
     "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
@@ -43,7 +50,7 @@ PATHS = {
 def icon(name: str, color: str) -> QIcon:
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
-        f'fill="none" stroke="{color}" stroke-width="1.6" stroke-linecap="round" '
+        f'fill="none" color="{color}" stroke="{color}" stroke-width="1.6" stroke-linecap="round" '
         f'stroke-linejoin="round">{PATHS[name]}</svg>'
     )
     renderer = QSvgRenderer(QByteArray(svg.encode()))
