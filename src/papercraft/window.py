@@ -184,7 +184,16 @@ class SeedDelegate(QStyledItemDelegate):
         font.setPixelSize(12)
         painter.setFont(font)
         painter.setPen(QColor(theme.sidebar_ink or theme.ink))
-        title = option.rect.adjusted(29, 12, -9, -31)
+        needs_doi = bool(index.data(Qt.ItemDataRole.UserRole + 2))
+        if needs_doi:
+            self.window.doi_warning_icon.paint(
+                painter,
+                option.rect.right() - 23,
+                option.rect.top() + 13,
+                18,
+                18,
+            )
+        title = option.rect.adjusted(29, 12, -30 if needs_doi else -9, -31)
         painter.save()
         painter.setClipRect(title)
         painter.drawText(
@@ -200,7 +209,9 @@ class SeedDelegate(QStyledItemDelegate):
             painter.setPen(QColor(theme.sidebar_muted or theme.muted))
             painter.drawText(
                 option.rect.adjusted(29, 62, -9, -8),
-                f"{paper.pages} {'page' if paper.pages == 1 else 'pages'} · folder seed",
+                "DOI match needs help"
+                if needs_doi
+                else f"{paper.pages} {'page' if paper.pages == 1 else 'pages'} · folder seed",
             )
         if option.state & QStyle.StateFlag.State_HasFocus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -219,6 +230,17 @@ class SeedDelegate(QStyledItemDelegate):
             Qt.Key.Key_Space,
             Qt.Key.Key_Select,
         }
+        if (
+            clicked
+            and event.position().x() >= option.rect.right() - 28
+            and index.data(Qt.ItemDataRole.UserRole + 2)
+        ):
+            path = index.data(Qt.ItemDataRole.UserRole)
+            for paper in self.window.explore.graph.nodes.values():
+                if path in paper.local_paths:
+                    self.window.explore.select_paper(paper.id)
+                    break
+            return True
         if clicked or keyed:
             checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
             return model.setData(
@@ -573,6 +595,7 @@ class MainWindow(QMainWindow):
         self.explore.library_changed.connect(self.import_finished)
         self.explore.idle.connect(self.chat_idle)
         self.explore.busy_changed.connect(self.explore_busy)
+        self.explore.graph_changed.connect(self.update_seed_warnings)
         self.mode_pages.addWidget(self.explore)
         self.splitter.addWidget(main)
         self.splitter.setStretchFactor(1, 1)
@@ -643,6 +666,30 @@ class MainWindow(QMainWindow):
             item.setToolTip(paper.path)
             self.seed_list.addItem(item)
         self.seed_list.blockSignals(False)
+        self.update_seed_warnings(self.explore.graph)
+
+    def update_seed_warnings(self, graph):
+        unresolved = {
+            path: paper
+            for paper in graph.nodes.values()
+            if paper.needs_doi
+            for path in paper.local_paths
+        }
+        self.seed_list.blockSignals(True)
+        for i in range(self.seed_list.count()):
+            item = self.seed_list.item(i)
+            path = item.data(Qt.ItemDataRole.UserRole)
+            paper = unresolved.get(path)
+            item.setData(Qt.ItemDataRole.UserRole + 2, paper is not None)
+            item.setToolTip(
+                (paper.detail + "\nClick ! to select this paper.\n" if paper else "") + path
+            )
+            item.setData(
+                Qt.ItemDataRole.AccessibleTextRole,
+                item.text() + (". DOI lookup needs help. " + paper.detail if paper else ""),
+            )
+        self.seed_list.blockSignals(False)
+        self.seed_list.viewport().update()
 
     def seeds_changed(self, _item):
         paths = {
@@ -867,6 +914,7 @@ class MainWindow(QMainWindow):
         if name not in THEMES:
             return
         self.theme = THEMES[name]
+        self.doi_warning_icon = icon("warning", "#543900")
         apply_theme(QApplication.instance(), self.theme, self)
         self.settings.setValue("theme", name)
         self.setWindowIcon(icon("book", self.theme.accent))
