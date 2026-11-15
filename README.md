@@ -21,6 +21,7 @@ references; they are not part of the application or installers.
 - Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
+- PDF pen, text/freehand highlighter, whole-mark eraser, undo/redo, PDF saving, and recovery drafts.
 - **Ask Anything** in every theme, with a multi-paper picker inside the composer,
   saved source selections, on-demand reading tools, activity, and source/page citations.
 - Native Markdown and offline LaTeX rendering, with selectable text and vector equations.
@@ -29,8 +30,9 @@ references; they are not part of the application or installers.
 - Per-paper bookmarks, notes, and remembered reading pages.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 
-Your PDFs stay where they are. Indexing and reading work offline; the app does
-not modify or upload PDF files. **Sending a question shares selected-paper metadata,
+Your PDFs stay where they are. Indexing and reading work offline. Saving
+annotations explicitly updates the PDF; **Save a copy…** leaves the original
+unchanged. PDFs are not uploaded by the reader. **Sending a question shares selected-paper metadata,
 your question, any attached passage, and recent conversation with your Bedrock model.
 Paper text is sent only when the model calls reading tools.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
@@ -102,7 +104,38 @@ folders or restarting the app.
 | Enter in chat / Shift + Enter | Send / insert a line break |
 | Ctrl/Cmd + C in the reader | Copy the selected PDF text |
 | Ctrl/Cmd + A in the reader | Select text on the current PDF page |
-| Escape | Clear PDF selection, or return to the abstract |
+| Ctrl/Cmd + S in the reader | Save annotations into the PDF |
+| Ctrl/Cmd + Z / platform redo in the reader | Undo / redo an annotation |
+| P / H / E with PDF focus | Pen / highlighter / eraser |
+| Escape | Close a tool menu, cancel drawing/select, or return to the abstract |
+
+## Annotate PDFs
+
+Use the annotation toolbar below page navigation. **Pen** draws with a mouse or
+stylus using a fixed width. **Highlighter** defaults to selectable text; its menu
+also offers **Freehand** for scans and figures. Use each tool's chevron for color
+and thickness settings. Menus open directly below their buttons. **Eraser** removes
+an entire supported mark; undo/redo includes erasing and works across pages.
+Select mode retains Copy and Add to chat, and its context menu includes Highlight.
+
+**Save** writes standard editable ink and highlight annotations into the open
+PDF, with appearance streams for other readers. **Save a copy…** exports to another
+location and keeps the original paper active; the original remains unsaved until
+Save or Discard. Save runs in the background and preserves your page, zoom,
+selection context, and any edits made while an earlier snapshot is being saved.
+A failed save keeps both the original PDF and your current annotations intact;
+retry Save or choose Save a copy. Changes made outside Papercraft prevent overwrite.
+
+Unsaved annotations have a local recovery draft in the application data directory.
+Leaving a dirty paper offers Save, Discard, or Cancel; reopening after an interruption
+offers to restore a matching draft. Drafts are tied to the PDF's contents. Conflicted
+or invalid drafts are retained, and are archived rather than applied to a different
+PDF. Paper notes and chat remain separate from PDF annotations.
+
+Encrypted and signed PDFs remain readable, but annotation editing is disabled to
+preserve their protection. Unsupported, hidden, locked, or complex third-party
+annotations are preserved and cannot be erased. Pressure-sensitive ink, typed PDF
+text, signatures, and collaborative annotations are not implemented.
 
 ## Ask Anything and Bedrock
 
@@ -345,5 +378,5 @@ still need correction in the original file.
 
 Index cancellation finishes the current PDF before stopping. Extremely large
 or damaged PDFs can take time to parse. Notes are local to a file's absolute
-path; automatic relocation, cloud synchronization, PDF annotations, and automatic
+path; automatic relocation, cloud synchronization, and automatic
 app updates are not implemented.

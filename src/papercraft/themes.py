@@ -394,6 +394,8 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QStatusBar {{ background: {t.background}; color: {t.muted}; font-size: 11px; }}
         QProgressBar {{ border: none; background: {t.line}; height: 3px; max-height: 3px; }}
         QProgressBar::chunk {{ background: {t.accent}; }}
+        QFrame#annotationPopup {{ background: {t.paper}; color: {t.ink};
+            border: 1px solid {t.line}; border-radius: {t.radius}px; }}
         QMenu {{ background: {t.paper}; color: {t.ink}; border: 1px solid {t.line};
             padding: 5px; }}
         QMenu::item {{ padding: 7px 25px; }}
