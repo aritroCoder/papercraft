@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Papercraft · PDF annotation mockups</title></head><body>
+<div id="pc-annotation-preview">
+  <style>
+    #pc-annotation-preview{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;color:light-dark(#30392b,#e3e6dd)}
+    #pc-annotation-preview *{box-sizing:border-box}
+    #pc-annotation-preview [hidden]{display:none!important}
+    #pc-annotation-preview button,#pc-annotation-preview select,#pc-annotation-preview input{font:inherit}
+    #pc-annotation-preview button,#pc-annotation-preview select{cursor:pointer}
+    #pc-annotation-preview .preview-nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 12px;padding-right:85px}
+    #pc-annotation-preview .preview-nav button{padding:7px 11px;border-radius:7px;border:1px solid light-dark(#d9ded2,#42483d);background:transparent;color:inherit;font-size:12px}
+    #pc-annotation-preview .preview-nav button[aria-pressed=true]{background:light-dark(#e5eadf,#303b29);border-color:light-dark(#728768,#9cae8e)}
+    #pc-annotation-preview .theme-label{display:flex;gap:6px;align-items:center;margin-left:auto;font-size:12px}
+    #pc-annotation-preview .theme-label select{padding:5px;border-radius:5px;background:transparent;color:inherit;border:1px solid light-dark(#d9ded2,#42483d);max-width:130px}
+    #pc-annotation-preview .pc-window{--pc-bg:light-dark(#f8f7f1,#20231e);--pc-side:light-dark(#eeeee4,#282d24);--pc-paper:light-dark(#fffef9,#f7f5ec);--pc-ink:light-dark(#30392b,#e5e8df);--pc-dim:light-dark(#6c7563,#afb7a5);--pc-line:light-dark(#dedfd1,#42493b);--pc-accent:light-dark(#526744,#b1c69d);--pc-soft:light-dark(#e0e6d6,#3b4731);--pc-sheet-ink:#30392b;--pc-sheet-dim:#737b69;--pc-sheet-line:#dedfd1;--pc-tool:light-dark(#fffef9,#30362b);background:var(--pc-bg);color:var(--pc-ink);border:1px solid var(--pc-line);border-radius:10px;overflow:hidden;position:relative}
+    #pc-annotation-preview .pc-window[data-theme=Margin]{--pc-bg:light-dark(#fcfcff,#1f2632);--pc-side:light-dark(#f2f5fc,#293345);--pc-ink:light-dark(#183c78,#dbe6ff);--pc-accent:light-dark(#3569ce,#a4c0ff);--pc-line:light-dark(#dce4f3,#45526d);--pc-soft:light-dark(#e4edff,#334569)}
+    #pc-annotation-preview .pc-window[data-theme=Moss]{--pc-bg:light-dark(#dfe5dc,#1c2821);--pc-side:light-dark(#263e34,#263e34);--pc-ink:light-dark(#2b4438,#e4edde);--pc-accent:light-dark(#365f46,#b6d2a5);--pc-line:light-dark(#bbc9b7,#455c47);--pc-soft:light-dark(#c9d7c3,#3b5544)}
+    #pc-annotation-preview .pc-window[data-theme=Prism]{--pc-bg:light-dark(#f0edf8,#292333);--pc-side:light-dark(#f8f6fd,#342c41);--pc-ink:light-dark(#3d3457,#ebe1fc);--pc-accent:light-dark(#7660ab,#c7afea);--pc-line:light-dark(#e3dced,#554662);--pc-soft:light-dark(#e9e1f6,#4b3b60)}
+    #pc-annotation-preview .pc-window[data-theme=Still]{--pc-bg:light-dark(#fafafa,#232323);--pc-side:light-dark(#f0f0f0,#292929);--pc-ink:light-dark(#27272b,#eeeeef);--pc-accent:light-dark(#36373c,#dddddf);--pc-line:light-dark(#dddddf,#48484b);--pc-soft:light-dark(#e7e7e9,#404043)}
+    #pc-annotation-preview .pc-titlebar{background:var(--pc-side);border-bottom:1px solid var(--pc-line);padding:8px 13px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--pc-dim)}
+    #pc-annotation-preview [data-theme=Moss] .pc-titlebar{color:#dce6d6}
+    #pc-annotation-preview .pc-titlebar strong{font-weight:500;letter-spacing:.3px;color:var(--pc-accent)}
+    #pc-annotation-preview [data-theme=Moss] .pc-titlebar strong{color:#e4edde}
+    #pc-annotation-preview .pc-titlebar span:last-child{letter-spacing:9px}
+    #pc-annotation-preview .pc-topbar{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--pc-line)}
+    #pc-annotation-preview .pc-brand{font:23px Georgia,serif;letter-spacing:-.8px}
+    #pc-annotation-preview .pc-filename{font-size:12px;color:var(--pc-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #pc-annotation-preview .pc-button{border:1px solid transparent;background:transparent;color:var(--pc-ink);padding:7px 9px;border-radius:5px;display:inline-flex;justify-content:center;align-items:center;gap:6px;font-size:12px;white-space:nowrap;min-height:32px}
+    #pc-annotation-preview .pc-button:hover{background:var(--pc-soft)}
+    #pc-annotation-preview .pc-button:disabled{opacity:.4;cursor:default}
+    #pc-annotation-preview .pc-button[aria-pressed=true]{background:var(--pc-soft);border-color:var(--pc-accent);color:var(--pc-accent)}
+    #pc-annotation-preview .pc-button.pc-primary{background:var(--pc-accent);color:var(--pc-bg)}
+    #pc-annotation-preview .pc-button.pc-outline{border-color:var(--pc-line)}
+    #pc-annotation-preview .pc-reader-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 13px;border-bottom:1px solid var(--pc-line);font-size:12px}
+    #pc-annotation-preview .pc-pages{display:flex;align-items:center;gap:9px;color:var(--pc-dim)}
+    #pc-annotation-preview .pc-page-number{padding:4px 10px;border:1px solid var(--pc-line);border-radius:4px;color:var(--pc-ink)}
+    #pc-annotation-preview .pc-toolbar{display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--pc-line);padding:8px 13px}
+    #pc-annotation-preview .pc-divider{height:20px;border-left:1px solid var(--pc-line);margin:0 5px}
+    #pc-annotation-preview .pc-save-group{margin-left:auto;display:flex;gap:4px}
+    #pc-annotation-preview .pc-nib{height:11px;width:4px;display:inline-block;background:#3569ce;transform:rotate(35deg);border-radius:1px}
+    #pc-annotation-preview .pc-marker{height:10px;width:11px;display:inline-block;background:#f0ce43;transform:skew(-18deg);border-bottom:3px solid #846c17}
+    #pc-annotation-preview .pc-workspace{position:relative;padding:23px 30px 25px;background:var(--pc-bg)}
+    #pc-annotation-preview .pc-tool-menu{position:absolute;right:18px;top:15px;width:211px;background:var(--pc-tool);border:1px solid var(--pc-line);padding:14px;border-radius:9px;z-index:4;box-shadow:0 8px 22px #15200e1c;font-size:12px}
+    #pc-annotation-preview .pc-tool-menu header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-weight:500}
+    #pc-annotation-preview .pc-tool-menu header button{min-height:24px;padding:0 6px}
+    #pc-annotation-preview .pc-tool-menu label{display:block;margin:12px 0 5px;color:var(--pc-dim)}
+    #pc-annotation-preview .pc-swatches{display:flex;gap:8px;flex-wrap:wrap}
+    #pc-annotation-preview .pc-swatch{border:2px solid transparent;background:transparent;padding:3px;border-radius:50%;width:28px;height:28px}
+    #pc-annotation-preview .pc-swatch span{display:block;background:var(--swatch);border:1px solid #0002;border-radius:50%;width:18px;height:18px}
+    #pc-annotation-preview .pc-swatch[aria-pressed=true]{border-color:var(--pc-accent)}
+    #pc-annotation-preview .pc-width-label{display:flex;justify-content:space-between;color:var(--pc-dim);margin-top:12px}
+    #pc-annotation-preview input[type=range]{width:100%;accent-color:var(--pc-accent);margin:9px 0}
+    #pc-annotation-preview .pc-stroke-sample{height:26px;display:flex;align-items:center;padding:0 5px}
+    #pc-annotation-preview .pc-stroke-sample span{width:100%;background:#3569ce;height:3px;border-radius:12px}
+    #pc-annotation-preview .pc-mode-options{display:flex;gap:6px;flex-wrap:wrap}
+    #pc-annotation-preview .pc-mode-options .pc-button{padding:4px 8px;font-size:11px}
+    #pc-annotation-preview .pc-paper{position:relative;max-width:650px;min-height:620px;background:var(--pc-paper);color:var(--pc-sheet-ink);margin:auto;padding:31px 37px 24px;box-shadow:0 2px 10px #17200c0c;border:1px solid var(--pc-sheet-line);touch-action:auto}
+    #pc-annotation-preview .pc-paper[data-input=draw]{touch-action:none;cursor:crosshair;user-select:none}
+    #pc-annotation-preview .pc-paper[data-input=erase]{touch-action:none;cursor:crosshair;user-select:none}
+    #pc-annotation-preview .pc-paper-head{display:flex;justify-content:space-between;gap:12px;font:9px system-ui,sans-serif;letter-spacing:1.1px;text-transform:uppercase;color:var(--pc-sheet-dim);border-bottom:1px solid var(--pc-sheet-line);padding-bottom:12px;margin-bottom:22px}
+    #pc-annotation-preview .pc-paper h1{font:29px/1.16 Georgia,serif;letter-spacing:-.6px;max-width:380px;margin:0 0 13px;font-weight:400}
+    #pc-annotation-preview .pc-authors{font:11px/1.7 Georgia,serif;color:var(--pc-sheet-dim);margin-bottom:24px}
+    #pc-annotation-preview .pc-paper h2{font:500 15px/1.5 Georgia,serif;margin:20px 0 10px}
+    #pc-annotation-preview .pc-paper p{font:13px/1.9 Georgia,serif;margin:0 0 15px}
+    #pc-annotation-preview .pc-paper mark{background:transparent;color:inherit;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+    #pc-annotation-preview .pc-paper mark.pc-selected{background:#cddcf4}
+    #pc-annotation-preview .pc-paper mark.pc-highlighted{background:var(--pc-mark-color,#f4d95888)}
+    #pc-annotation-preview .pc-figure{border-top:1px solid var(--pc-sheet-line);border-bottom:1px solid var(--pc-sheet-line);padding:17px 0 13px;margin:19px 0}
+    #pc-annotation-preview .pc-flow{display:flex;align-items:center;justify-content:center;gap:9px;font-size:11px;flex-wrap:wrap}
+    #pc-annotation-preview .pc-flow span{padding:9px 13px;background:#eceee3;border:1px solid #d3d9c9;border-radius:4px}
+    #pc-annotation-preview .pc-figure figcaption{font:10px/1.7 Georgia,serif;color:var(--pc-sheet-dim);margin-top:11px;text-align:center}
+    #pc-annotation-preview .pc-paper-foot{display:flex;justify-content:space-between;font:10px Georgia,serif;color:var(--pc-sheet-dim);border-top:1px solid var(--pc-sheet-line);margin-top:24px;padding-top:12px}
+    #pc-annotation-preview .pc-ink-layer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+    #pc-annotation-preview .pc-ink-layer path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+    #pc-annotation-preview .pc-selection-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px;background:var(--pc-tool);border:1px solid var(--pc-line);box-shadow:0 4px 12px #17200c10;padding:5px;border-radius:7px;margin:0 auto 12px;max-width:650px}
+    #pc-annotation-preview .pc-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 auto 15px;max-width:650px;padding:12px 14px;background:var(--pc-tool);border-left:3px solid #bc7b32;border-radius:5px;font-size:12px}
+    #pc-annotation-preview .pc-notice p{margin:0;flex:1;min-width:150px}
+    #pc-annotation-preview .pc-notice small{display:block;color:var(--pc-dim);font-size:11px;margin-top:3px}
+    #pc-annotation-preview .pc-status{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 15px;border-top:1px solid var(--pc-line);font-size:11px;color:var(--pc-dim)}
+    #pc-annotation-preview .pc-save-status{color:var(--pc-accent)}
+    #pc-annotation-preview .pc-scenario-note{margin:12px 0 0;font-size:12px;color:light-dark(#737b69,#b4bdab);min-height:36px}
+    #pc-annotation-preview .pc-menu-list{display:grid;gap:5px}
+    #pc-annotation-preview .pc-menu-list .pc-button{justify-content:flex-start}
+    #pc-annotation-preview .pc-menu-list small{color:var(--pc-dim);font-size:11px}
+    @media(max-width:650px){#pc-annotation-preview .preview-nav{padding-right:0}#pc-annotation-preview .theme-label{margin-left:0}#pc-annotation-preview .pc-tool-menu{position:relative;right:auto;top:auto;width:auto;margin:0 auto 16px;max-width:650px}#pc-annotation-preview .pc-workspace{padding:15px}#pc-annotation-preview .pc-paper{padding:24px;min-height:620px}#pc-annotation-preview .pc-topbar{padding:12px}#pc-annotation-preview .pc-brand{font-size:21px}#pc-annotation-preview .pc-topbar .pc-button{display:none}#pc-annotation-preview .pc-filename{font-size:11px}#pc-annotation-preview .pc-tool-menu .pc-swatches{gap:10px}#pc-annotation-preview .pc-divider{display:none}#pc-annotation-preview .pc-save-group{margin-left:0}}
+    @media(pointer:coarse){#pc-annotation-preview button,#pc-annotation-preview select{min-height:44px}#pc-annotation-preview .pc-swatch{width:38px}#pc-annotation-preview .pc-swatch span{margin:auto}#pc-annotation-preview input{min-height:32px}}
+  </style>
+
+  <nav class="preview-nav" aria-label="Annotation mockup states">
+    <button type="button" data-scenario="pen" aria-pressed="true">Pen & ink</button>
+    <button type="button" data-scenario="highlight" aria-pressed="false">Text highlighting</button>
+    <button type="button" data-scenario="recovery" aria-pressed="false">Save & recover</button>
+    <label class="theme-label">Theme <select id="pc-theme"><option>Fieldnotes</option><option>Margin</option><option>Moss</option><option>Prism</option><option>Still</option></select></label>
+  </nav>
+
+  <section class="pc-window" id="pc-window" data-theme="Fieldnotes" aria-label="Papercraft PDF annotation mockup">
+    <header class="pc-titlebar"><strong>Papercraft</strong><span>− □ ×</span></header>
+    <div class="pc-topbar"><span class="pc-brand">Papercraft</span><span class="pc-filename" id="pc-filename">Learning with a smaller memory.pdf</span><span class="pc-button pc-outline">Ask Anything</span></div>
+    <div class="pc-reader-nav"><span>‹ Abstract</span><span class="pc-pages">‹ <span class="pc-page-number">3</span> / 18 ›</span><span>Fit width ▾ &nbsp; ⌕</span></div>
+    <div class="pc-toolbar" role="toolbar" aria-label="PDF annotations">
+      <button type="button" class="pc-button" data-tool="select" aria-pressed="false">↖ Select</button>
+      <button type="button" class="pc-button" data-tool="pen" aria-pressed="true"><span class="pc-nib" aria-hidden="true"></span>Pen</button>
+      <button type="button" class="pc-button" data-menu="pen" aria-label="Pen settings" aria-expanded="true">⌄</button>
+      <button type="button" class="pc-button" data-tool="highlight" aria-pressed="false"><span class="pc-marker" aria-hidden="true"></span>Highlighter</button>
+      <button type="button" class="pc-button" data-menu="highlight" aria-label="Highlighter settings" aria-expanded="false">⌄</button>
+      <button type="button" class="pc-button" data-tool="erase" aria-pressed="false">Eraser</button>
+      <span class="pc-divider" aria-hidden="true"></span>
+      <button type="button" class="pc-button" id="pc-undo" aria-label="Undo annotation">↶</button>
+      <button type="button" class="pc-button" id="pc-redo" aria-label="Redo annotation" disabled>↷</button>
+      <div class="pc-save-group"><button type="button" class="pc-button pc-primary" id="pc-save">Save</button><button type="button" class="pc-button pc-outline" data-menu="save" aria-label="Save options" aria-expanded="false">⌄</button></div>
+    </div>
+
+    <div class="pc-workspace">
+      <aside class="pc-tool-menu" id="pc-tool-menu" aria-label="Annotation settings"></aside>
+      <div class="pc-notice" id="pc-notice" role="status" hidden></div>
+      <div class="pc-selection-actions" id="pc-selection-actions" aria-label="Selected passage actions" hidden>
+        <button type="button" class="pc-button" id="pc-highlight-selection">Highlight selection</button><span class="pc-divider" aria-hidden="true"></span><span class="pc-button">Copy</span><span class="pc-button">Add to chat</span>
+      </div>
+      <article class="pc-paper" id="pc-paper" data-input="draw" aria-label="Fictional sample PDF page; draw with the pen or freehand highlighter">
+        <div class="pc-paper-head"><span>Research notes · sample paper</span><span>Methods / 03</span></div>
+        <h1>Learning with<br>a smaller memory.</h1>
+        <div class="pc-authors">Maya Chen · Eli Navarro · Priya Raman<br>Department of Computer Science · 2026</div>
+        <h2>2 &nbsp; A memory that keeps what matters</h2>
+        <p>Long documents ask a model to balance two demands: attending closely to the passage in front of it, and retaining the evidence that appeared much earlier.</p>
+        <p>We separate these demands. <mark id="pc-passage">Local reasoning operates over a short context, while long-range retrieval draws from a compact memory of earlier passages.</mark> This makes the cost of reading less dependent on the length of the document.</p>
+        <figure class="pc-figure"><div class="pc-flow"><span>Current passage</span> → <span>Compact memory</span> → <span>Grounded answer</span></div><figcaption>Figure 2. Local context and remembered evidence meet at retrieval.</figcaption></figure>
+        <h2>2.1 &nbsp; What compression leaves behind</h2>
+        <p>A smaller memory cannot preserve every detail. We evaluate both the evidence retained during compression and the reliability of retrieving it for a later question.</p>
+        <div class="pc-paper-foot"><span>Illustrative content · not a real research paper</span><span>3</span></div>
+        <svg class="pc-ink-layer" id="pc-ink" viewBox="0 0 600 700" preserveAspectRatio="none" role="img" aria-label="Pen strokes and freehand annotations"></svg>
+      </article>
+    </div>
+    <footer class="pc-status"><span id="pc-tool-hint">Pen · 2 pt · Blue</span><span class="pc-save-status" id="pc-save-status" aria-live="polite">Unsaved changes · Recovery saved locally</span></footer>
+  </section>
+  <p class="pc-scenario-note" id="pc-scenario-note">Interactive mockup · Draw on the sample page. Save and recovery are simulated; no PDF is modified.</p>
+
+  <script>
+  (() => {
+    const root = document.getElementById('pc-annotation-preview');
+    const get = id => root.querySelector('#' + id);
+    const paper = get('pc-paper'), layer = get('pc-ink'), menu = get('pc-tool-menu');
+    const key = 'papercraft-annotation-design-v1';
+    const colors = {blue:'#3569ce',red:'#bd5148',green:'#4d7951',black:'#30392b',yellow:'#f4d958',pink:'#efa8c0',mint:'#a9d4a1',sky:'#9bc9ee'};
+    const names = {blue:'Blue',red:'Red',green:'Green',black:'Graphite',yellow:'Yellow',pink:'Pink',mint:'Mint',sky:'Sky'};
+    let tool='pen', openMenu='pen', scenario='pen', highMode='text', penColor='blue', markColor='yellow', penWidth=2, markWidth=18;
+    let marks=[], past=[], future=[], saved='[]', notice='', selected=false, current=null, dragging=false, failed=false;
+    const clone=()=>JSON.parse(JSON.stringify(marks));
+    const sample = () => [
+      {type:'ink',color:'#3569ce',width:2.4,points:[[63,298],[128,301],[191,299],[242,301],[287,299]]},
+      {type:'ink',color:'#3569ce',width:2.2,points:[[395,493],[430,490],[474,491],[495,496],[500,509],[489,522],[460,528],[420,525],[397,518],[391,505],[395,493]]}
+    ];
+    const recoveryWrite=()=>{try{localStorage.setItem(key,JSON.stringify({version:1,marks,saved}));return true}catch{return false}};
+    const dirty=()=>JSON.stringify(marks)!==saved;
+    const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    function draw(){
+      layer.replaceChildren();
+      for(const mark of [...marks,...(current?[current]:[])]){
+        if(mark.type==='highlight')continue;
+        const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+        path.setAttribute('d',mark.points.map((p,i)=>(i?'L':'M')+p[0]+','+p[1]).join(' '));
+        path.setAttribute('stroke',mark.color);path.setAttribute('stroke-width',mark.width);path.setAttribute('opacity',mark.type==='freehand'?'.38':'1');
+        layer.appendChild(path);
+      }
+      const highlight=marks.filter(m=>m.type==='highlight').at(-1), passage=get('pc-passage');
+      passage.className=highlight?'pc-highlighted':selected?'pc-selected':'';
+      passage.style.setProperty('--pc-mark-color',highlight?highlight.color+'88':'transparent');
+      get('pc-undo').disabled=past.length===0; get('pc-redo').disabled=future.length===0;
+      get('pc-selection-actions').hidden=!selected;
+    }
+    function status(message){get('pc-save-status').textContent=message}
+    function changed(){failed=false;future=[];draw();status(dirty()?(recoveryWrite()?'Unsaved changes · Recovery saved locally':'Unsaved changes · Recovery unavailable'):'Saved to PDF (simulated)')}
+    function add(mark){past.push(clone());marks.push(mark);selected=false;changed()}
+    function settings(){
+      menu.hidden=!openMenu;
+      root.querySelectorAll('[data-menu]').forEach(b=>b.setAttribute('aria-expanded',String(b.dataset.menu===openMenu)));
+      if(!openMenu)return;
+      if(openMenu==='save'){
+        menu.innerHTML='<header>Save annotations<button type="button" class="pc-button" data-close aria-label="Close save options">×</button></header><div class="pc-menu-list"><button type="button" class="pc-button" data-copy>Save a copy…</button><button type="button" class="pc-button" data-reopen>Reopen saved PDF</button><small>Preview actions simulate PDF persistence.</small></div>';
+        return;
+      }
+      const pen=openMenu==='pen', chosen=pen?penColor:markColor, list=pen?['blue','red','green','black']:['yellow','pink','mint','sky'];
+      menu.innerHTML='<header>'+ (pen?'Pen':'Highlighter') +'<button type="button" class="pc-button" data-close aria-label="Close tool settings">×</button></header>'+
+        (pen?'':'<div class="pc-mode-options"><button type="button" class="pc-button" data-high-mode="text" aria-pressed="'+(highMode==='text')+'">Text</button><button type="button" class="pc-button" data-high-mode="freehand" aria-pressed="'+(highMode==='freehand')+'">Freehand</button></div><label>Color</label>')+
+        '<div class="pc-swatches">'+list.map(c=>'<button type="button" class="pc-swatch" data-color="'+c+'" aria-label="'+names[c]+'" aria-pressed="'+(chosen===c)+'"><span style="--swatch:'+colors[c]+'"></span></button>').join('')+'</div>'+
+        (pen||highMode==='freehand'?'<div class="pc-width-label"><span>Thickness</span><output id="pc-width-value">'+(pen?penWidth:markWidth)+' pt</output></div><input type="range" aria-label="'+(pen?'Pen':'Highlighter')+' thickness in PDF points" min="'+(pen?1:8)+'" max="'+(pen?8:30)+'" value="'+(pen?penWidth:markWidth)+'"><div class="pc-stroke-sample"><span style="background:'+colors[chosen]+';height:'+Math.min(pen?penWidth:markWidth,12)+'px;opacity:'+(pen?1:.45)+'"></span></div>':'');
+    }
+    function mode(){
+      paper.dataset.input=tool==='erase'?'erase':tool==='pen'||(tool==='highlight'&&highMode==='freehand')?'draw':'select';
+      root.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tool===tool)));
+      get('pc-tool-hint').textContent=tool==='pen'?'Pen · '+penWidth+' pt · '+names[penColor]:tool==='highlight'?'Highlighter · '+(highMode==='text'?'Text':markWidth+' pt')+' · '+names[markColor]:tool==='erase'?'Eraser · Click a mark to remove it':'Select · Copy, highlight, or add to chat';
+    }
+    function showNotice(){
+      const el=get('pc-notice'); el.hidden=!notice;
+      if(notice==='error')el.innerHTML='<p>Couldn’t save to this location.<small>Your annotations are kept in a local recovery draft.</small></p><button type="button" class="pc-button pc-outline" data-retry>Retry</button><button type="button" class="pc-button pc-primary" data-copy>Save a copy…</button>';
+      if(notice==='restore')el.innerHTML='<p>Unsaved annotations found.<small>Restore the local draft for this paper?</small></p><button type="button" class="pc-button pc-primary" data-restore>Restore draft</button><button type="button" class="pc-button pc-outline" data-discard>Discard draft</button>';
+      if(notice==='restored')el.innerHTML='<p>Draft restored.<small>Save to write these annotations into the PDF.</small></p><button type="button" class="pc-button pc-outline" data-dismiss>Dismiss</button>';
+    }
+    function state(next,persist=true){
+      scenario=next;tool=next==='highlight'?'highlight':next==='recovery'?'select':'pen';openMenu=next==='recovery'?'':tool;
+      get('pc-filename').textContent='Learning with a smaller memory.pdf';
+      marks=sample();past=[[],[marks[0]]];future=[];saved='[]';selected=next==='highlight';notice=next==='recovery'?'error':'';failed=next==='recovery';current=null;
+      root.querySelectorAll('[data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===next)));
+      get('pc-scenario-note').textContent=next==='highlight'?'Interactive mockup · Highlight the selected passage, or choose Freehand to mark figures. Save is simulated.':next==='recovery'?'Interactive mockup · The save error is scripted. Try Retry, Save a copy, or reopen a saved version from the Save menu.':'Interactive mockup · Draw on the sample page. Save and recovery are simulated; no PDF is modified.';
+      mode();settings();draw();showNotice();status(next==='recovery'?'Save failed · Recovery saved locally':'Unsaved changes · Recovery saved locally');if(persist)recoveryWrite();
+    }
+    function save(copy=false){
+      if(failed&&!copy){notice='error';showNotice();return}
+      saved=JSON.stringify(marks);notice='';failed=false;showNotice();status(copy?'Saved a copy to PDF (simulated)':'Saved to PDF (simulated)');
+      if(copy)get('pc-filename').textContent='Learning with a smaller memory — annotated.pdf';
+      openMenu='';settings();recoveryWrite();
+    }
+    root.addEventListener('click',event=>{
+      const button=event.target.closest('button');if(!button)return;
+      if(button.dataset.scenario){state(button.dataset.scenario);return}
+      if(button.dataset.tool){tool=button.dataset.tool;openMenu='';selected=false;mode();settings();draw();return}
+      if(button.dataset.menu){openMenu=openMenu===button.dataset.menu?'':button.dataset.menu;if(openMenu==='pen'||openMenu==='highlight'){tool=openMenu;mode()}settings();return}
+      if(button.hasAttribute('data-close')){openMenu='';settings()}
+      if(button.dataset.color){if(openMenu==='pen')penColor=button.dataset.color;else markColor=button.dataset.color;mode();settings()}
+      if(button.dataset.highMode){highMode=button.dataset.highMode;mode();settings()}
+      if(button.id==='pc-highlight-selection')add({type:'highlight',color:colors[markColor]});
+      if(button.id==='pc-undo'&&past.length){future.push(clone());marks=past.pop();draw();status(dirty()?'Unsaved changes · Recovery saved locally':'Saved to PDF (simulated)');recoveryWrite()}
+      if(button.id==='pc-redo'&&future.length){past.push(clone());marks=future.pop();draw();status(dirty()?'Unsaved changes · Recovery saved locally':'Saved to PDF (simulated)');recoveryWrite()}
+      if(button.id==='pc-save')save();
+      if(button.hasAttribute('data-copy'))save(true);
+      if(button.hasAttribute('data-retry')){failed=false;save()}
+      if(button.hasAttribute('data-reopen')){if(dirty()){notice='restore';recovered={marks:clone(),saved};recoveryWrite()}else notice='';marks=JSON.parse(saved);selected=false;openMenu='';past=[];future=[];settings();draw();showNotice();status('Reopened saved PDF (simulated)')}
+      if(button.hasAttribute('data-restore')){marks=recovered?recovered.marks:sample();saved=recovered?recovered.saved:'[]';past=[JSON.parse(saved)];future=[];notice='restored';draw();showNotice();recoveryWrite();status('Unsaved changes · Draft restored (simulated)')}
+      if(button.hasAttribute('data-discard')){marks=JSON.parse(saved);past=[];future=[];notice='';draw();showNotice();recoveryWrite();status('Draft discarded (simulated)')}
+      if(button.hasAttribute('data-dismiss')){notice='';showNotice()}
+    });
+    root.addEventListener('input',event=>{if(event.target.type!=='range')return;const value=Number(event.target.value);if(openMenu==='pen')penWidth=value;else markWidth=value;get('pc-width-value').textContent=value+' pt';const sw=menu.querySelector('.pc-stroke-sample span');if(sw)sw.style.height=Math.min(value,12)+'px';mode()});
+    get('pc-theme').addEventListener('change',event=>get('pc-window').dataset.theme=event.target.value);
+    function point(event){const rect=paper.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(600,(event.clientX-rect.left)*600/rect.width))*10)/10,Math.round(Math.max(0,Math.min(700,(event.clientY-rect.top)*700/rect.height))*10)/10]}
+    function segmentDistance(p,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)}
+    paper.addEventListener('pointerdown',event=>{
+      if(event.button!==0)return;
+      if(tool==='erase'){
+        const p=point(event), passage=get('pc-passage').getBoundingClientRect();
+        const index=marks.findLastIndex(m=>m.type==='highlight'?(event.clientX>=passage.left&&event.clientX<=passage.right&&event.clientY>=passage.top&&event.clientY<=passage.bottom):m.points.some((pt,i)=>i&&segmentDistance(p,m.points[i-1],pt)<Math.max(8,m.width/2)));
+        if(index>=0){past.push(clone());marks.splice(index,1);changed()}return;
+      }
+      if(paper.dataset.input!=='draw')return;
+      event.preventDefault();openMenu='';settings();dragging=true;paper.setPointerCapture(event.pointerId);
+      current={type:tool==='pen'?'ink':'freehand',color:colors[tool==='pen'?penColor:markColor],width:tool==='pen'?penWidth:markWidth,points:[point(event)]};
+    });
+    paper.addEventListener('pointermove',event=>{if(!dragging||!current)return;current.points.push(point(event));draw()});
+    paper.addEventListener('pointerup',event=>{
+      if(dragging&&current){current.points.push(point(event));const mark=current;current=null;dragging=false;add(mark);return}
+      if(tool==='highlight'&&highMode==='text'){
+        const selection=window.getSelection();
+        if(selection&&selection.toString().trim()&&get('pc-passage').contains(selection.anchorNode)&&get('pc-passage').contains(selection.focusNode)){selected=true;draw()}
+      }
+    });
+    paper.addEventListener('pointercancel',()=>{dragging=false;current=null;draw()});
+    paper.addEventListener('lostpointercapture',()=>{if(dragging){dragging=false;current=null;draw()}});
+    root.addEventListener('keydown',event=>{if(/INPUT|SELECT|TEXTAREA/.test(event.target.tagName))return;if(event.key==='Escape'){dragging=false;current=null;openMenu='';tool='select';selected=false;settings();mode();draw()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();save()}});
+    let recovered=null;
+    try{const parsed=JSON.parse(localStorage.getItem(key));if(parsed&&parsed.version===1&&Array.isArray(parsed.marks)&&typeof parsed.saved==='string'&&Array.isArray(JSON.parse(parsed.saved))&&parsed.marks.every(m=>m&&['ink','freehand','highlight'].includes(m.type)&&/^#[0-9a-f]{6}$/i.test(m.color)&&(m.type==='highlight'||(Number.isFinite(m.width)&&Array.isArray(m.points)&&m.points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))))))recovered=parsed}catch{}
+    state('pen',false);
+    if(recovered&&JSON.stringify(recovered.marks)!==recovered.saved){marks=JSON.parse(recovered.saved);saved=recovered.saved;past=[];notice='restore';draw();showNotice();status('Recovery draft available (simulated)')}else recoveryWrite();
+    if(globalThis.Tweak){const design={showSettings:true};const tweak=new Tweak({container:get('pc-window'),onChange:()=>{openMenu=design.showSettings?'pen':'';settings()}});tweak.addToggle(design,'showSettings',{label:'Show pen settings'})}
+  })();
+  </script>
+</div>
+</body></html>

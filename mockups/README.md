@@ -9,6 +9,22 @@ The exploration includes all five themes, default/empty selection,
 the upward multi-select checklist, selected passages, tool activity, citations,
 and read failures. Responses and tool calls in this preview are simulated.
 
+## PDF pen, highlighter, and saving
+
+Open [pdf-annotations.html](pdf-annotations.html) to review the proposed native
+reader annotation toolbar in Fieldnotes, Margin, Moss, Prism, and Still.
+Switch between **Pen & ink**, **Text highlighting**, and **Save & recover**.
+Draw on the sample page, change colors/thickness, highlight the sample passage,
+erase marks, undo/redo, and try Save or Save a copy. Reload to explore a simulated
+recovery prompt. Browser storage holds sample draft state only, when available.
+
+All paper content is fictional. PDF saving, copy, reopening, and recovery are
+simulated; no PDF or application data is modified. Scenario buttons reset the
+sample scene. The native application has not changed.
+
+See the [implementation plan](../docs/pdf-annotations-plan.md) for the proposed
+PDF persistence architecture, scope, edge cases, and acceptance criteria.
+
 ## Paper chat and AI settings
 
 Open [paper-chat.html](paper-chat.html) directly in a browser. This self-contained
