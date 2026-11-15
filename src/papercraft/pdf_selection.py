@@ -1,15 +1,20 @@
 """Text selection over Qt's native PDF renderer, in PDF point coordinates."""
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSizeF, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QTransform
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import QApplication, QMenu
+
+from papercraft.annotations import Annotation
 
 
 class SelectablePdfView(QPdfView):
     selection_changed = Signal(str, int)
     add_to_chat = Signal(str, int)
+    annotations_changed = Signal()
+    tool_changed = Signal(str)
+    annotation_hint = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -21,6 +26,145 @@ class SelectablePdfView(QPdfView):
         self._layout_key = None
         self._layout = {}
         self._text_bounds = {}
+        self.annotations = []
+        self.saved_annotations = []
+        self.history = []
+        self.future = []
+        self.tool = "select"
+        self.editable = False
+        self.pen_color = "#3569ce"
+        self.highlight_color = "#f4d958"
+        self.pen_width = 2
+        self.highlight_width = 18
+        self.highlight_mode = "text"
+        self.stroke = None
+
+    @property
+    def dirty(self):
+        return self.annotations != self.saved_annotations
+
+    def set_annotations(self, marks):
+        self.annotations = list(marks)
+        self.saved_annotations = list(marks)
+        self.history.clear()
+        self.future.clear()
+        self.stroke = None
+        self.annotations_changed.emit()
+        self.viewport().update()
+
+    def set_tool(self, tool):
+        if not self.editable and tool != "select":
+            return
+        self.stroke = None
+        self.clear_selection()
+        self.tool = tool
+        self.viewport().setCursor(
+            Qt.CursorShape.IBeamCursor
+            if tool == "select" or (tool == "highlight" and self.highlight_mode == "text")
+            else Qt.CursorShape.CrossCursor
+        )
+        self.tool_changed.emit(tool)
+        self.viewport().update()
+
+    def commit_annotations(self, marks):
+        if marks == self.annotations:
+            return
+        self.history.append(list(self.annotations))
+        self.annotations = list(marks)
+        self.future.clear()
+        self.annotations_changed.emit()
+        self.viewport().update()
+
+    def undo(self):
+        if self.history:
+            self.future.append(self.annotations)
+            self.annotations = self.history.pop()
+            self.annotations_changed.emit()
+            self.viewport().update()
+
+    def redo(self):
+        if self.future:
+            self.history.append(self.annotations)
+            self.annotations = self.future.pop()
+            self.annotations_changed.emit()
+            self.viewport().update()
+
+    def highlight_selection(self):
+        if not self.editable:
+            return
+        if not self.selected_text():
+            self.annotation_hint.emit(
+                "No selectable text here. Choose Highlighter → Freehand for scans and figures."
+            )
+            return
+        quads = []
+        for polygon in self.selection.bounds():
+            rect = polygon.boundingRect()
+            quads.append(
+                tuple(
+                    (p.x(), p.y())
+                    for p in (
+                        rect.topLeft(),
+                        rect.topRight(),
+                        rect.bottomRight(),
+                        rect.bottomLeft(),
+                    )
+                )
+            )
+        if quads:
+            mark = Annotation.create(
+                self.selection_page,
+                "highlight",
+                self.highlight_color,
+                opacity=0.35,
+                quads=tuple(quads),
+            )
+            self.commit_annotations([*self.annotations, mark])
+        self.clear_selection()
+
+    def finish_stroke(self):
+        if not self.stroke:
+            return
+        page, points = self.stroke
+        self.stroke = None
+        mark = Annotation.create(
+            page,
+            "ink",
+            self.pen_color if self.tool == "pen" else self.highlight_color,
+            width=self.pen_width if self.tool == "pen" else self.highlight_width,
+            opacity=1 if self.tool == "pen" else 0.35,
+            paths=(tuple(points),),
+        )
+        self.commit_annotations([*self.annotations, mark])
+
+    def erase_at(self, position):
+        located = self.locate(position)
+        if not located:
+            return
+        page, point = located
+        tolerance = 6 / self.viewport_page(page)[1]
+        for mark in reversed(self.annotations):
+            if mark.page != page:
+                continue
+            hit = any(
+                QPolygonF([QPointF(*p) for p in quad]).containsPoint(point, Qt.FillRule.OddEvenFill)
+                for quad in mark.quads
+            )
+            for path in mark.paths:
+                for a, b in zip(path, path[1:] or path, strict=False):
+                    start, end = QPointF(*a), QPointF(*b)
+                    delta = end - start
+                    length = delta.x() ** 2 + delta.y() ** 2
+                    t = (
+                        max(0, min(1, QPointF.dotProduct(point - start, delta) / length))
+                        if length
+                        else 0
+                    )
+                    nearest = start + delta * t
+                    hit |= (point - nearest).manhattanLength() <= tolerance + mark.width / 2
+            if hit:
+                self.commit_annotations([m for m in self.annotations if m.id != mark.id])
+                return
 
     def clear_selection(self):
         self._text_bounds.clear()
@@ -111,14 +255,31 @@ class SelectablePdfView(QPdfView):
         ), scale
 
     def locate(self, position):
-        for page in self.page_layout():
-            rect, scale = self.viewport_page(page)
+        for page, (rect, scale) in self.page_layout().items():
+            rect = rect.translated(
+                -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+            )
             if rect.contains(position):
                 return page, (position - rect.topLeft()) / scale
         return None
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.tool == "erase":
+                self.erase_at(event.position())
+                event.accept()
+                return
+            if self.tool == "pen" or (
+                self.tool == "highlight" and self.highlight_mode == "freehand"
+            ):
+                located = self.locate(event.position())
+                if located and self.editable:
+                    page, point = located
+                    self.stroke = (page, [(point.x(), point.y())])
+                    self.setFocus()
+                    self.viewport().update()
+                event.accept()
+                return
             self.clear_selection()
             point = self.locate(event.position())
             if point:
@@ -129,6 +290,19 @@ class SelectablePdfView(QPdfView):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self.stroke:
+            page, points = self.stroke
+            rect, scale = self.viewport_page(page)
+            point = (event.position() - rect.topLeft()) / scale
+            size = self.document().pagePointSize(page)
+            points.append(
+                (max(0, min(point.x(), size.width())), max(0, min(point.y(), size.height())))
+            )
+            if not rect.contains(event.position()):
+                self.finish_stroke()
+            self.viewport().update()
+            event.accept()
+            return
         if self.anchor is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.select_to(event.position())
             event.accept()
@@ -136,9 +310,16 @@ class SelectablePdfView(QPdfView):
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.stroke:
+            self.mouseMoveEvent(event)
+            self.finish_stroke()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.anchor is not None:
             self.select_to(event.position())
             self.anchor = None
+            if self.tool == "highlight" and self.highlight_mode == "text":
+                self.highlight_selection()
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -190,23 +371,46 @@ class SelectablePdfView(QPdfView):
         copy = menu.addAction("Copy")
         copy.setEnabled(bool(self.selected_text()))
         copy.triggered.connect(lambda: QApplication.clipboard().setText(self.selected_text()))
+        highlight = menu.addAction("Highlight")
+        highlight.setEnabled(self.editable and bool(self.selected_text()))
+        highlight.triggered.connect(self.highlight_selection)
         add = menu.addAction("Add to chat")
         add.setEnabled(bool(self.selected_text()))
         add.triggered.connect(self.attach_selection)
         menu.exec(event.globalPos())
 
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.UngrabMouse and self.stroke:
+            self.stroke = None
+            self.viewport().update()
+        return super().viewportEvent(event)
+
     def event(self, event):
+        if event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide) and self.stroke:
+            self.stroke = None
+            self.viewport().update()
         if (
             event.type() == QEvent.Type.ShortcutOverride
             and event.key() == Qt.Key.Key_Escape
-            and self.selected_text()
+            and (self.selected_text() or self.tool != "select" or self.stroke)
         ):
             event.accept()
             return True
         return super().event(event)
 
     def keyPressEvent(self, event):
-        if event.matches(QKeySequence.StandardKey.Copy) and self.selected_text():
+        if event.matches(QKeySequence.StandardKey.Undo):
+            self.undo()
+            event.accept()
+        elif event.matches(QKeySequence.StandardKey.Redo):
+            self.redo()
+            event.accept()
+        elif event.key() in (Qt.Key.Key_P, Qt.Key.Key_H, Qt.Key.Key_E) and not event.modifiers():
+            self.set_tool(
+                {Qt.Key.Key_P: "pen", Qt.Key.Key_H: "highlight", Qt.Key.Key_E: "erase"}[event.key()]
+            )
+            event.accept()
+        elif event.matches(QKeySequence.StandardKey.Copy) and self.selected_text():
             QApplication.clipboard().setText(self.selected_text())
             event.accept()
         elif event.matches(QKeySequence.StandardKey.SelectAll):
@@ -215,24 +419,81 @@ class SelectablePdfView(QPdfView):
             self.selection_changed.emit(self.selected_text(), self.selection_page + 1)
             self.viewport().update()
         elif event.key() == Qt.Key.Key_Escape:
-            self.clear_selection()
+            self.set_tool("select")
+            event.accept()
         else:
             super().keyPressEvent(event)
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.selected_text():
-            return
-        geometry = self.viewport_page(self.selection_page)
-        if not geometry:
-            return
-        rect, scale = geometry
         painter = QPainter(self.viewport())
-        color = QColor(self.palette().highlight().color())
-        color.setAlpha(75)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(color)
-        transform = QTransform().translate(rect.x(), rect.y()).scale(scale, scale)
-        for polygon in self.selection.bounds():
-            painter.drawPolygon(transform.map(polygon))
+        marks = list(self.annotations)
+        if self.stroke:
+            page, points = self.stroke
+            marks.append(
+                Annotation.create(
+                    page,
+                    "ink",
+                    self.pen_color if self.tool == "pen" else self.highlight_color,
+                    width=self.pen_width if self.tool == "pen" else self.highlight_width,
+                    opacity=1 if self.tool == "pen" else 0.35,
+                    paths=(tuple(points),),
+                )
+            )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        visible = {}
+        for page, (rect, scale) in self.page_layout().items():
+            rect = rect.translated(
+                -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+            )
+            if rect.intersects(QRectF(self.viewport().rect())):
+                visible[page] = (rect, scale)
+        for mark in marks:
+            geometry = visible.get(mark.page)
+            if not geometry:
+                continue
+            rect, scale = geometry
+            painter.save()
+            painter.setClipRect(rect)
+            painter.translate(rect.topLeft())
+            painter.scale(scale, scale)
+            color = QColor(mark.color)
+            color.setAlphaF(mark.opacity)
+            if mark.opacity < 1 or mark.kind == "highlight":
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+            if mark.kind == "highlight":
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                for quad in mark.quads:
+                    painter.drawPolygon(QPolygonF([QPointF(*p) for p in quad]))
+            else:
+                painter.setPen(
+                    QPen(
+                        color,
+                        mark.width,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                )
+                for points in mark.paths:
+                    path = QPainterPath(QPointF(*points[0]))
+                    for point in points[1:]:
+                        path.lineTo(QPointF(*point))
+                    if len(points) == 1:
+                        painter.drawPoint(QPointF(*points[0]))
+                    else:
+                        painter.drawPath(path)
+            painter.restore()
+        if self.selected_text():
+            geometry = self.viewport_page(self.selection_page)
+            if geometry:
+                rect, scale = geometry
+                color = QColor(self.palette().highlight().color())
+                color.setAlpha(75)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                transform = QTransform().translate(rect.x(), rect.y()).scale(scale, scale)
+                for polygon in self.selection.bounds():
+                    painter.drawPolygon(transform.map(polygon))
         painter.end()

@@ -20,7 +20,8 @@ recovery prompt. Browser storage holds sample draft state only, when available.
 
 All paper content is fictional. PDF saving, copy, reopening, and recovery are
 simulated; no PDF or application data is modified. Scenario buttons reset the
-sample scene. The native application has not changed.
+sample scene. The native application now implements this workflow; the prototype
+remains a simulated design reference.
 
 See the [implementation plan](../docs/pdf-annotations-plan.md) for the proposed
 PDF persistence architecture, scope, edge cases, and acceptance criteria.

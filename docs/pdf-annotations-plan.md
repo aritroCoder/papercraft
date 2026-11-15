@@ -1,7 +1,28 @@
 # PDF annotation design and implementation plan
 
-Status: design proposal; no application behavior has changed.
-Branch: `design/pdf-annotations`, based on local `main` at `3f9e319`.
+Status: native v1 implemented on `design/pdf-annotations`, rebased onto current
+`origin/main` (`9a363e1`). The original design remains below as a reference.
+
+## Implementation notes
+
+- Native controls and anchored chevron popups live in `annotation_controls.py`;
+  the existing reader/view own input, per-page overlays, and history.
+- `annotations.py` combines the typed model, page transforms, PDF adapter, atomic
+  writes, and local recovery storage. No new runtime dependency is required.
+- Qt reads an in-memory PDF snapshot with supported editable marks removed.
+  The overlay paints these once; the source file is never held open by the viewer
+  during replacement. Successful saves therefore preserve the current viewport.
+- Save writes editable `/Ink` and `/Highlight` annotations with `/AP` appearances
+  on a worker. Edits arriving during a save remain dirty and receive a new draft.
+- Save a copy exports while keeping the source paper active, preserving its notes
+  and conversation identity. It does not mark the source PDF saved.
+- Encrypted/signed documents remain read-only. Unsupported or protected imported
+  annotations remain in the base document and are not erased.
+- Automated fixtures exercise Qt, pypdf, and PDFium, including rotation, crop boxes,
+  UserUnit, repeated saves, save failures, and recovery. Manual Edge/Acrobat checks
+  and Windows/macOS platform runs are still needed; do not treat these as completed.
+
+
 
 ## Proposed experience
 
@@ -51,8 +72,8 @@ are simulations; no PDF is opened or modified.
 **Save writes real, editable PDF annotations into the current PDF.** It is not
 merely a screenshot overlay, a flattened image, or a library-only annotation.
 **Save a copy…** writes an annotated PDF at a chosen path and leaves the original
-unchanged; on success, open the copy with a clear path/title update. That copy is
-the active document. Indexing it must not silently transfer notes or chat history.
+unchanged. The implemented v1 keeps the source paper active and dirty, preserving
+its notes and chat identity; the copy can be opened separately.
 
 1. A completed edit marks the document **Unsaved changes**. A short debounced
    local recovery write follows every completed command; flush on document
@@ -61,8 +82,8 @@ the active document. Indexing it must not silently transfer notes or chat histor
    visible status and must not imply the user's work is recoverable after exit.
 2. Save snapshots the current revision, writes a sibling temporary file on a
    worker, validates the output, and atomically replaces the target. Handle open
-   Qt PDF handles on Windows by releasing/reopening the renderer at replacement;
-   restore page, scroll, zoom, search, and tool state. Failure reopens the original.
+   Qt PDF handles on Windows by rendering an in-memory snapshot instead of holding
+   the source file open. Keep page, scroll, zoom, search, and tool state intact.
 3. Show **Saving…**, then **Saved to PDF** only after replacement succeeds.
    Commands added during a save remain dirty. Keep the draft until its matching
    saved revision and updated source fingerprint are durably recorded.
