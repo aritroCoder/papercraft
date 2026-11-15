@@ -18,6 +18,9 @@ references; they are not part of the application or installers.
 - Extracted abstracts, available author metadata, page counts, and file sizes.
 - Search by title, author, filename, or abstract; sort by title or file modification time.
 - Collapsible, resizable sidebar, with a saved-papers filter.
+- **Reading / Explore** workspace switch, preserving the open PDF and chat draft.
+- **Shared roots** reference graph with 1–4 levels, shared-paper deduplication, and paper previews.
+- **Add as seed** imports a reference PDF into the folder and indexes it for reading and chat.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
 - **Ask Anything** chat sidebar in every theme, with per-paper conversation history and page links.
@@ -28,7 +31,8 @@ references; they are not part of the application or installers.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 
 Your PDFs stay where they are. Indexing and reading work offline; the app does
-not modify or upload PDF files. **Sending a chat question transmits extracted
+not alter existing PDF files or upload PDFs. Explore only adds a PDF when you choose
+**Add as seed**. **Sending a chat question transmits extracted
 paper text, your question, and recent conversation to your chosen Bedrock model.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
@@ -77,7 +81,7 @@ extraction upgrade. Folder contents are not watched continuously.
 | Shortcut | Action |
 | --- | --- |
 | Ctrl/Cmd + O | Choose a folder |
-| Ctrl/Cmd + F | Search the library, or search inside the open PDF |
+| Ctrl/Cmd + F | Search the active library, PDF, or Explore map |
 | Ctrl/Cmd + B | Toggle the library sidebar |
 | Ctrl/Cmd + R | Refresh the library |
 | Enter on a selected paper | Open the embedded reader |
@@ -87,6 +91,53 @@ extraction upgrade. Folder contents are not watched continuously.
 | Ctrl/Cmd + C in the reader | Copy the selected PDF text |
 | Ctrl/Cmd + A in the reader | Select text on the current PDF page |
 | Escape | Clear PDF selection, or return to the abstract |
+
+## Explore papers
+
+Use the **Reading / Explore** menu below the Papercraft logo (also available in
+**View**) to switch workspaces. Reading retains your open page, notes, chat, and
+unsent question. Explore uses the **Shared roots** layout: folder papers are
+level 0, direct references level 1, their references level 2, and so on through
+level 4. A referenced paper appears once with multiple incoming links; cycles
+are drawn without recursively duplicating nodes. Depth is the shortest citation
+distance from any selected seed.
+
+1. Check the folder papers you want to use as seeds in the sidebar.
+2. Choose the reference depth and click **Build map**. Changing depth after a
+   completed discovery rebuilds the map using cached metadata where available.
+3. Click a paper or use the keyboard-accessible **Select paper** control to
+   inspect its abstract, metadata, and citing papers. Search highlights matching
+   titles, authors, and years. Drag to pan, use the zoom buttons or Ctrl+wheel,
+   and use **Fit** to reset the view. Large maps retain a readable minimum scale
+   and can be panned rather than being shrunk into dots.
+4. **Preview** shows the full metadata of a discovered reference. For local
+   papers, **Preview in Reading** returns to the existing paper overview.
+5. **Add as seed** downloads a PDF when Crossref supplies a PDF link and an
+   explicit Creative Commons license. Otherwise it opens a local PDF picker.
+   **Choose local PDF…** remains available when a download source exists but
+   cannot be used. The PDF is validated, copied into the active folder without
+   overwriting files, indexed, and included as a level-0 seed. The map then
+   rebuilds around the expanded seed set. Imports are limited to 64 MB; encrypted
+   or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
+   bookmarks, reading pages, and source files are preserved.
+
+Discovery uses the public [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
+without an API key. Only seed titles and DOI identifiers are sent; PDF contents
+and local paths are not uploaded. Responses are cached in the local database
+for seven days, including across restarts. PDF downloads contact the public
+source supplied in the metadata. All network and import operations run off the
+UI thread and can be cancelled. A cancelled or failed discovery retains its
+partial map; failed imports remove partial files.
+
+Coverage depends on the bibliography deposited with Crossref. This is not a
+full-text reference extractor: unindexed papers, preprints without a matching
+record, and references without DOIs may not expand. Exact, unambiguous title
+matches are used automatically. For an unmatched seed, **Link DOI…** lets you
+supply its identity explicitly. Bibliographic entries without DOIs remain
+visible with an explanation. The map is bounded to 200 papers and 50 outgoing
+references per paper; truncation is reported, and fewer seeds can be selected
+to inspect another branch. Discovery errors and unmatched references are never
+replaced with invented metadata.
 
 ## Ask Anything and Bedrock
 

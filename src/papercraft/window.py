@@ -35,6 +35,7 @@ from papercraft import __version__
 from papercraft.ai import ChatStore
 from papercraft.chat import ChatPanel
 from papercraft.chrome import StatusStrip, TitleBar, WindowResize
+from papercraft.explore import ExplorePanel
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
@@ -131,6 +132,82 @@ class PaperDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class SeedDelegate(QStyledItemDelegate):
+    """Theme-aware checkbox rows with the same spacing as the reading library."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def sizeHint(self, option, index):
+        return QSize(220, 88)
+
+    def paint(self, painter, option, index):
+        theme = self.window.theme
+        checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not option.state & QStyle.StateFlag.State_Enabled:
+            painter.setOpacity(0.5)
+        box = QRect(option.rect.x() + 5, option.rect.y() + 17, 14, 14)
+        painter.setBrush(QColor(theme.accent if checked else theme.sidebar))
+        painter.setPen(
+            QPen(QColor(theme.accent if checked else theme.sidebar_muted or theme.muted), 1)
+        )
+        painter.drawRoundedRect(box, 3, 3)
+        if checked:
+            painter.setPen(QPen(QColor("#ffffff"), 1.6))
+            painter.drawLine(box.x() + 3, box.y() + 7, box.x() + 6, box.y() + 10)
+            painter.drawLine(box.x() + 6, box.y() + 10, box.x() + 11, box.y() + 4)
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.sidebar_ink or theme.ink))
+        title = option.rect.adjusted(29, 12, -9, -31)
+        painter.save()
+        painter.setClipRect(title)
+        painter.drawText(
+            title,
+            Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop,
+            index.data(Qt.ItemDataRole.DisplayRole),
+        )
+        painter.restore()
+        paper = index.data(Qt.ItemDataRole.UserRole + 1)
+        if paper:
+            font.setPixelSize(10)
+            painter.setFont(font)
+            painter.setPen(QColor(theme.sidebar_muted or theme.muted))
+            painter.drawText(
+                option.rect.adjusted(29, 62, -9, -8),
+                f"{paper.pages} {'page' if paper.pages == 1 else 'pages'} · folder seed",
+            )
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(theme.accent), 1))
+            painter.drawRoundedRect(option.rect.adjusted(1, 1, -1, -1), 5, 5)
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index):
+        if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
+            return False
+        clicked = (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        )
+        keyed = event.type() == QEvent.Type.KeyPress and event.key() in {
+            Qt.Key.Key_Space,
+            Qt.Key.Key_Select,
+        }
+        if clicked or keyed:
+            checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+            return model.setData(
+                index,
+                Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked,
+                Qt.ItemDataRole.CheckStateRole,
+            )
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self, library: Library, settings: QSettings, auto_index=True, chat_store=None):
         super().__init__()
@@ -144,6 +221,7 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.closing = False
         self._populating = False
+        self.workspace_mode = "reading"
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.notes_timer = QTimer(self)
@@ -210,6 +288,18 @@ class MainWindow(QMainWindow):
         brand_row.addWidget(self.brand_icon)
         brand_row.addWidget(self.brand, 1)
         side.addLayout(brand_row)
+        self.mode_button = QPushButton("Reading", objectName="workspaceSwitch")
+        self.mode_button.setAccessibleName("Switch between Reading and Explore")
+        self.mode_menu = QMenu(self.mode_button)
+        self.reading_action = self.mode_menu.addAction("Reading — read and chat with AI")
+        self.explore_action = self.mode_menu.addAction("Explore — follow paper references")
+        for action in (self.reading_action, self.explore_action):
+            action.setCheckable(True)
+        self.reading_action.setChecked(True)
+        self.reading_action.triggered.connect(lambda: self.set_workspace("reading"))
+        self.explore_action.triggered.connect(lambda: self.set_workspace("explore"))
+        self.mode_button.setMenu(self.mode_menu)
+        side.addWidget(self.mode_button)
         self.folder_button = QPushButton("Choose a folder", objectName="folderButton")
         self.folder_button.setMinimumHeight(40)
         self.folder_button.setAccessibleName("Choose research paper folder")
@@ -249,6 +339,15 @@ class MainWindow(QMainWindow):
         self.paper_list.currentItemChanged.connect(self.select_item)
         self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
         side.addWidget(self.paper_list, 1)
+        self.seed_list = QListWidget()
+        self.seed_list.setItemDelegate(SeedDelegate(self))
+        self.seed_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.seed_list.setUniformItemSizes(True)
+        self.seed_list.setAccessibleName("Folder seed papers. Check papers to include in Explore.")
+        self.seed_list.setWordWrap(True)
+        self.seed_list.itemChanged.connect(self.seeds_changed)
+        self.seed_list.hide()
+        side.addWidget(self.seed_list, 1)
         self.list_message = label("", muted=True, wrap=True)
         self.list_message.hide()
         side.addWidget(self.list_message)
@@ -317,7 +416,9 @@ class MainWindow(QMainWindow):
         self.reading_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.reading_splitter.setChildrenCollapsible(False)
         self.reading_splitter.setHandleWidth(1)
-        main_layout.addWidget(self.reading_splitter, 1)
+        self.mode_pages = QStackedWidget()
+        main_layout.addWidget(self.mode_pages, 1)
+        self.mode_pages.addWidget(self.reading_splitter)
         document_workspace = QWidget()
         document_layout = QVBoxLayout(document_workspace)
         document_layout.setContentsMargins(0, 0, 0, 0)
@@ -429,10 +530,112 @@ class MainWindow(QMainWindow):
         self.reading_splitter.setStretchFactor(0, 1)
         self.reading_splitter.setSizes([650, 360])
         self.chat.hide()
+        self.explore = ExplorePanel(self.library, self)
+        self.explore.reading_requested.connect(self.preview_reference)
+        self.explore.library_changed.connect(self.import_finished)
+        self.explore.idle.connect(self.chat_idle)
+        self.explore.busy_changed.connect(self.explore_busy)
+        self.mode_pages.addWidget(self.explore)
         self.splitter.addWidget(main)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([285, 895])
         self.statusBar().clearMessage()
+
+    def set_workspace(self, mode):
+        if mode not in {"reading", "explore"}:
+            return
+        self.save_notes()
+        self.workspace_mode = mode
+        exploring = mode == "explore"
+        self.mode_pages.setCurrentWidget(self.explore if exploring else self.reading_splitter)
+        self.mode_button.setText("Explore" if exploring else "Reading")
+        self.mode_button.setIcon(
+            icon("tree" if exploring else "book", self.theme.sidebar_ink or self.theme.accent)
+        )
+        self.reading_action.setChecked(not exploring)
+        self.explore_action.setChecked(exploring)
+        for widget in (
+            self.paper_list,
+            self.search,
+            self.sort,
+            self.only_saved,
+            self.bookmark_button,
+            self.notes_button,
+            self.chat_button,
+        ):
+            widget.setVisible(not exploring)
+        self.seed_list.setVisible(exploring)
+        self.list_message.setVisible(not exploring and not self.paper_list.count())
+        self.count_label.setText(
+            f"SEED PAPERS   {len(self.explore.seeds):02d}"
+            if exploring
+            else (
+                f"{'SAVED' if self.only_saved.isChecked() else 'ALL PAPERS'}   "
+                f"{self.paper_list.count():02d}"
+            )
+        )
+        self.breadcrumb.setText(
+            "Library / Explore"
+            if exploring
+            else "Library / Reading"
+            if self.stack.currentWidget() is self.reader
+            else "Library / Paper overview"
+            if self.current
+            else "Library"
+        )
+        if exploring and not self.explore.property("shown"):
+            self.explore.setProperty("shown", True)
+            QTimer.singleShot(0, self.explore, self.explore.view.fit_graph)
+
+    def populate_seeds(self):
+        self.seed_list.blockSignals(True)
+        self.seed_list.clear()
+        for paper in self.all_papers:
+            item = QListWidgetItem(paper.title)
+            item.setData(Qt.ItemDataRole.UserRole, paper.path)
+            item.setData(Qt.ItemDataRole.UserRole + 1, paper)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if paper.path in self.explore.seeds
+                else Qt.CheckState.Unchecked
+            )
+            item.setToolTip(paper.path)
+            self.seed_list.addItem(item)
+        self.seed_list.blockSignals(False)
+
+    def seeds_changed(self, _item):
+        paths = {
+            self.seed_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(self.seed_list.count())
+            if self.seed_list.item(i).checkState() == Qt.CheckState.Checked
+        }
+        self.explore.set_seeds(paths)
+        self.count_label.setText(f"SEED PAPERS   {len(paths):02d}")
+
+    def explore_busy(self, busy):
+        self.seed_list.setEnabled(not busy and self.worker is None)
+        self.folder_button.setEnabled(not busy and self.worker is None)
+        self.open_action.setEnabled(not busy and self.worker is None)
+        for control in (self.refresh_button, self.refresh_action, self.rebuild_action):
+            control.setEnabled(not busy and self.worker is None)
+
+    def import_finished(self, path):
+        # Preserve the Reading selection and chat while the new PDF appears in the library.
+        self.reload_library()
+        self.explore.select_paper("local:" + path)
+        self.statusBar().showMessage(f"Added seed: {Path(path).name}", 8000)
+
+    def preview_reference(self, path):
+        paper = self.library.get(path)
+        if paper is None or not Path(path).is_file():
+            self.statusBar().showMessage("This local PDF is unavailable. Refresh the folder.", 6000)
+            return
+        self.set_workspace("reading")
+        self.search.clear()
+        self.only_saved.setChecked(False)
+        self.populate(preferred=path)
+        self.show_abstract()
 
     def update_sheet_width(self):
         available = max(240, self.overview.viewport().width() - 64)
@@ -444,6 +647,8 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def toggle_chat(self, visible):
+        if visible and self.workspace_mode == "explore":
+            self.set_workspace("reading")
         self.chat.setVisible(visible)
         self.settings.setValue("chat/visible", visible)
         if visible:
@@ -548,6 +753,9 @@ class MainWindow(QMainWindow):
         self.sidebar_action.triggered.connect(self.toggle_sidebar)
         view.addAction(self.sidebar_action)
         view.addAction(chat_action)
+        view.addSeparator()
+        view.addAction(self.reading_action)
+        view.addAction(self.explore_action)
         search = QAction("&Find", self)
         search.setShortcut(QKeySequence.StandardKey.Find)
         search.triggered.connect(self.focus_search)
@@ -610,8 +818,16 @@ class MainWindow(QMainWindow):
         )
         self.sheet_layout.setSpacing(24 if name == "Still" else 18)
         self.paper_list.viewport().update()
+        self.seed_list.viewport().update()
         self.chat.set_theme(self.theme)
         self.reader.set_theme(self.theme)
+        self.explore.set_theme(self.theme)
+        self.mode_button.setIcon(
+            icon(
+                "tree" if self.workspace_mode == "explore" else "book",
+                self.theme.sidebar_ink or self.theme.accent,
+            )
+        )
         self.update_sheet_width()
         if self.settings_page is not None:
             self.settings_page.refresh_theme()
@@ -623,6 +839,10 @@ class MainWindow(QMainWindow):
         self.settings.setValue("sidebar", visible)
 
     def focus_search(self):
+        if self.workspace_mode == "explore":
+            self.explore.search.setFocus()
+            self.explore.search.selectAll()
+            return
         if self.stack.currentWidget() is self.reader:
             self.reader.focus_search()
         else:
@@ -641,6 +861,9 @@ class MainWindow(QMainWindow):
             self.set_folder(Path(folder))
 
     def set_folder(self, folder: Path):
+        if self.explore.job:
+            self.statusBar().showMessage("Finish or cancel Explore before changing folders.", 6000)
+            return
         if self.worker:
             self.statusBar().showMessage("Finish or cancel indexing before changing folders.", 6000)
             return
@@ -660,7 +883,7 @@ class MainWindow(QMainWindow):
         self.start_index()
 
     def start_index(self, checked=False, *, force=False):
-        if self.worker or not self.root:
+        if self.worker or self.explore.job or not self.root:
             return
         if not Path(self.root).is_dir():
             self.statusBar().showMessage(
@@ -677,6 +900,8 @@ class MainWindow(QMainWindow):
         self.pool.start(self.worker)
 
     def set_indexing(self, active: bool):
+        self.explore.set_indexing(active)
+        self.seed_list.setEnabled(not active)
         for control in (
             self.folder_button,
             self.empty_choose,
@@ -737,6 +962,10 @@ class MainWindow(QMainWindow):
             self.reader.close_document()
             self.current = None
         self.populate(preferred=path)
+        self.explore.set_library(self.root, self.all_papers)
+        self.populate_seeds()
+        if self.workspace_mode == "explore":
+            self.set_workspace("explore")
         self.library_status.setText(f"{len(self.all_papers)} PDFs")
         if self.current is None:
             self.update_empty()
@@ -869,9 +1098,13 @@ class MainWindow(QMainWindow):
                 "No indexed PDFs yet. Add papers to this folder and refresh, "
                 "or choose another folder. Subfolders are included."
             )
-        self.breadcrumb.setText("Library")
+        self.breadcrumb.setText(
+            "Library / Explore" if self.workspace_mode == "explore" else "Library"
+        )
 
     def read_paper(self):
+        if self.workspace_mode == "explore":
+            self.set_workspace("reading")
         if not self.current:
             return
         if not Path(self.current.path).is_file():
@@ -890,6 +1123,9 @@ class MainWindow(QMainWindow):
     def show_abstract(self):
         if self.workspace_pages.currentWidget() is self.settings_page:
             self.settings_page.accept()
+            return
+        if self.workspace_mode == "explore":
+            self.explore.search.clear()
             return
         if self.current:
             self.stack.setCurrentWidget(self.overview)
@@ -930,6 +1166,12 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
+        if self.explore.job:
+            self.closing = True
+            self.explore.cancel()
+            self.statusBar().showMessage("Stopping reference discovery or PDF import…")
+            event.ignore()
+            return
         if self.chat.text_preparation.workers:
             self.closing = True
             self.chat.text_preparation.cancel()

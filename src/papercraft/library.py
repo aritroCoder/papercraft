@@ -1,7 +1,7 @@
 """SQLite persistence. Each operation owns its connection, including worker calls."""
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,9 +88,11 @@ class Library:
             ).fetchall()
         return [Paper(**dict(row)) for row in rows]
 
-    def upsert(self, root: str, paper: Paper):
+    def upsert(self, root: str, paper: Paper, *, connection=None):
+        # Imports can register the DOI and PDF in one transaction. Other callers
+        # still own one connection per operation.
         # Reindexing metadata must never overwrite a reader's own state.
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             db.execute(
                 """
                 INSERT INTO papers

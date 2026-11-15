@@ -5,6 +5,10 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PATHS = {
+    "tree": '<rect x="2" y="9" width="5" height="6" rx="1"/>'
+    '<rect x="17" y="2" width="5" height="6" rx="1"/>'
+    '<rect x="17" y="16" width="5" height="6" rx="1"/>'
+    '<path d="M7 12h5V5h5M12 12v7h5"/>',
     "minimize": '<path d="M5 12h14"/>',
     "maximize": '<rect x="5" y="5" width="14" height="14" rx="1"/>',
     "restore": '<path d="M9 5V3h12v12h-2"/><rect x="3" y="9" width="12" height="12" rx="1"/>',
