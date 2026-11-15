@@ -14,8 +14,11 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyleOptionComboBox,
+    QStylePainter,
     QTextEdit,
 )
+
+from papercraft.icons import icon
 
 
 class FlowLayout(QLayout):
@@ -205,19 +208,29 @@ class ComboBox(QComboBox):
         event.ignore()
 
     def paintEvent(self, event):
-        super().paintEvent(event)
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
+        if self.objectName() == "modelPicker":
+            field = self.style().subControlRect(
+                QStyle.ComplexControl.CC_ComboBox,
+                option,
+                QStyle.SubControl.SC_ComboBoxEditField,
+                self,
+            )
+            option.currentText = self.fontMetrics().elidedText(
+                option.currentText, Qt.TextElideMode.ElideRight, field.width()
+            )
+            painter = QStylePainter(self)
+            painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+            painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+            painter.end()
+        else:
+            super().paintEvent(event)
         arrow = self.style().subControlRect(
             QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxArrow, self
         )
         center = arrow.center()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self.palette().text().color(), 1.2))
-        painter.drawLine(
-            QPointF(center.x() - 3, center.y() - 1), QPointF(center.x(), center.y() + 2)
-        )
-        painter.drawLine(
-            QPointF(center.x(), center.y() + 2), QPointF(center.x() + 3, center.y() - 1)
+        icon("chevron_down", self.palette().text().color().name()).paint(
+            painter, QRect(center.x() - 8, center.y() - 8, 16, 16)
         )

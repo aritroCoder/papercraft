@@ -222,3 +222,30 @@ def test_escape_in_explore_preserves_open_reader_and_seed_row_toggles(
     qtbot.mouseClick(window.seed_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
     assert item.checkState() == Qt.CheckState.Unchecked
     assert item.data(Qt.ItemDataRole.UserRole) not in window.explore.seeds
+
+
+def test_reading_filters_do_not_hide_seeds_or_block_preview(
+    qtbot,
+    library,
+    tmp_path,
+    make_pdf,
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    tag = library.save_tag("Focus", "#3569ce")
+    library.set_paper_tags(window.all_papers[0].path, [tag.id])
+    window.reload_library()
+    window.filter_popup.set_tags(library.tags(), {tag.id})
+    window.populate()
+    assert window.paper_list.count() == 1
+    window.set_workspace("explore")
+    assert window.seed_list.count() == 2
+    assert not window.filter_button.isVisible()
+    assert not window.filter_summary.isVisible()
+    assert not window.tag_button.isVisible()
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("b")
+    window.explore.preview_button.click()
+    assert window.current.path.endswith("b.pdf")
+    assert not window.filter_popup.selected
+    assert window.filter_button.isVisible()
+    assert window.tag_button.isVisible()

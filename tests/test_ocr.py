@@ -1,4 +1,3 @@
-import json
 import os
 from contextlib import closing
 from threading import Event
@@ -169,10 +168,27 @@ def test_chat_waits_for_background_ocr(qtbot, library, scanned_pdf, tmp_path, mo
         return "Recovered research evidence about memory and retrieval."
 
     monkeypatch.setattr(ocr, "recognize", recognize)
-    monkeypatch.setattr(
-        "papercraft.chat.bedrock_reply",
-        lambda _connection, _secrets, body: (captured.append(body) or "Answer [p. 1].", {}),
-    )
+    from papercraft.paper_tools import paper_id
+
+    def converse(_connection, _secrets, _operation, body):
+        import copy
+
+        captured.append(copy.deepcopy(body))
+        if len(captured) == 1:
+            content = [
+                {
+                    "toolUse": {
+                        "toolUseId": "read1",
+                        "name": "read_paper",
+                        "input": {"paper_id": paper_id(str(scanned_pdf)), "page": 1},
+                    }
+                }
+            ]
+        else:
+            content = [{"text": "Answer from the recovered evidence."}]
+        return {"output": {"message": {"role": "assistant", "content": content}}}
+
+    monkeypatch.setattr("papercraft.paper_tools.aws_call", converse)
     window = open_window(qtbot, library, scanned_pdf, tmp_path)
     try:
         qtbot.waitUntil(started.is_set)
@@ -180,15 +196,13 @@ def test_chat_waits_for_background_ocr(qtbot, library, scanned_pdf, tmp_path, mo
         window.chat.composer.setPlainText("Explain this paper")
         window.chat.send()
         assert window.chat.job is not None
-        assert not captured
+        qtbot.waitUntil(lambda: len(captured) == 1)
         qtbot.waitUntil(lambda: "scanned" in window.reader.ocr_status.text())
         release.set()
         qtbot.waitUntil(lambda: window.chat.job is None)
-        source = json.loads(captured[0]["messages"][-1]["content"][0]["text"].split("\n", 1)[1])
-        assert source["paper_passages"] == [
-            {"page": 1, "text": "Recovered research evidence about memory and retrieval."}
-        ]
-        assert "local OCR" in window.chat_store.turns(str(scanned_pdf))[0]["context"]
+        result = captured[1]["messages"][-1]["content"][0]["toolResult"]["content"][0]["json"]
+        assert result["text"] == "Recovered research evidence about memory and retrieval."
+        assert window.chat_store.turns(str(scanned_pdf))[0]["sources"][0]["pages"] == [1]
     finally:
         release.set()
         qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
@@ -208,9 +222,7 @@ def test_switch_or_close_cancels_ocr(
         return "Cancelled content must not reach the new paper."
 
     monkeypatch.setattr(ocr, "recognize", recognize)
-    monkeypatch.setattr(
-        "papercraft.chat.bedrock_reply", lambda *_: pytest.fail("Cancelled chat reached Bedrock")
-    )
+    monkeypatch.setattr("papercraft.chat.paper_reply", lambda *_: ("", {}))
     window = open_window(qtbot, library, scanned_pdf, tmp_path)
     try:
         qtbot.waitUntil(started.is_set)
@@ -258,3 +270,26 @@ def test_unlock_restarts_preparation(qtbot, library, scanned_pdf, tmp_path, monk
     assert task.password == ""
     with library.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM paper_text").fetchone()[0] == 0
+
+
+def test_preparation_preserves_large_cached_pages_and_all_document_pages(library, tmp_path):
+    path = str(tmp_path / "long.pdf")
+    with PdfWriter() as writer:
+        for _ in range(2001):
+            writer.add_blank_page(width=100, height=100)
+        writer.write(path)
+    large_text = "evidence " * 230_000
+    stamp = ocr.fingerprint(path)
+    with library.connect() as db:
+        db.executemany(
+            "INSERT INTO paper_text VALUES (?,?,?,?,?)",
+            [
+                (path, stamp, i, large_text if i == 0 else "Last page evidence", 0)
+                for i in range(2001)
+            ],
+        )
+    result = ocr.prepare_text(library, path, "", Event())
+    assert len(result.pages) == 2001
+    assert result.pages[0] == large_text
+    assert result.pages[-1] == "Last page evidence"
+    assert not result.limited

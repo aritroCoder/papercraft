@@ -9,6 +9,11 @@ PATHS = {
     '<rect x="17" y="2" width="5" height="6" rx="1"/>'
     '<rect x="17" y="16" width="5" height="6" rx="1"/>'
     '<path d="M7 12h5V5h5M12 12v7h5"/>',
+    "chevron_up": '<path d="m6 15 6-6 6 6"/>',
+    "chevron_down": '<path d="m6 9 6 6 6-6"/>',
+    "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    "file": '<path d="M14 3H5v18h14V8zM14 3v5h5"/>',
+    "send_up": '<path d="M12 19V5m-6 6 6-6 6 6"/>',
     "minimize": '<path d="M5 12h14"/>',
     "maximize": '<rect x="5" y="5" width="14" height="14" rx="1"/>',
     "restore": '<path d="M9 5V3h12v12h-2"/><rect x="3" y="9" width="12" height="12" rx="1"/>',
@@ -26,6 +31,8 @@ PATHS = {
     "folder": '<path d="M3 7V4h6l3 3h9v13H3z"/>',
     "panel": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     "bookmark": '<path d="M6 3h12v19l-6-4-6 4z"/>',
+    "filter": '<path d="M4 6h16M7 12h10M10 18h4"/>',
+    "tag": '<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1"/>',
     "left": '<path d="m14 6-6 6 6 6"/>',
     "right": '<path d="m10 6 6 6-6 6"/>',
     "refresh": '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',

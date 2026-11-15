@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.ai import ChatError, Connection, Job, bedrock_reply, discover_models
+from papercraft.connector_settings import ConnectorSettings
+from papercraft.tags import TagSettings
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox as QComboBox
 from papercraft.widgets import DoubleSpinBox as QDoubleSpinBox
@@ -42,6 +44,7 @@ def plain_label(text):
 
 class ConnectionSettings(QWidget):
     changed = Signal()
+    tags_changed = Signal()
     finished = Signal(int)
 
     def __init__(self, store, parent=None, page="connections"):
@@ -73,11 +76,20 @@ class ConnectionSettings(QWidget):
         nav_layout.addSpacing(16)
         self.appearance_button = QPushButton("Appearance", objectName="settingsNavButton")
         self.connections_button = QPushButton("AI connections", objectName="settingsNavButton")
-        for button in (self.appearance_button, self.connections_button):
+        self.connectors_button = QPushButton("Connectors", objectName="settingsNavButton")
+        self.tags_button = QPushButton("Tags", objectName="settingsNavButton")
+        for button in (
+            self.appearance_button,
+            self.connections_button,
+            self.connectors_button,
+            self.tags_button,
+        ):
             button.setCheckable(True)
             nav_layout.addWidget(button)
         self.appearance_button.clicked.connect(lambda: self.show_page("appearance"))
         self.connections_button.clicked.connect(lambda: self.show_page("connections"))
+        self.connectors_button.clicked.connect(lambda: self.show_page("connectors"))
+        self.tags_button.clicked.connect(lambda: self.show_page("tags"))
         body.addWidget(nav)
         self.pages = QStackedWidget()
         body.addWidget(self.pages, 1)
@@ -169,9 +181,12 @@ class ConnectionSettings(QWidget):
                 "deployment; access and availability depend on your account and region."
             )
         )
-        self.scope = QComboBox()
-        self.scope.addItems(["Relevant passages", "Whole paper", "Selection only"])
-        form.addRow("Default context", self.scope)
+        form.addRow(
+            plain_label(
+                "Selected papers are available through reading tools. Choose a model with "
+                "Bedrock Converse tool-use support."
+            )
+        )
         self.advanced_button = QToolButton()
         self.advanced_button.setText("Advanced settings")
         self.advanced_button.setCheckable(True)
@@ -224,6 +239,14 @@ class ConnectionSettings(QWidget):
             lambda index: self.max_tokens.setVisible(index == 1)
         )
         advanced_form.addRow("Max output tokens", max_tokens_row)
+        self.max_iterations = QSpinBox()
+        self.max_iterations.setRange(1, 2_147_483_647)
+        self.max_iterations.setAccessibleName("Max iterations")
+        self.max_iterations.setToolTip(
+            "Maximum model requests per answer, including the final response. "
+            "Each iteration can request any number of parallel paper tools. Default: 20."
+        )
+        advanced_form.addRow("Max iterations", self.max_iterations)
         self.additional = QPlainTextEdit()
         self.additional.setMinimumHeight(75)
         self.additional.setMaximumHeight(130)
@@ -257,6 +280,20 @@ class ConnectionSettings(QWidget):
         self.form = form
         self.refresh()
         self.build_appearance()
+        self.tags_page = TagSettings(store.library)
+        self.tags_page.changed.connect(self.tags_changed)
+        self.pages.addWidget(self.tags_page.scroll_page())
+        self.connectors_page = ConnectorSettings(store.connectors)
+        self.connectors_page.changed.connect(self.changed)
+        self.connectors_sidebar = QWidget()
+        connector_nav = QVBoxLayout(self.connectors_sidebar)
+        connector_nav.setContentsMargins(0, 12, 0, 0)
+        connector_heading = plain_label("CONNECTORS")
+        connector_heading.setObjectName("sectionLabel")
+        connector_nav.addWidget(connector_heading)
+        connector_nav.addWidget(self.connectors_page.categories)
+        nav_layout.insertWidget(nav_layout.indexOf(self.nav_spacer), self.connectors_sidebar, 1)
+        self.pages.addWidget(self.connectors_page.scroll_page())
         self.show_page(page)
         self.refresh_theme()
 
@@ -288,11 +325,17 @@ class ConnectionSettings(QWidget):
 
     def show_page(self, page):
         appearance = page == "appearance"
-        self.pages.setCurrentIndex(1 if appearance else 0)
+        connections = page not in {"appearance", "tags", "connectors"}
+        self.pages.setCurrentIndex({"appearance": 1, "tags": 2, "connectors": 3}.get(page, 0))
         self.appearance_button.setChecked(appearance)
-        self.connections_button.setChecked(not appearance)
-        self.connections_sidebar.setVisible(not appearance)
-        self.nav_spacer.setVisible(appearance)
+        self.connections_button.setChecked(connections)
+        self.tags_button.setChecked(page == "tags")
+        self.connectors_button.setChecked(page == "connectors")
+        self.connections_sidebar.setVisible(connections)
+        self.connectors_sidebar.setVisible(page == "connectors")
+        self.nav_spacer.setVisible(not connections and page != "connectors")
+        if page == "tags":
+            self.tags_page.refresh()
 
     def select_theme(self, name):
         parent = self.host
@@ -335,7 +378,6 @@ class ConnectionSettings(QWidget):
         self.auth.setCurrentIndex(self.auth.findData(connection.auth))
         self.profile.setText(connection.profile)
         self.model.setCurrentText(connection.model)
-        self.scope.setCurrentText(connection.scope)
         self.temperature.setValue(
             connection.temperature if connection.temperature is not None else 0.5
         )
@@ -346,6 +388,7 @@ class ConnectionSettings(QWidget):
         )
         self.max_tokens_mode.setCurrentIndex(0 if connection.max_tokens is None else 1)
         self.max_tokens.setVisible(connection.max_tokens is not None)
+        self.max_iterations.setValue(connection.max_iterations)
         self.additional.setPlainText(connection.additional)
         self.loaded_secrets = {}
         credential_error = ""
@@ -387,7 +430,6 @@ class ConnectionSettings(QWidget):
             auth=self.auth.currentData(),
             profile=self.profile.text(),
             model=self.model.currentText(),
-            scope=self.scope.currentText(),
             temperature=(
                 self.temperature.value()
                 if self.temperature_mode.currentData() == "custom"
@@ -396,6 +438,7 @@ class ConnectionSettings(QWidget):
             max_tokens=(
                 self.max_tokens.value() if self.max_tokens_mode.currentData() == "custom" else None
             ),
+            max_iterations=self.max_iterations.value(),
             additional=self.additional.toPlainText(),
             session_only=self.session_only.isChecked() and self.auth.currentData() != "profile",
         )

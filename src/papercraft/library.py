@@ -1,9 +1,17 @@
 """SQLite persistence. Each operation owns its connection, including worker calls."""
 
+import re
 import sqlite3
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Tag:
+    id: int
+    name: str
+    color: str
 
 
 @dataclass(frozen=True)
@@ -21,6 +29,7 @@ class Paper:
     bookmarked: bool = False
     notes: str = ""
     page: int = 0
+    tags: tuple[Tag, ...] = ()
 
 
 class Library:
@@ -58,7 +67,19 @@ class Library:
                     ocr INTEGER NOT NULL,
                     PRIMARY KEY (path, page)
                 );
-                PRAGMA user_version=1;
+                CREATE TABLE IF NOT EXISTS tags (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    name_key TEXT NOT NULL UNIQUE,
+                    color TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS paper_tags (
+                    path TEXT NOT NULL REFERENCES papers(path) ON DELETE CASCADE,
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    PRIMARY KEY (path, tag_id)
+                );
+                CREATE INDEX IF NOT EXISTS paper_tags_by_tag ON paper_tags(tag_id);
+                PRAGMA user_version=2;
             """)
 
     @contextmanager
@@ -75,7 +96,16 @@ class Library:
     def get(self, path: str) -> Paper | None:
         with self.connect() as db:
             row = db.execute("SELECT * FROM papers WHERE path=?", (path,)).fetchone()
-        return Paper(**dict(row)) if row else None
+            tags = (
+                db.execute(
+                    "SELECT t.id,t.name,t.color FROM tags t JOIN paper_tags pt ON t.id=pt.tag_id "
+                    "WHERE pt.path=? ORDER BY t.name_key",
+                    (path,),
+                ).fetchall()
+                if row
+                else []
+            )
+        return Paper(**dict(row), tags=tuple(Tag(**dict(t)) for t in tags)) if row else None
 
     def papers(self, root: str) -> list[Paper]:
         with self.connect() as db:
@@ -86,7 +116,73 @@ class Library:
             """,
                 (root,),
             ).fetchall()
-        return [Paper(**dict(row)) for row in rows]
+            tagged = db.execute(
+                "SELECT pt.path,t.id,t.name,t.color FROM tags t "
+                "JOIN paper_tags pt ON t.id=pt.tag_id "
+                "JOIN library_files f ON f.path=pt.path "
+                "WHERE f.root=? ORDER BY t.name_key",
+                (root,),
+            ).fetchall()
+        assignments: dict[str, list[Tag]] = {}
+        for item in tagged:
+            assignments.setdefault(item["path"], []).append(
+                Tag(item["id"], item["name"], item["color"])
+            )
+        return [Paper(**dict(row), tags=tuple(assignments.get(row["path"], ()))) for row in rows]
+
+    def tags(self) -> list[Tag]:
+        with self.connect() as db:
+            rows = db.execute("SELECT id,name,color FROM tags ORDER BY name_key").fetchall()
+        return [Tag(**dict(row)) for row in rows]
+
+    def save_tag(self, name: str, color: str, tag_id: int | None = None) -> Tag:
+        name = name.strip()
+        if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
+            raise ValueError("Use a tag name of 1–80 characters without line breaks.")
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise ValueError("Choose a color in #RRGGBB format.")
+        color = color.lower()
+        with self.connect() as db:
+            try:
+                if tag_id is None:
+                    result = db.execute(
+                        "INSERT INTO tags(name,name_key,color) VALUES (?,?,?)",
+                        (name, name.casefold(), color),
+                    )
+                    tag_id = result.lastrowid
+                else:
+                    result = db.execute(
+                        "UPDATE tags SET name=?,name_key=?,color=? WHERE id=?",
+                        (name, name.casefold(), color, tag_id),
+                    )
+                    if not result.rowcount:
+                        raise ValueError("This tag no longer exists.")
+            except sqlite3.IntegrityError as error:
+                raise ValueError("A tag with this name already exists.") from error
+        return Tag(tag_id, name, color)
+
+    def delete_tag(self, tag_id: int):
+        with self.connect() as db:
+            db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
+
+    def tag_usage(self) -> dict[int, int]:
+        with self.connect() as db:
+            rows = db.execute("SELECT tag_id,COUNT(*) FROM paper_tags GROUP BY tag_id").fetchall()
+        return dict(rows)
+
+    def set_paper_tags(self, path: str, tag_ids):
+        # One transaction: a stale tag ID must not discard existing assignments.
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM papers WHERE path=?", (path,)).fetchone():
+                raise ValueError("This paper is no longer in the library.")
+            db.execute("DELETE FROM paper_tags WHERE path=?", (path,))
+            try:
+                db.executemany(
+                    "INSERT INTO paper_tags(path,tag_id) VALUES (?,?)",
+                    [(path, tag_id) for tag_id in set(tag_ids)],
+                )
+            except sqlite3.IntegrityError as error:
+                raise ValueError("One of these tags no longer exists.") from error
 
     def upsert(self, root: str, paper: Paper, *, connection=None):
         # Imports can register the DOI and PDF in one transaction. Other callers

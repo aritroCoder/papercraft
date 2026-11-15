@@ -1,5 +1,14 @@
 # Papercraft design previews
 
+## Paper sources in the composer
+
+[paper-sources.html](paper-sources.html) preserves the initial interactive exploration
+for the source picker. The native UI has since been refined to a compact
+Cursor-style composer and menu, with single-line paper rows and no Done button.
+The exploration includes all five themes, default/empty selection,
+the upward multi-select checklist, selected passages, tool activity, citations,
+and read failures. Responses and tool calls in this preview are simulated.
+
 ## Paper chat and AI settings
 
 Open [paper-chat.html](paper-chat.html) directly in a browser. This self-contained

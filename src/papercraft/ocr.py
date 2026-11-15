@@ -1,4 +1,4 @@
-"""Offline, bounded PDF text preparation with a small CPU OCR model.
+"""Offline PDF text preparation with a small CPU OCR model.
 
 Only the worker touches PDFium and the OCR engine. Page text is cached locally;
 PDF files are never modified. Encrypted documents are kept in memory only.
@@ -17,9 +17,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from papercraft.ai import ChatError
 
-MAX_CHARACTERS = 2_000_000
-MAX_PAGES = 2000
-CACHE_VERSION = "rapidocr-3.10-v6-small-1"
+CACHE_VERSION = "rapidocr-3.10-v6-small-2"
 _pdf_lock = Lock()  # PDFium requires serialization, even across separate documents.
 _engine = None
 
@@ -173,20 +171,16 @@ def prepare_text(library, path, password, cancelled, progress=lambda _message: N
                             "SELECT * FROM paper_text WHERE path=? AND fingerprint=?", (path, stamp)
                         )
                     }
-            pages, total, ocr_pages = [], 0, 0
-            limited = len(document) > MAX_PAGES
-            for number in range(min(len(document), MAX_PAGES)):
+            pages, ocr_pages = [], 0
+            for number in range(len(document)):
                 check_cancelled(cancelled)
-                remaining = MAX_CHARACTERS - total
                 if number in cached:
                     text, used_ocr = cached[number]["text"], cached[number]["ocr"]
                 else:
                     progress(f"Preparing paper text · page {number + 1} of {len(document)}")
                     with closing(document[number]) as page:
                         with closing(page.get_textpage()) as text_page:
-                            text = text_page.get_text_range(
-                                0, min(text_page.count_chars(), MAX_CHARACTERS)
-                            ).strip()
+                            text = text_page.get_text_range(0, text_page.count_chars()).strip()
                         used_ocr = False
                         if not usable_text(text):
                             check_cancelled(cancelled)
@@ -204,7 +198,6 @@ def prepare_text(library, path, password, cancelled, progress=lambda _message: N
                                 text, used_ocr = recovered, True
                     if fingerprint(path) != stamp:
                         raise ChatError("This PDF changed during text recognition. Reopen it.")
-                    text = text[:MAX_CHARACTERS]
                     if not encrypted:
                         with library.connect() as db:
                             db.execute(
@@ -212,15 +205,11 @@ def prepare_text(library, path, password, cancelled, progress=lambda _message: N
                                 (path, stamp, number, text, int(used_ocr)),
                             )
                 ocr_pages += int(used_ocr)
-                pages.append(text[:remaining])
-                total += len(pages[-1])
-                if len(text) > remaining or total >= MAX_CHARACTERS:
-                    limited = True
-                    break
+                pages.append(text)
             check_cancelled(cancelled)
             if fingerprint(path) != stamp:
                 raise ChatError("This PDF changed during text recognition. Reopen it.")
-            return PaperText(pages, ocr_pages, limited)
+            return PaperText(pages, ocr_pages)
     finally:
         if source is not None:
             source.close()

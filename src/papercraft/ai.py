@@ -1,4 +1,4 @@
-"""Paper-grounded Bedrock conversations; no model tools or arbitrary URL requests."""
+"""Bedrock connections, bounded conversation history and background jobs."""
 
 import json
 import re
@@ -32,11 +32,14 @@ class Connection:
     model: str = ""
     temperature: float | None = None
     max_tokens: int | None = None
+    max_iterations: int = 20
     additional: str = "{}"
-    scope: str = "Relevant passages"
+    scope: str = "Relevant passages"  # Retained for old saved connections; chat uses tools.
     session_only: bool = False
 
     def validate(self, require_model=True):
+        if type(self.max_iterations) is not int or self.max_iterations < 1:
+            raise ChatError("Max iterations must be a positive integer.")
         self.name = self.name.strip()
         self.model = self.model.strip()
         self.region = self.region.strip()
@@ -122,9 +125,12 @@ class Vault:
 
 class ChatStore:
     def __init__(self, library: Library, vault=None):
+        from papercraft.connectors import ConnectorStore
+
         self.library = library
         self.vault = vault if vault is not None else Vault()
         self.session_secrets = {}
+        self.connectors = ConnectorStore(library, self.vault)
         with library.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS ai_connections (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -132,6 +138,9 @@ class ChatStore:
                     id INTEGER PRIMARY KEY, paper TEXT NOT NULL, data TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS chat_paper ON chat_turns(paper, id);
+                CREATE TABLE IF NOT EXISTS chat_sources (
+                    conversation TEXT PRIMARY KEY, paths TEXT NOT NULL
+                );
             """)
 
     def connections(self):
@@ -193,6 +202,20 @@ class ChatStore:
     def append(self, paper, turn):
         with self.library.connect() as db:
             db.execute("INSERT INTO chat_turns(paper,data) VALUES (?,?)", (paper, json.dumps(turn)))
+
+    def sources(self, conversation):
+        with self.library.connect() as db:
+            row = db.execute(
+                "SELECT paths FROM chat_sources WHERE conversation=?", (conversation,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_sources(self, conversation, paths):
+        with self.library.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO chat_sources VALUES (?,?)",
+                (conversation, json.dumps(sorted(paths))),
+            )
 
     def clear(self, paper):
         with self.library.connect() as db:
@@ -466,6 +489,11 @@ def bedrock_reply(connection, secrets, body):
 def service_error(code, message=""):
     # Inspect known error patterns, but never display server text or submitted data.
     if code in {"400", "ValidationException"} and isinstance(message, str):
+        if "tool" in message.lower():
+            return ChatError(
+                "This model rejected paper tools. Choose a Bedrock Converse model with tool-use "
+                "support and check its parameters in Settings."
+            )
         if "inference profile" in message.lower():
             return ChatError(
                 "This model requires an inference profile. In Model / deployment, select "
@@ -494,6 +522,7 @@ def service_error(code, message=""):
 
 class JobSignals(QObject):
     done = Signal(object, object)  # result, safe error string
+    progress = Signal(object)
 
 
 class Job(QRunnable):
