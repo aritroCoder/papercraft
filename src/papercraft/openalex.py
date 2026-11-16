@@ -39,6 +39,17 @@ def normalize_work(record):
     year = record.get("publication_year")
     biblio = record.get("biblio") or {}
     location = record.get("primary_location") or {}
+    open_locations = [record.get("best_oa_location") or {}, *(record.get("locations") or [])]
+    preview_url = next(
+        (
+            place["pdf_url"]
+            for place in open_locations
+            if place.get("is_oa") is True
+            and place.get("pdf_url")
+            and str(place["pdf_url"]).startswith(("https://", "http://"))
+        ),
+        "",
+    )
     return {
         "DOI": doi,
         "title": [record["title"]],
@@ -55,5 +66,7 @@ def normalize_work(record):
         "page": biblio.get("first_page"),
         "_openalex_id": identity,
         "_registry": "OpenAlex",
+        "_preview_url": preview_url,
+        "_landing_url": location.get("landing_page_url") or record.get("id", ""),
         # Do not infer a licensed downloadable PDF from an OA landing-page URL.
     }

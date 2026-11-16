@@ -173,8 +173,13 @@ distance from any selected seed.
    in a column to clear the selection. Scrolling one level does not move the others. Discovery
    notices can be dismissed with their × button to free up vertical space; build
    status is available in the Build/Rebuild button tooltip.
-4. **Preview** shows the full metadata of a discovered reference. For local
-   papers, **Preview in Reading** returns to the existing paper overview.
+4. **Preview** opens a discovered paper in a native PDF reader with page navigation,
+   zoom, and text search, alongside an **Abstract and details** tab. It tries available
+   PDF sources and caches validated downloads outside the library folder, so
+   previewing does not add a seed. If a readable online copy cannot be found, use
+   **Choose local PDF…** or **Open paper page**. Downloads can be cancelled.
+   **Add as seed** can copy the previewed PDF into your folder when you want to keep
+   it. For local papers, **Preview in Reading** opens the full PDF directly.
 5. **Add as seed** downloads a PDF when Crossref supplies a PDF link and an
    explicit Creative Commons license. Otherwise it opens a local PDF picker.
    **Choose local PDF…** remains available when a download source exists but

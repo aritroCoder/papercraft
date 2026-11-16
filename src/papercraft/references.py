@@ -85,6 +85,8 @@ class ReferencePaper:
     needs_doi: bool = False
     source: str = ""
     openalex_id: str = ""
+    preview_url: str = ""
+    landing_url: str = ""
 
 
 @dataclass
@@ -422,7 +424,7 @@ class CrossrefClient:
             return item
         merged = {**item, "_openalex_checked": True, "_openalex_id": extra["_openalex_id"]}
         added = False
-        for attribute in ("abstract", "reference"):
+        for attribute in ("abstract", "reference", "_preview_url", "_landing_url"):
             if not merged.get(attribute) and extra.get(attribute):
                 merged[attribute] = extra[attribute]
                 added = True
@@ -471,7 +473,7 @@ class CrossrefClient:
                     "_openalex_checked": True,
                 }
                 added = False
-                for attribute in ("abstract", "reference"):
+                for attribute in ("abstract", "reference", "_preview_url", "_landing_url"):
                     if not merged.get(attribute) and item.get(attribute):
                         merged[attribute] = item[attribute]
                         added = True
@@ -815,6 +817,16 @@ def parse_work(item: dict) -> ReferencePaper:
         pdf_url,
         source=item.get("_registry", "Crossref"),
         openalex_id=identifier,
+        preview_url=item.get("_preview_url")
+        or next(
+            (
+                link.get("URL", "")
+                for link in item.get("link", [])
+                if link.get("content-type") == "application/pdf"
+            ),
+            "",
+        ),
+        landing_url=item.get("_landing_url") or ("https://doi.org/" + doi if doi else ""),
     )
 
 

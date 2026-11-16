@@ -32,6 +32,7 @@ class SelectablePdfView(QPdfView):
         self.future = []
         self.tool = "select"
         self.editable = False
+        self.allow_chat = True
         self.pen_color = "#3569ce"
         self.highlight_color = "#f4d958"
         self.pen_width = 2
@@ -363,7 +364,7 @@ class SelectablePdfView(QPdfView):
         return self.selection.text() if self.selection and self.selection.isValid() else ""
 
     def attach_selection(self):
-        if self.selected_text():
+        if self.allow_chat and self.selected_text():
             self.add_to_chat.emit(self.selected_text(), self.selection_page + 1)
 
     def contextMenuEvent(self, event):
@@ -374,9 +375,10 @@ class SelectablePdfView(QPdfView):
         highlight = menu.addAction("Highlight")
         highlight.setEnabled(self.editable and bool(self.selected_text()))
         highlight.triggered.connect(self.highlight_selection)
-        add = menu.addAction("Add to chat")
-        add.setEnabled(bool(self.selected_text()))
-        add.triggered.connect(self.attach_selection)
+        if self.allow_chat:
+            add = menu.addAction("Add to chat")
+            add.setEnabled(bool(self.selected_text()))
+            add.triggered.connect(self.attach_selection)
         menu.exec(event.globalPos())
 
     def viewportEvent(self, event):

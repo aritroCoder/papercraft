@@ -723,7 +723,7 @@ class MainWindow(QMainWindow):
         self.filter_popup.clear()
         self.populate(preferred=path)
         if self.current and self.current.path == path:
-            self.show_abstract()
+            self.read_paper()
 
     def update_sheet_width(self):
         available = max(240, self.overview.viewport().width() - 64)

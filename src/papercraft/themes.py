@@ -238,6 +238,13 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QPushButton#exploreNoticeClose:hover {{ background: {t.paper}; }}
         QScrollArea#exploreInspector, QScrollArea#exploreInspector > QWidget > QWidget {{
             background: {t.paper}; border-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs::pane {{ background: {t.background};
+            border: 1px solid {t.line}; border-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs QTabBar::tab {{ background: {t.background};
+            color: {t.muted}; padding: 7px 12px; border: 1px solid {t.line};
+            border-top-left-radius: {t.radius}px; border-top-right-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs QTabBar::tab:selected {{ background: {t.paper};
+            color: {t.accent}; border-bottom-color: {t.paper}; }}
         QWidget#referenceView {{ background: {t.background}; border: none; }}
         QFrame#referenceColumn {{ background: {soft}; border: none;
             border-radius: {t.radius}px; }}

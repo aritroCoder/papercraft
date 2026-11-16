@@ -6,7 +6,6 @@ from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from papercraft.icons import icon
 from papercraft.paper_import import import_seed
+from papercraft.paper_preview import PaperPreview
 from papercraft.reference_maps import library_fingerprint
 from papercraft.reference_view import ReferenceView
 from papercraft.references import (
@@ -523,48 +523,25 @@ class ExplorePanel(QWidget):
         if paper.local_paths:
             self.reading_requested.emit(paper.local_paths[0])
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Paper preview")
-        dialog.resize(660, 570)
-        layout = QVBoxLayout(dialog)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QWidget()
-        content = QVBoxLayout(body)
-        content.addWidget(text_label(paper.title, "explorePaperTitle"))
-        content.addWidget(text_label(" · ".join(filter(None, [paper.authors, paper.year]))))
-        content.addWidget(text_label(paper.doi, "exploreMuted"))
-        abstract = ChatText()
-        abstract.setAccessibleName("Paper abstract")
-        abstract.setText(paper.abstract or "No abstract available from the metadata sources.")
-        content.addWidget(abstract)
-        content.addWidget(text_label(paper.detail, "exploreMuted"))
-        content.addStretch()
-        scroll.setWidget(body)
-        layout.addWidget(scroll, 1)
-        layout.addWidget(
-            text_label(
-                "Metadata preview · add a PDF as a seed to read and chat with it.", "exploreMuted"
-            )
+        dialog = PaperPreview(
+            paper,
+            self.store,
+            self.theme,
+            self,
+            can_add=self.job is None and not self.indexing and bool(self.root),
         )
-        row = QHBoxLayout()
-        add = QPushButton("Add as seed", objectName="primary")
-        add.setEnabled(self.job is None and not self.indexing)
-        add.clicked.connect(lambda: (dialog.accept(), self.add_seed(identity=paper.id)))
-        row.addWidget(add)
-        close = QPushButton("Close")
-        close.clicked.connect(dialog.accept)
-        row.addWidget(close)
-        layout.addLayout(row)
+        dialog.add_requested.connect(
+            lambda path: self.add_seed(identity=paper.id, source=Path(path) if path else None)
+        )
         dialog.exec()
+        dialog.reader.close_document(force=True)
         dialog.deleteLater()
 
-    def add_seed(self, checked=False, *, local=False, identity=None):
+    def add_seed(self, checked=False, *, local=False, identity=None, source=None):
         paper = self.graph.nodes.get(identity or self.selected)
         if not paper or paper.local_paths or self.job or self.indexing or not self.root:
             return
-        source = None
-        if local or not paper.pdf_url:
+        if source is None and (local or not paper.pdf_url):
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 f"Choose the PDF for {paper.title}",

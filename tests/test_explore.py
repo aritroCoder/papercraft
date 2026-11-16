@@ -144,7 +144,7 @@ def test_local_preview_returns_to_existing_reading_workspace(qtbot, library, tmp
     window.explore.preview_button.click()
     assert window.workspace_mode == "reading"
     assert window.current.path.endswith("b.pdf")
-    assert window.stack.currentWidget() is window.overview
+    assert window.stack.currentWidget() is window.reader
 
 
 def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
