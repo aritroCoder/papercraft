@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ class Paper:
     notes: str = ""
     page: int = 0
     tags: tuple[Tag, ...] = ()
+    doi: str = ""
 
 
 class Library:
@@ -79,8 +81,15 @@ class Library:
                     PRIMARY KEY (path, tag_id)
                 );
                 CREATE INDEX IF NOT EXISTS paper_tags_by_tag ON paper_tags(tag_id);
-                PRAGMA user_version=2;
+                CREATE TABLE IF NOT EXISTS metadata_checks (
+                    path TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    retry_at REAL NOT NULL
+                );
             """)
+            if "doi" not in {row[1] for row in db.execute("PRAGMA table_info(papers)")}:
+                db.execute("ALTER TABLE papers ADD COLUMN doi TEXT NOT NULL DEFAULT ''")
+            db.execute("PRAGMA user_version=3")
 
     @contextmanager
     def connect(self):
@@ -192,12 +201,13 @@ class Library:
             db.execute(
                 """
                 INSERT INTO papers
-                    (path,title,authors,year,abstract,pages,size,mtime_ns,status,detail)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                    (path,title,authors,year,abstract,pages,size,mtime_ns,status,detail,doi)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(path) DO UPDATE SET
                     title=excluded.title,authors=excluded.authors,year=excluded.year,
                     abstract=excluded.abstract,pages=excluded.pages,size=excluded.size,
-                    mtime_ns=excluded.mtime_ns,status=excluded.status,detail=excluded.detail
+                    mtime_ns=excluded.mtime_ns,status=excluded.status,detail=excluded.detail,
+                    doi=excluded.doi
             """,
                 (
                     paper.path,
@@ -210,9 +220,43 @@ class Library:
                     paper.mtime_ns,
                     paper.status,
                     paper.detail,
+                    paper.doi,
                 ),
             )
             db.execute("INSERT OR IGNORE INTO library_files VALUES (?,?)", (root, paper.path))
+            db.execute("DELETE FROM metadata_checks WHERE path=?", (paper.path,))
+
+    def metadata_due(self, path: str, stamp: str) -> bool:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT fingerprint,retry_at FROM metadata_checks WHERE path=?", (path,)
+            ).fetchone()
+        return not row or row["fingerprint"] != stamp or row["retry_at"] <= time.time()
+
+    def save_metadata(self, paper: Paper, stamp: str, retry_after=86400):
+        """Update bibliographic fields without touching reader state or folder membership."""
+        with self.connect() as db:
+            result = db.execute(
+                "UPDATE papers SET title=?,authors=?,year=?,abstract=?,doi=?,status=?,detail=? "
+                "WHERE path=? AND size=? AND mtime_ns=?",
+                (
+                    paper.title,
+                    paper.authors,
+                    paper.year,
+                    paper.abstract,
+                    paper.doi,
+                    paper.status,
+                    paper.detail,
+                    paper.path,
+                    paper.size,
+                    paper.mtime_ns,
+                ),
+            )
+            if result.rowcount:
+                db.execute(
+                    "INSERT OR REPLACE INTO metadata_checks VALUES (?,?,?)",
+                    (paper.path, stamp, time.time() + retry_after),
+                )
 
     def attach(self, root: str, path: str):
         with self.connect() as db:
