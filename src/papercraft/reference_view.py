@@ -157,6 +157,11 @@ class LevelColumn(QFrame):
             )
             content.addWidget(card)
             self.cards[paper.id] = card
+        if not papers:
+            empty = QLabel("No papers at this level yet.")
+            empty.setObjectName("exploreMuted")
+            empty.setWordWrap(True)
+            content.addWidget(empty)
         content.addStretch(1)
         self.scroll.setWidget(body)
         layout.addWidget(self.scroll, 1)
@@ -209,6 +214,7 @@ class ReferenceView(QWidget):
         self.selected = self.connection_selection = ""
         self.generation = 0
         self._rendered_nodes, self._rendered_levels, self._rendered_edges = {}, {}, set()
+        self._rendered_depth = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.scroll = QScrollArea()
@@ -234,6 +240,7 @@ class ReferenceView(QWidget):
             and graph.nodes == self._rendered_nodes
             and graph.levels == self._rendered_levels
             and graph.edges == self._rendered_edges
+            and graph.depth == self._rendered_depth
         ):
             # Status updates and theme changes do not recreate hundreds of card widgets.
             self.graph = graph
@@ -257,6 +264,7 @@ class ReferenceView(QWidget):
         self._rendered_nodes = dict(graph.nodes)
         self._rendered_levels = dict(graph.levels)
         self._rendered_edges = set(graph.edges)
+        self._rendered_depth = graph.depth
         while self.row.count():
             item = self.row.takeAt(0)
             if item.widget():
@@ -266,7 +274,7 @@ class ReferenceView(QWidget):
         parents = {}
         for source, target in graph.edges:
             parents.setdefault(target, []).append(source)
-        for level in sorted(set(graph.levels.values())):
+        for level in range(graph.depth + 1) if graph.nodes else ():
             papers = [p for p in graph.nodes.values() if graph.levels[p.id] == level]
             papers.sort(key=lambda paper: (-len(parents.get(paper.id, ())), paper.title.casefold()))
             column = LevelColumn(level, papers, parents, self.theme, self)

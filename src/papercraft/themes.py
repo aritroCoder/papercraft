@@ -230,13 +230,21 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             }}
 
         QWidget#explorePanel {{ background: {t.background}; color: {t.ink}; }}
-        QLabel#exploreTitle {{ font: 29px "{family}"; color: {t.ink}; }}
         QLabel#explorePaperTitle {{ font: 22px "{family}"; color: {t.ink}; }}
         QLabel#exploreMuted {{ color: {t.muted}; font-size: 11px; }}
-        QLabel#exploreNotice {{ background: {soft}; color: {t.ink};
-            padding: 8px; border-radius: {t.radius}px; font-size: 11px; }}
+        QWidget#exploreNoticeBanner {{ background: {soft}; border-radius: {t.radius}px; }}
+        QLabel#exploreNoticeText {{ color: {t.ink}; font-size: 11px; }}
+        QPushButton#exploreNoticeClose {{ background: transparent; border: none; padding: 3px; }}
+        QPushButton#exploreNoticeClose:hover {{ background: {t.paper}; }}
         QScrollArea#exploreInspector, QScrollArea#exploreInspector > QWidget > QWidget {{
             background: {t.paper}; border-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs::pane {{ background: {t.background};
+            border: 1px solid {t.line}; border-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs QTabBar::tab {{ background: {t.background};
+            color: {t.muted}; padding: 7px 12px; border: 1px solid {t.line};
+            border-top-left-radius: {t.radius}px; border-top-right-radius: {t.radius}px; }}
+        QTabWidget#paperPreviewTabs QTabBar::tab:selected {{ background: {t.paper};
+            color: {t.accent}; border-bottom-color: {t.paper}; }}
         QWidget#referenceView {{ background: {t.background}; border: none; }}
         QFrame#referenceColumn {{ background: {soft}; border: none;
             border-radius: {t.radius}px; }}
@@ -404,6 +412,10 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
             background: transparent; }}
         QSplitter::handle {{ background: {t.line}; width: 1px; }}
+        QSplitter#exploreSplitter::handle:horizontal {{
+            background: transparent; border-left: 1px solid {t.line}; width: 6px; }}
+        QSplitter#exploreSplitter::handle:horizontal:hover {{
+            background: {soft}; border-left-color: {t.accent}; }}
         QStatusBar {{ background: {t.background}; color: {t.muted}; font-size: 11px; }}
         QProgressBar {{ border: none; background: {t.line}; height: 3px; max-height: 3px; }}
         QProgressBar::chunk {{ background: {t.accent}; }}

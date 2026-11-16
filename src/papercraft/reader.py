@@ -71,8 +71,9 @@ class Reader(QWidget):
     annotations_saved = Signal(str)
     save_finished = Signal(bool)
 
-    def __init__(self, parent=None, recovery_directory=None):
+    def __init__(self, parent=None, recovery_directory=None, *, read_only=False):
         super().__init__(parent)
+        self.read_only = read_only
         self.path = ""
         self.start_page = 0
         self.annotation_document = None
@@ -89,6 +90,7 @@ class Reader(QWidget):
         self.recovery_timer.timeout.connect(self.save_recovery)
         self.document = QPdfDocument(self)
         self.view = SelectablePdfView(self)
+        self.view.allow_chat = not read_only
         self.view.add_to_chat.connect(self.quote_selected)
         self.view.setFrameShape(QFrame.Shape.NoFrame)
         self.view.setDocumentMargins(QMargins(24, 24, 24, 24))
@@ -199,6 +201,10 @@ class Reader(QWidget):
         row.addWidget(self.add_quote)
         layout.addWidget(self.search_panel)
         layout.addWidget(self.view, 1)
+        if self.read_only:
+            self.annotation_toolbar.hide()
+            self.annotation_status.hide()
+            self.add_quote.hide()
         self.document.statusChanged.connect(self.document_status)
         self.view.pageNavigator().currentPageChanged.connect(self.current_page_changed)
         self.search_model.countChanged.connect(self.search_count_changed)
@@ -253,7 +259,7 @@ class Reader(QWidget):
                 break
         self.document.setPassword(password)
         snapshot = self.annotation_document
-        self.view.editable = bool(snapshot and not snapshot.read_only)
+        self.view.editable = bool(snapshot and not snapshot.read_only and not self.read_only)
         self.annotation_toolbar.set_editable(self.view.editable)
         self.loading_annotations = True
         self.view.set_annotations(snapshot.marks if snapshot else [])

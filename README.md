@@ -158,16 +158,28 @@ distance from any selected seed.
    saved map; use **Build map** to generate a configuration you have not saved yet.
    **Rebuild map** explicitly refreshes metadata and replaces the saved map. Folder
    changes show a notice while keeping the existing map until you rebuild.
-3. Click a paper or use the keyboard-accessible **Select paper** control to
-   inspect its abstract, metadata, and citing papers. Search highlights matching
+3. Click a paper card (or focus it with Tab and press Enter) to inspect its
+   abstract, metadata, and citing papers. Drag the divider beside the details
+   sidebar to widen or narrow it. Sidebar and preview abstracts render inline and
+   display LaTeX with the bundled offline math renderer; copying retains LaTeX,
+   and wide equations can scroll horizontally. If an older saved map already lost
+   publisher TeX during metadata cleanup, rebuild it once to recover the source.
+   Search highlights matching
    titles, authors, and years. Each fixed-width level column has a pinned heading
    and its own vertical scrollbar, so paper cards stay readable at any map size.
    Use the horizontal scrollbar to reach later levels when the window is narrow.
    Connections are hidden until you select a paper. Only its incoming citation
-   arrows are shown, and only while both endpoints are in view. **Clear selection**
-   hides the arrows again. Scrolling one level does not move the others.
-4. **Preview** shows the full metadata of a discovered reference. For local
-   papers, **Preview in Reading** returns to the existing paper overview.
+   arrows are shown, and only while both endpoints are in view. Click empty space
+   in a column to clear the selection. Scrolling one level does not move the others. Discovery
+   notices can be dismissed with their × button to free up vertical space; build
+   status is available in the Build/Rebuild button tooltip.
+4. **Preview** opens a discovered paper in a native PDF reader with page navigation,
+   zoom, and text search, alongside an **Abstract and details** tab. It tries available
+   PDF sources and caches validated downloads outside the library folder, so
+   previewing does not add a seed. If a readable online copy cannot be found, use
+   **Choose local PDF…** or **Open paper page**. Downloads can be cancelled.
+   **Add as seed** can copy the previewed PDF into your folder when you want to keep
+   it. For local papers, **Preview in Reading** opens the full PDF directly.
 5. **Add as seed** downloads a PDF when Crossref supplies a PDF link and an
    explicit Creative Commons license. Otherwise it opens a local PDF picker.
    **Choose local PDF…** remains available when a download source exists but
@@ -230,7 +242,11 @@ Coverage depends on the bibliographies available from the metadata services.
 Some papers have no matching indexed record or available references, so their
 branches may not expand. This is not a full-text bibliography extractor. The map
 is bounded to 200 papers, 50 outgoing references per paper, and
-400 network requests per build; limits are reported and fewer seeds can be
+400 network requests per build. Space is shared across the requested levels and
+sampled across seed/parent bibliographies so level 1 cannot consume the entire
+map before deeper levels are explored. All requested columns remain visible;
+empty levels and discovery notices explain when available metadata cannot reach
+the selected depth. Limits are reported and fewer seeds can be
 selected to inspect another branch. Cached responses do not count toward the
 request limit. Discovery errors and unmatched references are never replaced with
 invented metadata.

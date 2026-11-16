@@ -122,12 +122,12 @@ def test_native_graph_all_themes_search_and_seed_selection(qtbot, library, tmp_p
         assert not window.explore.view.links
         assert window.explore.view.nodes["doi:10.1234/shared"].shared == 2
     window.explore.search.setText("shared")
-    assert window.explore.paper_picker.count() == 1
-    window.explore.paper_picker.setCurrentIndex(0)
+    assert sum(card.match for card in window.explore.view.nodes.values()) == 1
+    qtbot.mouseClick(window.explore.view.nodes["doi:10.1234/shared"], Qt.MouseButton.LeftButton)
     assert window.explore.selected == "doi:10.1234/shared"
     assert window.explore.add_button.isEnabled()
     window.explore.search.setText("not found")
-    assert window.explore.paper_picker.count() == 0
+    assert not any(card.match for card in window.explore.view.nodes.values())
     for i in range(window.seed_list.count()):
         window.seed_list.item(i).setCheckState(Qt.CheckState.Unchecked)
     assert not window.explore.build_button.isEnabled()
@@ -144,7 +144,7 @@ def test_local_preview_returns_to_existing_reading_workspace(qtbot, library, tmp
     window.explore.preview_button.click()
     assert window.workspace_mode == "reading"
     assert window.current.path.endswith("b.pdf")
-    assert window.stack.currentWidget() is window.overview
+    assert window.stack.currentWidget() is window.reader
 
 
 def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
@@ -320,9 +320,6 @@ def test_doi_warning_only_after_failed_lookup_and_badge_selects_without_toggling
         assert "Click !" in item.toolTip()
         assert "needs help" in item.data(Qt.ItemDataRole.AccessibleTextRole)
         assert panel.view.nodes["a"].paper.needs_doi
-        index = panel.paper_picker.findData("a")
-        assert not panel.paper_picker.itemIcon(index).isNull()
-        assert panel.paper_picker.itemIcon(panel.paper_picker.findData("b")).isNull()
         panel.select_paper("b")
         assert panel.doi_button.text() == "Change DOI…"
         seeds = set(panel.seeds)
@@ -354,6 +351,7 @@ def test_manual_reference_link_rebuilds_and_clears_warning(
     window = make_window(qtbot, library, tmp_path, make_pdf)
     window.set_workspace("explore")
     panel = window.explore
+    panel.depth.setCurrentIndex(0)
     reference = {"unstructured": "An obscure reference without sufficient metadata"}
     identity = reference_stub(reference, "doi:10.1234/seed", 0).id
 
@@ -407,7 +405,7 @@ def test_saved_folder_map_restores_without_network_and_depth_changes_do_not_rebu
     assert reopened.graph == graph
     assert reopened.job is None
     assert reopened.build_button.text() == "Rebuild map"
-    assert "restored locally" in reopened.progress_label.text()
+    assert "restored locally" in reopened.status
     reopened.build_map()
     assert reopened.job is None
     reopened.depth.setCurrentIndex(2)
@@ -470,8 +468,34 @@ def test_folder_changes_keep_saved_map_until_explicit_rebuild(qtbot, library, tm
     papers = [replace(p, mtime_ns=p.mtime_ns + 1) for p in window.all_papers]
     reopened.set_library(window.root, papers)
     assert reopened.graph == graph
-    assert "folder changed" in reopened.progress_label.text()
+    assert "folder changed" in reopened.status
     reopened.set_library(window.root, [replace(p, mtime_ns=p.mtime_ns + 1) for p in papers])
     assert reopened.graph == graph
     assert reopened.job is None
-    assert "folder changed" in reopened.progress_label.text()
+    assert "folder changed" in reopened.status
+
+
+def test_notice_can_be_dismissed_to_expand_columns_and_stays_hidden_on_redraw(
+    qtbot, library, tmp_path, make_pdf
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    panel = window.explore
+    graph = fake_graph(window)
+    graph.warnings = ["Some references need DOI linking.", "Partial map: paper limit reached."]
+    panel.show_graph(graph)
+    qtbot.waitUntil(panel.notice_banner.isVisible)
+    qtbot.wait(10)
+    original_height = panel.view.height()
+    panel.notice_close.click()
+    qtbot.waitUntil(lambda: panel.view.height() > original_height)
+    assert panel.graph is graph
+    assert panel.job is None
+    for theme in THEMES:
+        window.set_theme(theme)
+        panel.discovery_progress(graph, "Reading reference metadata")
+        assert not panel.notice_banner.isVisible()
+        assert panel.build_button.toolTip() == "Reading reference metadata"
+    graph.warnings.append("A new discovery notice.")
+    panel.show_graph(graph)
+    assert panel.notice_banner.isVisible()
