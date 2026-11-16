@@ -1,0 +1,67 @@
+<section id="discovery-speed" data-viz-composition>
+  <div data-viz-container></div>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "discovery-elapsed",
+      "title": "Paper population: 6.2–6.4× faster on the slow paths",
+      "description": "8 seeds + 35 references · median of 3 runs · simulated 40 ms HTTP latency · application default pacing · prelinked, cached seeds. Fully covered references were already fast.",
+      "summary": "OpenAlex misses: 34.14 to 5.30 seconds (6.44 times faster). Mixed coverage: 16.15 to 2.60 seconds (6.21 times faster). Full OpenAlex coverage: 0.082 to 0.084 seconds, essentially unchanged. All final paper metadata, citations, levels and warnings match main.",
+      "height": 310,
+      "spec": {
+        "type": "horizontalBar",
+        "y": "Coverage",
+        "x": ["Main", "Optimized"],
+        "xLabel": "Seconds · lower is better",
+        "xDomain": [0, 36],
+        "showValues": true,
+        "showLegend": true,
+        "sortOrder": "original",
+        "valueFormat": {"style": "decimal", "maximumFractionDigits": 3},
+        "colors": {"Main": "var(--chart-2)", "Optimized": "var(--chart-1)"}
+      },
+      "columns": ["Coverage", "Main", "Optimized"],
+      "rows": [
+        ["OpenAlex misses", 34.13863836699966, 5.302744835999874],
+        ["Mixed coverage", 16.151682885999435, 2.602560225999696],
+        ["OpenAlex hits", 0.08195663700007572, 0.08392403599918907]
+      ]
+    }
+  </script>
+</section>
+<section id="discovery-requests" data-viz-composition>
+  <div data-viz-container></div>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "discovery-http",
+      "title": "Fewer requests, same 43-paper map",
+      "description": "Batch the publisher DOIs that OpenAlex did not return. Individual fallbacks and provider pacing remain active.",
+      "height": 260,
+      "spec": {
+        "type": "horizontalBar",
+        "y": "Coverage",
+        "x": ["Main", "Optimized"],
+        "xLabel": "HTTP requests per build",
+        "xDomain": [0, 75],
+        "showValues": true,
+        "showLegend": true,
+        "sortOrder": "original",
+        "valueFormat": {"style": "decimal", "maximumFractionDigits": 0},
+        "colors": {"Main": "var(--chart-2)", "Optimized": "var(--chart-1)"}
+      },
+      "columns": ["Coverage", "Main", "Optimized"],
+      "rows": [
+        ["OpenAlex misses", 71, 37],
+        ["Mixed coverage", 35, 19],
+        ["OpenAlex hits", 1, 1]
+      ]
+    }
+  </script>
+</section>
+<script type="module">
+  import { mountChart } from "https://persistent.oaistatic.com/plugins/visualize/charts/1.2.3/element.js";
+  for (const id of ["discovery-speed", "discovery-requests"]) {
+    const root = document.getElementById(id);
+    const config = JSON.parse(root.querySelector("[data-viz-chart]").textContent);
+    mountChart(root.querySelector("[data-viz-container]"), config);
+  }
+</script>

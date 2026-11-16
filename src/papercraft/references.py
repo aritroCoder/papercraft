@@ -9,7 +9,7 @@ import json
 import re
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from queue import Empty, SimpleQueue
@@ -454,6 +454,11 @@ class CrossrefClient:
         self.missing_works.add(doi)
         return None
 
+    def cached_work(self, doi):
+        """Read prefetched titles without starting or waiting for another request."""
+        item = self.cached(self.cache_key("/works/" + quote(normalize_doi(doi), safe="")))
+        return item if item and item.get("DOI") else None
+
     def remember_work(self, item):
         if not item.get("DOI"):
             return item
@@ -528,6 +533,31 @@ class CrossrefClient:
                             record,
                         )
                         self.remember_work(item)
+
+        # OpenAlex does not index every publisher DOI. Resolve the remainder with
+        # Crossref's repeated DOI filters (OR semantics), rather than N paced GETs.
+        # Omitted records still use the existing individual/provider fallbacks.
+        remaining = [
+            doi
+            for doi in missing_dois
+            if self.cached(self.cache_key("/works/" + quote(doi, safe=""))) is None
+            and "," not in doi  # A literal comma would introduce another filter.
+        ]
+        for offset in range(0, len(remaining), 50):
+            batch = remaining[offset : offset + 50]
+            if len(batch) < 2:
+                continue
+            self.progress(f"Loading publisher metadata · {len(batch)} papers in one request")
+            response = self.optional_request(
+                "/works", {"filter": ",".join("doi:" + doi for doi in batch), "rows": len(batch)}
+            )
+            for item in (response or {}).get("items", []):
+                try:
+                    doi = normalize_doi(item.get("DOI", ""))
+                except DiscoveryError:
+                    continue
+                if doi in batch:
+                    self.remember_work(item)
 
     def openalex_search(self, query, matches):
         response = self.optional_request(
@@ -886,7 +916,7 @@ def build_graph(
     stopped = Event()
 
     def parallel(function, values):
-        """Keep a bounded window and apply results in input order for stable graphs/caps."""
+        """Refill on completion; apply in input order for stable graphs and caps."""
 
         def invoke(value):
             check_cancel(cancel)
@@ -894,26 +924,34 @@ def build_graph(
                 raise Cancelled()
             return function(value)
 
-        iterator = iter(values)
-        pending = deque()
+        iterator = iter(enumerate(values))
+        pending, ready = {}, {}
+        next_result = 0
+
+        def submit_next():
+            entry = next(iterator, None)
+            if entry is not None:
+                index, value = entry
+                pending[pool.submit(invoke, value)] = (index, value)
+
         for _ in range(workers):
-            value = next(iterator, None)
-            if value is not None:
-                pending.append((value, pool.submit(invoke, value)))
-        while pending:
-            value, future = pending.popleft()
-            while not wait([future], timeout=0.1).done:
-                check_cancel(cancel)
-                try:
-                    report(messages.get_nowait())
-                except Empty:
-                    pass
+            submit_next()
+        while pending or ready:
             check_cancel(cancel)
-            result = future.result()
-            yield value, result
-            value = next(iterator, None)
-            if value is not None:
-                pending.append((value, pool.submit(invoke, value)))
+            done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+            for future in done:
+                index, value = pending.pop(future)
+                ready[index] = (value, future)
+                submit_next()
+            try:
+                report(messages.get_nowait())
+            except Empty:
+                pass
+            while next_result in ready:
+                value, future = ready.pop(next_result)
+                check_cancel(cancel)
+                yield value, future.result()
+                next_result += 1
 
     for paper in papers:
         identity = "local:" + paper.path
@@ -929,7 +967,7 @@ def build_graph(
         graph.levels[identity] = 0
     try:
         report(f"Matching {len(papers)} seeds · up to {workers} parallel lookups", force=True)
-        for paper, item in parallel(client.resolve, papers):
+        for matched, (paper, item) in enumerate(parallel(client.resolve, papers), 1):
             local_id = "local:" + paper.path
             if not item:
                 graph.nodes[local_id] = replace(
@@ -943,6 +981,7 @@ def build_graph(
                 graph.warn(
                     "Automatic matching needs help for seeds marked !. Select one to use Link DOI."
                 )
+                report(f"Matching seeds · {matched}/{len(papers)} checked")
                 continue
             work = parse_work(item)
             previous = graph.nodes.get(work.id)
@@ -954,7 +993,7 @@ def build_graph(
             documents[work.id] = item
             if not previous:
                 frontier.append(work.id)
-            report("Matched " + paper.title)
+            report(f"Matching seeds · {matched}/{len(papers)} checked · {paper.title}")
         visited = set()
         while frontier:
             check_cancel(cancel)
@@ -974,7 +1013,7 @@ def build_graph(
                 node = identities[identity]
                 return client.work(node.doi or node.openalex_id)
 
-            for identity, item in parallel(fetch, missing):
+            for loaded, (identity, item) in enumerate(parallel(fetch, missing), 1):
                 node = graph.nodes[identity]
                 documents[identity] = item
                 if item:
@@ -984,7 +1023,7 @@ def build_graph(
                         node, detail="This paper is unavailable. Branch not expanded."
                     )
                     graph.warn("Some referenced papers are unavailable from the metadata sources.")
-                report(f"Level {level} · " + node.title)
+                report(f"Loading paper details · {loaded}/{len(missing)} · level {level}")
             # Share the remaining capacity across the remaining levels. Otherwise a
             # wide first bibliography can fill the entire map before level 2 starts.
             remaining_levels = max(1, depth - level)
@@ -1024,12 +1063,28 @@ def build_graph(
                         graph.truncated = True
                         if level < depth - 1:
                             depth_limited = True
-            if hasattr(client, "prefetch_references"):
-                client.prefetch_references([ref for _identity, ref, _stub in selected])
+            if selected and hasattr(client, "prefetch_references"):
+                report(
+                    f"Loading reference metadata · {len(selected)} citations · level {level + 1}",
+                    force=True,
+                )
+                # Poll the batch like other work so cancellation and provider/OCR
+                # messages continue to reach the UI while the network is busy.
+                for _entry, _result in parallel(
+                    client.prefetch_references, [[ref for _identity, ref, _stub in selected]]
+                ):
+                    pass
 
             def resolve_entry(entry):
                 _identity, ref, child = entry
                 if child.doi:
+                    # The batch already has titles for most identifiers. Show those
+                    # immediately; the next layer still performs normal enrichment.
+                    cached = (
+                        client.cached_work(child.doi) if hasattr(client, "cached_work") else None
+                    )
+                    if cached:
+                        return parse_work(cached), None
                     return child, None
                 resolved = client.resolve_reference(ref, child.id)
                 if resolved:

@@ -499,3 +499,42 @@ def test_notice_can_be_dismissed_to_expand_columns_and_stays_hidden_on_redraw(
     graph.warnings.append("A new discovery notice.")
     panel.show_graph(graph)
     assert panel.notice_banner.isVisible()
+
+
+def test_construction_progress_is_visible_ticks_and_stops_on_cancel(
+    qtbot, library, tmp_path, make_pdf
+):
+    from time import monotonic
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    panel = window.explore
+
+    class WaitingClient:
+        def __init__(self, store, cancel):
+            self.cancel = cancel
+
+        def resolve(self, paper):
+            self.cancel.wait(5)
+            raise Cancelled()
+
+        def close(self):
+            pass
+
+    panel.client_factory = WaitingClient
+    panel.build_button.click()
+    assert panel.activity.isVisible()
+    assert panel.activity_label.text()
+    assert panel.build_button.text() == "Building map…"
+    assert panel.activity_progress.minimum() == panel.activity_progress.maximum() == 0
+    panel.started_at = monotonic() - 65
+    panel.update_activity()
+    assert panel.elapsed_label.text() == "1:05 elapsed"
+    panel.cancel_button.click()
+    assert panel.activity_label.text() == "Stopping the current operation…"
+    assert not panel.cancel_button.isEnabled()
+    qtbot.waitUntil(lambda: panel.job is None, timeout=5000)
+    assert not panel.activity.isVisible()
+    assert not panel.activity_timer.isActive()
+    assert panel.build_button.isEnabled()
+    assert "cancelled" in " ".join(panel.graph.warnings)
