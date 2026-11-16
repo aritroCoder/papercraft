@@ -170,33 +170,49 @@ distance from any selected seed.
    or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
    bookmarks, reading pages, and source files are preserved.
 
-Discovery uses the public [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
-and [DataCite REST API](https://support.datacite.org/docs/api) without an API key.
-Papercraft checks PDF document metadata, XMP, and the first two text pages for DOI
+Discovery uses the public [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/),
+[DataCite REST API](https://support.datacite.org/docs/api), and
+[OpenAlex API](https://help.openalex.org/api/). Basic lookup works without an API
+key, subject to each service's rate and usage limits. Papercraft checks PDF
+metadata, XMP, and the first two text pages for DOI
 and arXiv identifiers, then verifies them against registry metadata. It also
 searches by title, author, and year, and looks up bibliographic references that
 lack a DOI. Exact titles are accepted when unambiguous and consistent with the
 available metadata; small title variations require supporting author evidence.
 Competing matches are left unresolved instead of guessing.
 
-Only bibliographic metadata (titles, authors, years, reference citations, and
-identifiers) is sent to the registries. PDF files and local paths stay on your
-device. Responses are cached locally for seven days, including across restarts.
+OpenAlex provides an independent title search when registry matching fails,
+including when Crossref is unavailable. It also fills missing abstracts and
+references for a verified DOI. The inspector identifies the metadata sources;
+existing publisher abstracts and bibliographies are preserved. Only outgoing
+cited references are followed, not OpenAlex's related-paper suggestions. Papers
+identified by OpenAlex without a DOI can still expand using their OpenAlex IDs.
+
+For scanned or sparse first pages, Explore runs the bundled local OCR on at most
+two pages and reuses the same fingerprinted page cache as Reading. Extracted or
+OCR front matter provides short title search hints; these matches need supporting
+author evidence, and near matches must pass the title checks. A local PDF abstract
+is retained when online sources have none. OCR failure or a provider outage leaves
+a retryable partial map rather than requiring manual DOI linking.
+
+Queries send titles, authors, years, reference citations, identifiers, and short
+front-matter search hints to the metadata services. PDF files and local paths
+stay on your device. Responses are cached locally for seven days, including across restarts.
 PDF downloads contact the public source supplied in the metadata. All network
 and import operations run off the UI thread and can be cancelled. A cancelled or
 failed discovery retains its partial map; failed imports remove partial files.
 
 A yellow **!** appears on a paper only when automatic matching finishes without
-a unique DOI. It appears on the map, in the paper selector, and beside unmatched
-folder seeds. Select the paper (or click its sidebar **!**) and use **Link DOI…**
+a unique paper identity. It appears on the map, in the paper selector, and beside
+unmatched folder seeds. Select the paper (or click its sidebar **!**) and use **Link DOI…**
 for manual linking as a last resort. Links are saved for future builds. Resolved
 folder papers offer **Change DOI…** for corrections. Papers still awaiting lookup,
 network errors, and papers with no deposited references do not get this warning.
 
-Coverage depends on the bibliographies deposited with the registries. Some papers
-have no DOI or no deposited references, so their branches may not expand. This is
-not a full-text bibliography extractor and does not OCR scanned PDFs during
-lookup. The map is bounded to 200 papers, 50 outgoing references per paper, and
+Coverage depends on the bibliographies available from the metadata services.
+Some papers have no matching indexed record or available references, so their
+branches may not expand. This is not a full-text bibliography extractor. The map
+is bounded to 200 papers, 50 outgoing references per paper, and
 400 network requests per build; limits are reported and fewer seeds can be
 selected to inspect another branch. Cached responses do not count toward the
 request limit. Discovery errors and unmatched references are never replaced with

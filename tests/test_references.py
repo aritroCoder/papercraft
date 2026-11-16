@@ -137,6 +137,8 @@ def test_cache_exact_match_and_fingerprint_invalidation(library):
 
     def transport(request):
         calls.append(request)
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(404)
         return httpx.Response(200, json={"message": {"items": [work("10.1234/a", seed.title)]}})
 
     client = CrossrefClient(
@@ -148,7 +150,7 @@ def test_cache_exact_match_and_fingerprint_invalidation(library):
     assert client.resolve(seed)["DOI"] == "10.1234/a"
     assert store.linked_doi(Paper(seed.path, seed.title, size=21, mtime_ns=13)) == ""
     client.request("/works", {"query.bibliographic": seed.title, "rows": 20})
-    assert len(calls) == 1
+    assert len(calls) == 2  # One title search and one cached OpenAlex enrichment attempt.
     assert "a.pdf" not in str(calls[0].url)
     assert list(calls[0].url.params) == ["query.bibliographic", "rows"]
     client.close()

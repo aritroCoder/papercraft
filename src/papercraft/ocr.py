@@ -139,7 +139,9 @@ class PaperText:
     limited: bool = False
 
 
-def prepare_text(library, path, password, cancelled, progress=lambda _message: None):
+def prepare_text(
+    library, path, password, cancelled, progress=lambda _message: None, *, max_pages=None
+):
     """Extract existing text and OCR sparse pages, resuming cached pages on reopen."""
     import pypdfium2 as pdfium
 
@@ -172,7 +174,8 @@ def prepare_text(library, path, password, cancelled, progress=lambda _message: N
                         )
                     }
             pages, ocr_pages = [], 0
-            for number in range(len(document)):
+            count = len(document) if max_pages is None else min(len(document), max(1, max_pages))
+            for number in range(count):
                 check_cancelled(cancelled)
                 if number in cached:
                     text, used_ocr = cached[number]["text"], cached[number]["ocr"]
@@ -209,7 +212,7 @@ def prepare_text(library, path, password, cancelled, progress=lambda _message: N
             check_cancelled(cancelled)
             if fingerprint(path) != stamp:
                 raise ChatError("This PDF changed during text recognition. Reopen it.")
-            return PaperText(pages, ocr_pages)
+            return PaperText(pages, ocr_pages, limited=count < len(document))
     finally:
         if source is not None:
             source.close()

@@ -56,6 +56,7 @@ class PdfEvidence:
     identifiers: list[str] = field(default_factory=list)
     explicit: set[str] = field(default_factory=set)
     frontmatter: str = ""
+    needs_ocr: bool = False
 
 
 def pdf_evidence(path: str, cancel: Event) -> PdfEvidence:
@@ -106,6 +107,7 @@ def pdf_evidence(path: str, cancel: Event) -> PdfEvidence:
                 # Even short papers can begin their bibliography on page one or two.
                 text = re.split(r"(?im)^\s*(?:\d+[.\s]+)?(?:references|bibliography)\s*$", text)[0]
                 if index == 0:
+                    evidence.needs_ocr = sum(c.isalnum() for c in text) < 80
                     evidence.frontmatter = re.split(
                         r"(?im)^\s*(?:abstract|(?:1\.?\s+)?introduction)\b",
                         text,
@@ -145,6 +147,14 @@ def author_agrees(item, author_text):
     for author in item.get("author") or []:
         surname = set(words(author.get("family") or author.get("name", "")))
         if surname and any(len(word) > 2 for word in surname) and surname <= tokens:
+            return True
+        # OCR commonly removes the space between a full given name and surname.
+        name = author.get("name") or " ".join(
+            filter(None, [author.get("given"), author.get("family")])
+        )
+        name_parts = words(name)
+        joined = "".join(name_parts)
+        if len(name_parts) >= 2 and len(joined) >= 6 and joined in tokens:
             return True
     return False
 
@@ -218,3 +228,35 @@ def corroborates_pdf(item, paper_title, evidence, doi):
         paper_title,
     )
     return bool(generic and evidence.explicit == {doi})
+
+
+def frontmatter_text(text):
+    return re.split(
+        r"(?im)^\s*(?:abstract|(?:1\.?\s+)?introduction|references|bibliography)\b", text
+    )[0][:8000]
+
+
+def frontmatter_queries(text):
+    """Bounded search hints only; candidate identity must still agree with the front matter."""
+    lines = [
+        line.strip()
+        for line in text.splitlines()[:16]
+        if len(words(line)) >= 2
+        and not re.search(r"(?i)https?://|doi:|arxiv:|@|copyright|proceedings|journal of", line)
+    ]
+    return list(dict.fromkeys(" ".join(lines[:count])[:300] for count in (1, 2, 3) if lines))
+
+
+def frontmatter_match(item, text, year=""):
+    # Require author evidence for OCR/front-matter hints, never just a search ranking.
+    if not author_agrees(item, text):
+        return False
+    if year and years(item) and str(year) not in years(item):
+        return False
+    hints = frontmatter_queries(text)
+    for candidate in candidate_titles(item):
+        if len(words(candidate)) >= 4 and any(
+            title_key(candidate) in title_key(hint) for hint in hints
+        ):
+            return True
+    return any(bibliographic_match(item, query, text, year) for query in frontmatter_queries(text))
