@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft.enrichment import save_discovered_metadata
 from papercraft.icons import icon
 from papercraft.paper_import import import_seed
 from papercraft.paper_preview import PaperPreview
@@ -77,6 +78,7 @@ class ExploreTask(QRunnable):
 class ExplorePanel(QWidget):
     reading_requested = Signal(str)
     library_changed = Signal(str)
+    metadata_changed = Signal(str)
     idle = Signal()
     busy_changed = Signal(bool)
     graph_changed = Signal(object)
@@ -361,7 +363,9 @@ class ExplorePanel(QWidget):
                 client.refresh_cache = fresh
             try:
                 graph = build_graph(papers, depth, client, cancel, progress)
-                self.store.maps.save(root, seeds, all_papers, graph)
+                for path in save_discovered_metadata(self.store.library, all_papers, graph, cancel):
+                    self.metadata_changed.emit(path)
+                self.store.maps.save(root, seeds, self.store.library.papers(root), graph)
                 return graph
             finally:
                 client.close()
