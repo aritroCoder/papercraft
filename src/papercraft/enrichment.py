@@ -14,15 +14,15 @@ from papercraft.indexing import clean, extract_abstract
 from papercraft.ocr import PaperText, check_cancelled, fingerprint, prepare_text
 from papercraft.references import (
     Cancelled,
-    CrossrefClient,
     DiscoveryError,
+    MetadataResolver,
     ReferenceStore,
     parse_work,
 )
 
 log = logging.getLogger(__name__)
 # Retry older Crossref-only attempts once with the shared multi-provider resolver.
-METADATA_VERSION = "scholarly-v2"
+METADATA_VERSION = "scholarly-v3"
 
 
 def metadata_stamp(path):
@@ -151,7 +151,7 @@ def save_discovered_metadata(library, papers, graph, cancelled):
 def lookup_metadata(paper, text, cancelled, library):
     """Use Explore's matching, providers, response cache and abstract normalization."""
     check_cancelled(cancelled)
-    client = CrossrefClient(ReferenceStore(library), cancelled)
+    client = MetadataResolver(ReferenceStore(library), cancelled)
     try:
         item = client.resolve(paper, text=text)
         if not item:

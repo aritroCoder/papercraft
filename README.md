@@ -200,10 +200,24 @@ distance from any selected seed.
    or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
    bookmarks, reading pages, and source files are preserved.
 
-Discovery uses the public [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/),
-[DataCite REST API](https://support.datacite.org/docs/api), and
-[OpenAlex API](https://help.openalex.org/api/). Basic lookup works without an API
-key, subject to each service's rate and usage limits. Papercraft checks PDF
+Reading, Explore, and PDF previews use one **MetadataResolver**, backed by eight
+metadata services:
+
+| Service | Metadata and citation support |
+| --- | --- |
+| [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) | Publisher DOI metadata, deposited outgoing references, batch DOI lookup |
+| [DataCite](https://support.datacite.org/docs/api) | DOI registry metadata and explicit Cites/References relations |
+| [OpenAlex](https://help.openalex.org/api/) | Title/DOI/work-ID lookup, abstracts, outgoing references, batches of 50 |
+| [Semantic Scholar](https://api.semanticscholar.org/api-docs/graph) | Title/DOI lookup, abstracts, outgoing references, batches of 50 |
+| [Europe PMC](https://dev.europepmc.org/RestfulWebService) | Biomedical title/DOI lookup, abstracts, separate outgoing-reference lookup |
+| [arXiv](https://info.arxiv.org/help/api/user-manual.html) | Preprint titles, authors, abstracts and preview links; no bibliography API |
+| [PubMed](https://eutilities.github.io/site/API_Key/usageandkey/) | Biomedical title/DOI search, abstracts and deposited DOI references |
+| [DBLP](https://dblp.org/faq/How+to+use+the+dblp+search+API.html) | Computer-science title/DOI search, authors, years and venues; no abstracts or bibliography |
+
+Basic lookup uses public endpoints without requiring credentials, subject to each
+service's availability and usage limits. An unavailable service does not prevent
+other providers from resolving a paper. DBLP and PubMed candidates require an
+indexed DOI; arXiv preprints use their `10.48550/arXiv.…` identifiers. Papercraft checks PDF
 metadata, XMP, and the first two text pages for DOI
 and arXiv identifiers, then verifies them against registry metadata. It also
 searches by title, author, and year, and looks up bibliographic references that
@@ -232,11 +246,32 @@ cached locally for seven days, including across restarts. Full saved maps have n
 automatic expiry. An interrupted rebuild preserves the last finished saved map;
 a first, incomplete discovery can be restored as a partial map.
 
-Discovery uses up to four concurrent lookup workers, with separate provider
-pacing and shared duplicate-request suppression. OpenAlex reference lookups are
-batched in groups of up to 50 IDs or DOIs, with individual fallbacks when needed.
-Crossref's advertised concurrency and rate limits and provider backoff are
-respected. Progress redraws are throttled so large maps do not redraw per request.
+Discovery uses 16 concurrent paper lookup workers (configurable up to 32 in the
+resolver API), pooled HTTP connections, and bounded parallel field completion.
+Provider selection accounts for pacing, active requests and observed latency.
+Provider budgets and duplicate-request suppression are shared across resolver
+instances in the same app, so Reading and Explore cannot independently exhaust
+the same service budget. Duplicate requests and complete paper resolutions are
+coalesced, with cancellation-aware waits and separate raw-response and merged-work
+caches. Cache reuse never changes a verified paper identity.
+
+Rate-limited or unavailable providers enter a temporary cooldown immediately;
+lookup continues through other sources without waiting through retries. Both
+numeric and HTTP-date `Retry-After` values are honored in full. Advertised rate
+and concurrency limits override defaults; arXiv is limited to one connection and
+one request every three seconds, and PubMed to fewer than three requests per
+second. Services recover automatically after cooldown. Failures are retryable
+and are never cached as missing papers.
+
+Known references are prefetched through OpenAlex and Crossref batches, with
+Semantic Scholar POST batches for remaining DOI misses and incomplete records,
+in groups of up to 50.
+Missing fields in a verified record are filled from other providers in parallel
+pairs. Existing abstracts and outgoing bibliographies are retained; related works
+and incoming citations never become outgoing references. Sources that have
+already been checked are remembered with the merged result for the cache lifetime.
+A rebuild bypasses old responses and merged records. Progress redraws are throttled
+so large maps do not redraw per request.
 The first build still depends on metadata coverage, service limits, and local OCR.
 PDF downloads contact the public source supplied in the metadata. All network
 and import operations run off the UI thread and can be cancelled. A cancelled or
@@ -370,9 +405,8 @@ Tavily's account limits and the model provider's context window still apply.
 
 After indexing, missing library metadata is enriched in the background. The first
 three pages are read with the same local OCR engine used by chat. Reading and
-Explore share one resolver, response cache, and abstract parser, using Crossref,
-DataCite, and OpenAlex to fill missing authors, publication year, abstract, and
-DOI when a confident match is available. Verified seed metadata found in Explore
+Explore share one resolver, response cache, and abstract parser, using the same eight metadata services to fill missing authors, publication year,
+abstract, and DOI when a confident match is available. Verified seed metadata found in Explore
 also updates Reading immediately. Papers without a DOI can use a verified
 OpenAlex record. Only identifiers and bibliographic search hints leave the
 device; PDF files and body text stay local. No API key is needed.
@@ -384,7 +418,7 @@ Results are saved locally. Unsuccessful matches are cached for a day; connection
 failures can be retried by refreshing after 15 minutes. **File → Re-extract all
 metadata** clears the lookup cache immediately. If offline, recovered local text
 is still available. Coverage varies, and some records omit abstracts. Older
-Crossref-only attempts are retried automatically with the shared resolver.
+metadata attempts are retried automatically with the expanded shared resolver.
 
 Selecting a paper starts background text preparation. Pages with usable text
 skip OCR; scanned or sparse-text pages use the bundled RapidOCR PP-OCRv6 small

@@ -44,7 +44,7 @@ def mock_sources(monkeypatch, handler):
             store, cancelled, httpx.Client(transport=httpx.MockTransport(handler)), interval=0
         )
 
-    monkeypatch.setattr(enrichment, "CrossrefClient", client)
+    monkeypatch.setattr(enrichment, "MetadataResolver", client)
     return client
 
 

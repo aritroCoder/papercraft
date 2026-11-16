@@ -28,8 +28,8 @@ from papercraft.reference_maps import library_fingerprint
 from papercraft.reference_view import ReferenceView
 from papercraft.references import (
     Cancelled,
-    CrossrefClient,
     DiscoveryError,
+    MetadataResolver,
     ReferenceGraph,
     ReferencePaper,
     ReferenceStore,
@@ -107,7 +107,7 @@ class ExplorePanel(QWidget):
         self.dismissed_notices = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
-        self.client_factory = CrossrefClient
+        self.client_factory = MetadataResolver
         self.build_ui()
 
     def build_ui(self):
