@@ -538,3 +538,15 @@ def test_construction_progress_is_visible_ticks_and_stops_on_cancel(
     assert not panel.activity_timer.isActive()
     assert panel.build_button.isEnabled()
     assert "cancelled" in " ".join(panel.graph.warnings)
+
+
+def test_changing_folders_resets_column_controls(qtbot, library, tmp_path, make_pdf):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.explore.show_graph(fake_graph(window))
+    column = window.explore.view.columns[0]
+    column.query.setText("no match")
+    column.sort.setCurrentIndex(column.sort.findData("year_asc"))
+    other = tmp_path / "other"
+    other.mkdir()
+    window.explore.set_library(str(other), [])
+    assert not window.explore.view.column_options
