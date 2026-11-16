@@ -1,0 +1,88 @@
+{
+  "revision": "main",
+  "latency_seconds": 0.04,
+  "pacing": "application defaults",
+  "scenarios": [
+    {
+      "name": "OpenAlex misses",
+      "runs": [
+        {
+          "seconds": 34.139429597000344,
+          "first_references_seconds": 0.054830412000228534,
+          "requests": 71,
+          "papers": 43,
+          "graph_sha256": "6a1c1a69f065a123a0e3c4e1a0ecb20443c061563dad41afb3e3d619ebcf229c"
+        },
+        {
+          "seconds": 34.13650047899955,
+          "first_references_seconds": 0.053191151999271824,
+          "requests": 71,
+          "papers": 43,
+          "graph_sha256": "6a1c1a69f065a123a0e3c4e1a0ecb20443c061563dad41afb3e3d619ebcf229c"
+        },
+        {
+          "seconds": 34.13863836699966,
+          "first_references_seconds": 0.053823661000024,
+          "requests": 71,
+          "papers": 43,
+          "graph_sha256": "6a1c1a69f065a123a0e3c4e1a0ecb20443c061563dad41afb3e3d619ebcf229c"
+        }
+      ],
+      "median_seconds": 34.13863836699966
+    },
+    {
+      "name": "Mixed coverage",
+      "runs": [
+        {
+          "seconds": 16.15246435500012,
+          "first_references_seconds": 0.06116235200079245,
+          "requests": 35,
+          "papers": 43,
+          "graph_sha256": "fd00a7771a20b1f68354772718e617ee788a0480f8f4b09583e7ea0885101036"
+        },
+        {
+          "seconds": 16.151682885999435,
+          "first_references_seconds": 0.060287654999228835,
+          "requests": 35,
+          "papers": 43,
+          "graph_sha256": "fd00a7771a20b1f68354772718e617ee788a0480f8f4b09583e7ea0885101036"
+        },
+        {
+          "seconds": 16.15144329800023,
+          "first_references_seconds": 0.06038551900019229,
+          "requests": 35,
+          "papers": 43,
+          "graph_sha256": "fd00a7771a20b1f68354772718e617ee788a0480f8f4b09583e7ea0885101036"
+        }
+      ],
+      "median_seconds": 16.151682885999435
+    },
+    {
+      "name": "OpenAlex hits",
+      "runs": [
+        {
+          "seconds": 0.08352142999956413,
+          "first_references_seconds": 0.06800886599921796,
+          "requests": 1,
+          "papers": 43,
+          "graph_sha256": "518468fce60b3d5d9a8077859b7125208df2bc1cca4b33223986e54ca2d429c0"
+        },
+        {
+          "seconds": 0.08133813900076348,
+          "first_references_seconds": 0.06682349500078999,
+          "requests": 1,
+          "papers": 43,
+          "graph_sha256": "518468fce60b3d5d9a8077859b7125208df2bc1cca4b33223986e54ca2d429c0"
+        },
+        {
+          "seconds": 0.08195663700007572,
+          "first_references_seconds": 0.06755218299986154,
+          "requests": 1,
+          "papers": 43,
+          "graph_sha256": "518468fce60b3d5d9a8077859b7125208df2bc1cca4b33223986e54ca2d429c0"
+        }
+      ],
+      "median_seconds": 0.08195663700007572
+    }
+  ]
+}

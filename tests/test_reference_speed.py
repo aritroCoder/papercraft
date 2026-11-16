@@ -350,3 +350,108 @@ def test_batched_openalex_record_preserves_richer_publisher_metadata(library):
         assert item["reference"] == [{"DOI": "10.1234/original"}]
     finally:
         client.close()
+
+
+def test_crossref_batches_openalex_misses_and_leaves_omissions_for_fallback(library):
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if request.url.path != "/works":
+            return httpx.Response(404)
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(200, json={"results": []})
+        assert request.url.path == "/works"
+        assert request.url.params["filter"] == (
+            "doi:10.1234/one,doi:10.1234/two,doi:10.1234/missing"
+        )
+        assert request.url.params["rows"] == "3"
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "items": [
+                        {
+                            "DOI": "10.1234/ONE",
+                            "title": ["Publisher title"],
+                            "abstract": "An abstract",
+                        },
+                        {"DOI": "10.1234/two", "title": ["Second title"]},
+                        {"DOI": "10.1234/unrequested", "title": ["Wrong title"]},
+                        {"DOI": "invalid", "title": ["Invalid identifier"]},
+                    ]
+                }
+            },
+        )
+
+    client = CrossrefClient(
+        ReferenceStore(library), Event(), httpx.Client(transport=httpx.MockTransport(handle)), 0
+    )
+    try:
+        client.prefetch_references(
+            [
+                {"DOI": "10.1234/one"},
+                {"DOI": "10.1234/two"},
+                {"DOI": "10.1234/missing"},
+                {"DOI": "10.1234/one"},
+            ]
+        )
+        assert len(calls) == 2
+        assert client.cached(client.cache_key("/works/10.1234%2Fone"))["abstract"] == "An abstract"
+        assert client.cached(client.cache_key("/works/10.1234%2Ftwo"))["title"] == ["Second title"]
+        assert client.cached(client.cache_key("/works/10.1234%2Fmissing")) is None
+        assert client.cached(client.cache_key("/works/10.1234%2Funrequested")) is None
+        assert client.work("10.1234/missing") is None  # Individual fallback still runs.
+    finally:
+        client.close()
+
+
+def test_slow_first_seed_does_not_leave_other_lookup_workers_idle():
+    # The first seed needs a later seed to finish. An input-ordered submission
+    # window deadlocks here even though three workers are available to continue.
+    later_finished = Event()
+
+    class Client:
+        def resolve(self, paper):
+            if paper.path == "0":
+                assert later_finished.wait(5)
+            if paper.path == "7":
+                later_finished.set()
+            return {"DOI": "10.1234/" + paper.path, "title": [paper.title]}
+
+    papers = [Paper(str(i), f"Seed {i}") for i in range(8)]
+    result = build_graph(papers, 1, Client(), Event())
+    assert result.complete
+    assert list(result.nodes) == ["doi:10.1234/" + str(i) for i in range(8)]
+
+
+def test_prefetched_titles_are_shown_before_individual_enrichment():
+    class Client:
+        def resolve(self, paper):
+            return {
+                "DOI": "10.1234/seed",
+                "title": [paper.title],
+                "reference": [{"DOI": "10.1234/reference"}],
+            }
+
+        def prefetch_references(self, references):
+            pass
+
+        def cached_work(self, doi):
+            return {"DOI": doi, "title": ["Prefetched paper title"]}
+
+        def work(self, doi):
+            return {**self.cached_work(doi), "abstract": "Enriched abstract"}
+
+    events = []
+    result = build_graph(
+        [Paper("seed.pdf", "Seed")],
+        1,
+        Client(),
+        Event(),
+        lambda graph, status: events.append((graph, status)),
+    )
+    before_enrichment = next(graph for graph, status in events if status.startswith("Level 1"))
+    assert before_enrichment.nodes["doi:10.1234/reference"].title == "Prefetched paper title"
+    assert not before_enrichment.nodes["doi:10.1234/reference"].abstract
+    assert result.nodes["doi:10.1234/reference"].abstract == "Enriched abstract"

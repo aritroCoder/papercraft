@@ -3,6 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from time import monotonic
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -98,6 +100,10 @@ class ExplorePanel(QWidget):
         self.saved_map = None
         self.build_context = None
         self.status = ""
+        self.started_at = None
+        self.activity_timer = QTimer(self)
+        self.activity_timer.setInterval(1000)
+        self.activity_timer.timeout.connect(self.update_activity)
         self.dismissed_notices = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
@@ -136,6 +142,24 @@ class ExplorePanel(QWidget):
         self.search.textChanged.connect(self.filter_papers)
         controls.addWidget(self.search)
         layout.addLayout(controls)
+        self.activity = QWidget(objectName="exploreActivity")
+        activity_layout = QVBoxLayout(self.activity)
+        activity_layout.setContentsMargins(0, 0, 0, 0)
+        activity_layout.setSpacing(6)
+        activity_row = QHBoxLayout()
+        self.activity_label = text_label("", "exploreActivityText")
+        self.activity_label.setAccessibleName("Map construction status")
+        activity_row.addWidget(self.activity_label, 1)
+        self.elapsed_label = text_label("", "exploreMuted", wrap=False)
+        activity_row.addWidget(self.elapsed_label)
+        activity_layout.addLayout(activity_row)
+        self.activity_progress = QProgressBar()
+        self.activity_progress.setAccessibleName("Map construction in progress")
+        self.activity_progress.setRange(0, 0)
+        self.activity_progress.setTextVisible(False)
+        activity_layout.addWidget(self.activity_progress)
+        self.activity.hide()
+        layout.addWidget(self.activity)
         self.notice_banner = QWidget(objectName="exploreNoticeBanner")
         notice_row = QHBoxLayout(self.notice_banner)
         notice_row.setContentsMargins(10, 8, 8, 8)
@@ -210,6 +234,14 @@ class ExplorePanel(QWidget):
         self.status = text
         self.build_button.setToolTip(text)
         self.build_button.setAccessibleDescription(text)
+        self.update_activity()
+
+    def update_activity(self):
+        busy = self.job is not None
+        self.activity.setVisible(busy)
+        self.activity_label.setText(self.status)
+        elapsed = int(monotonic() - self.started_at) if self.started_at is not None else 0
+        self.elapsed_label.setText(f"{elapsed // 60}:{elapsed % 60:02d} elapsed")
 
     def show_notice(self, text, *, force=False):
         if force:
@@ -338,12 +370,14 @@ class ExplorePanel(QWidget):
             finally:
                 client.close()
 
-        self.start_task(discover)
         self.set_status("Resolving papers · parallel lookups and batched references…")
+        self.start_task(discover)
 
     def start_task(self, function, importing=False):
         self.importing = importing
         self.job = ExploreTask(function)
+        self.started_at = monotonic()
+        self.activity_timer.start()
         self.job.signals.progress.connect(self.discovery_progress)
         self.job.signals.finished.connect(self.task_finished)
         self.busy_changed.emit(True)
@@ -351,6 +385,8 @@ class ExplorePanel(QWidget):
         self.pool.start(self.job)
 
     def discovery_progress(self, graph, status):
+        if self.job and self.job.cancel.is_set():
+            return
         self.show_graph(graph)
         self.set_status(status)
 
@@ -358,6 +394,7 @@ class ExplorePanel(QWidget):
         importing = self.importing
         self.job = None
         self.importing = False
+        self.activity_timer.stop()
         if isinstance(result, ReferenceGraph):
             self.show_graph(result, fit=True)
             context = self.build_context
@@ -374,6 +411,7 @@ class ExplorePanel(QWidget):
             self.set_status("Added to your folder and indexed as a seed.")
         self.build_context = None
         if error:
+            self.set_status(error)
             self.show_notice(error, force=True)
         self.pending_selection = ""
         self.busy_changed.emit(False)
@@ -396,7 +434,11 @@ class ExplorePanel(QWidget):
     def refresh_controls(self):
         busy = self.job is not None
         self.build_button.setEnabled(bool(self.seeds) and not busy and not self.indexing)
-        self.build_button.setText("Rebuild map" if self.saved_map else "Build map")
+        self.build_button.setText(
+            ("Adding PDF…" if self.importing else "Building map…")
+            if busy
+            else ("Rebuild map" if self.saved_map else "Build map")
+        )
         self.build_button.setToolTip(
             self.status
             or (
@@ -408,6 +450,7 @@ class ExplorePanel(QWidget):
         self.depth.setEnabled(not busy and not self.indexing)
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
+        self.update_activity()
         self.update_details()
 
     def show_graph(self, graph, fit=False):
