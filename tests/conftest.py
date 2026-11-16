@@ -9,6 +9,12 @@ from reportlab.pdfgen.canvas import Canvas
 from papercraft.library import Library
 
 
+@pytest.fixture(autouse=True)
+def offline_metadata(monkeypatch):
+    # Routine GUI tests must never depend on a public metadata service.
+    monkeypatch.setattr("papercraft.enrichment.lookup_metadata", lambda *_args: {})
+
+
 @pytest.fixture
 def library(tmp_path):
     return Library(tmp_path / "state" / "library.sqlite3")

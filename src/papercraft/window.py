@@ -36,10 +36,12 @@ from papercraft import __version__
 from papercraft.ai import ChatStore
 from papercraft.chat import ChatPanel
 from papercraft.chrome import StatusStrip, TitleBar, WindowResize
+from papercraft.enrichment import EnrichmentWorker, needs_enrichment
 from papercraft.explore import ExplorePanel
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
+from papercraft.ocr import fingerprint
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
 from papercraft.tags import FilterButton, TagChip, TagPicker, paint_tag
@@ -262,6 +264,9 @@ class MainWindow(QMainWindow):
         self.current: Paper | None = None
         self.all_papers: list[Paper] = []
         self.worker = None
+        self.enrichment_worker = None
+        self.enrichment_pending = {}
+        self.enrichment_messages = {}
         self.closing = False
         self._populating = False
         self.workspace_mode = "reading"
@@ -792,6 +797,60 @@ class MainWindow(QMainWindow):
             self.reader.ocr_status.setText(message)
             self.reader.ocr_status.setVisible(bool(message))
 
+    def queue_enrichment(self, papers):
+        if self.closing:
+            return
+        active = set(self.enrichment_worker.paths) if self.enrichment_worker else set()
+        for paper in papers:
+            try:
+                if (
+                    paper.path not in active
+                    and needs_enrichment(paper)
+                    and self.library.metadata_due(paper.path, fingerprint(paper.path))
+                ):
+                    self.enrichment_pending[paper.path] = None
+            except OSError:
+                continue
+        self.start_enrichment()
+
+    def start_enrichment(self):
+        if self.worker or self.enrichment_worker or self.closing or not self.enrichment_pending:
+            return
+        paths = list(self.enrichment_pending)
+        self.enrichment_pending.clear()
+        job = self.enrichment_worker = EnrichmentWorker(self.library, paths)
+        job.signals.progress.connect(self.enrichment_progress)
+        job.signals.updated.connect(self.metadata_updated)
+        job.signals.finished.connect(self.enrichment_finished)
+        self.pool.start(job)
+
+    def enrichment_progress(self, path, message):
+        self.enrichment_messages[path] = message
+        if self.current and self.current.path == path:
+            self.update_overview()
+
+    def metadata_updated(self, path):
+        self.enrichment_messages.pop(path, None)
+        if not self.closing:
+            self.reload_library()
+            if self.chat.paper and self.chat.paper.path == path:
+                self.chat.paper = self.library.get(path)
+                self.chat.paper_label.setText(self.chat.paper.title)
+
+    def enrichment_finished(self):
+        self.enrichment_worker = None
+        self.enrichment_messages.clear()
+        if self.closing:
+            self.close()
+        else:
+            self.update_overview()
+            self.start_enrichment()
+
+    def cancel_enrichment(self):
+        self.enrichment_pending.clear()
+        if self.enrichment_worker:
+            self.enrichment_worker.cancelled.set()
+
     def add_to_chat(self, text, page=0):
         self.chat_button.setChecked(True)
         self.chat.attach_quote(text, page)
@@ -902,7 +961,7 @@ class MainWindow(QMainWindow):
                 "Built with Qt Widgets, Qt PDF, and pypdf.\n"
                 "Local reading with optional AWS Bedrock chat.\n"
                 "Chat sends selected context to your configured model.\n\n"
-                "Image-only pages use local OCR for AI chat when opened.\n"
+                "Missing library details use local OCR and Crossref DOI/title lookups.\n"
                 "Third-party license notices are included with the distribution.",
             )
         )
@@ -1006,6 +1065,7 @@ class MainWindow(QMainWindow):
         self.save_notes()
         if not self.reader.close_document():
             return
+        self.cancel_enrichment()
         self.current = None
         self.root = str(folder.resolve())
         self.settings.setValue("folder", self.root)
@@ -1025,6 +1085,7 @@ class MainWindow(QMainWindow):
             )
             self.library_status.setText("Folder unavailable · showing cached library")
             return
+        self.cancel_enrichment()
         self.worker = IndexWorker(self.library, Path(self.root), force=force)
         self.worker.signals.progress.connect(self.index_progress)
         self.worker.signals.finished.connect(self.index_finished)
@@ -1077,6 +1138,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
         if self.closing:
             self.close()
+        elif not result.cancelled:
+            self.queue_enrichment(self.all_papers)
 
     def index_failed(self, message: str):
         self.worker = None
@@ -1208,6 +1271,8 @@ class MainWindow(QMainWindow):
         self.update_overview()
         self.show_abstract()
         self.overview.verticalScrollBar().setValue(0)
+        if not self.worker:
+            self.queue_enrichment([self.current])
         return True
 
     def update_overview(self):
@@ -1215,7 +1280,9 @@ class MainWindow(QMainWindow):
         if not p:
             return
         self.title_label.setText(p.title)
-        self.authors_label.setText(p.authors or "Authors not available in PDF metadata")
+        self.authors_label.setText(
+            " · ".join(filter(None, [p.authors, p.year])) or "Authors unavailable"
+        )
         self.pages_chip.setText(
             f"{p.pages} {'page' if p.pages == 1 else 'pages'}"
             if p.pages
@@ -1230,7 +1297,7 @@ class MainWindow(QMainWindow):
                 "error": "This PDF could not be indexed.",
             }.get(p.status, "An abstract wasn’t found in this PDF.")
         )
-        self.extraction_note.setText(p.detail if p.status != "ready" else "")
+        self.extraction_note.setText(self.enrichment_messages.get(p.path, p.detail))
         self.extraction_note.setVisible(bool(self.extraction_note.text()))
         self.file_label.setText(Path(p.path).name)
         self.file_label.setToolTip(p.path)
@@ -1411,7 +1478,16 @@ class MainWindow(QMainWindow):
         if self.explore.job:
             self.closing = True
             self.explore.cancel()
+            self.cancel_enrichment()
             self.statusBar().showMessage("Stopping reference discovery or PDF import…")
+            event.ignore()
+            return
+        if self.enrichment_worker:
+            self.closing = True
+            self.cancel_enrichment()
+            self.chat.text_preparation.cancel()
+            self.chat.stop()
+            self.statusBar().showMessage("Stopping paper metadata recovery…")
             event.ignore()
             return
         if self.chat.text_preparation.workers:
