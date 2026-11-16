@@ -174,3 +174,112 @@ def test_requested_empty_levels_stay_visible_and_depth_change_adds_columns(qtbot
     view.set_graph(graph)
     assert set(view.columns) == {0, 1, 2, 3, 4}
     assert not view.columns[4].cards
+
+
+def metadata_graph():
+    nodes = {
+        "s1": ReferencePaper("s1", "Seed one", local_paths=("one.pdf",)),
+        "s2": ReferencePaper("s2", "Seed two", local_paths=("two.pdf",)),
+        "a": ReferencePaper("a", "Alpha", "Zoe", "2024", venue="NeurIPS"),
+        "b": ReferencePaper("b", "Beta", "Ada", "2020", venue="ICML"),
+        "c": ReferencePaper("c", "Gamma"),
+    }
+    return ReferenceGraph(
+        nodes=nodes,
+        levels={"s1": 0, "s2": 0, "a": 1, "b": 1, "c": 1},
+        edges={("s1", "a"), ("s2", "a"), ("s1", "b"), ("a", "b"), ("b", "s1")},
+    )
+
+
+def displayed_ids(column):
+    return [
+        column.content.itemAt(i).widget().paper.id
+        for i in range(column.content.count())
+        if hasattr(column.content.itemAt(i).widget(), "paper")
+        and not column.content.itemAt(i).widget().isHidden()
+    ]
+
+
+def test_column_controls_sort_filter_independently_and_clear_via_popup(qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    view = ReferenceView()
+    qtbot.addWidget(view)
+    view.resize(800, 500)
+    view.show()
+    graph = metadata_graph()
+    view.set_graph(graph)
+    seeds, refs = view.columns[0], view.columns[1]
+    assert displayed_ids(refs) == ["a", "b", "c"]
+    refs.sort.setCurrentIndex(refs.sort.findData("year_asc"))
+    assert displayed_ids(refs) == ["b", "a", "c"]
+    refs.year_min.setValue(2024)
+    refs.incoming_min.setValue(2)
+    refs.venue.setCurrentIndex(refs.venue.findData("neurips"))
+    assert displayed_ids(refs) == ["a"]
+    assert displayed_ids(seeds) == ["s1", "s2"]
+    assert refs.heading.text() == "DIRECT REFERENCES · 1 / 3"
+    assert refs.filter_button.text() == "Filter (3)"
+    assert graph == metadata_graph()  # Filtering changes presentation, not the saved graph.
+    refs.filter_menu.popup(refs.filter_button.mapToGlobal(QPoint()))
+    qtbot.waitUntil(refs.filter_menu.isVisible)
+    qtbot.mouseClick(refs.filter_menu.findChild(QPushButton), Qt.MouseButton.LeftButton)
+    assert displayed_ids(refs) == ["b", "a", "c"]
+    assert refs.sort.currentData() == "year_asc"
+    assert refs.filter_button.text() == "Filter"
+    assert refs.heading.text() == "DIRECT REFERENCES · 3"
+    refs.filter_menu.close()
+
+
+def test_hidden_papers_have_no_arrows_and_filter_reset_restores_selection(qtbot):
+    view = ReferenceView()
+    qtbot.addWidget(view)
+    view.resize(800, 500)
+    view.show()
+    view.set_graph(metadata_graph())
+    qtbot.wait(10)
+    view.highlight("a")
+    qtbot.waitUntil(lambda: len(view.links) == 2)
+    refs = view.columns[1]
+    refs.query.setText("missing")
+    qtbot.waitUntil(lambda: not view.links)
+    assert refs.empty.isVisible()
+    assert view.nodes["a"].isChecked()
+    assert view.connection_selection == "a"
+    refs.query.clear()
+    qtbot.waitUntil(lambda: len(view.links) == 2)
+    view.columns[0].query.setText("Seed one")
+    qtbot.waitUntil(lambda: len(view.links) == 1)
+    assert view.columns[1].counts["a"] == 2  # Other columns' filters do not change counts.
+
+
+def test_options_survive_progress_and_theme_changes_and_can_reset(qtbot):
+    from dataclasses import replace
+
+    from papercraft.reference_filters import ColumnOptions
+
+    view = ReferenceView()
+    qtbot.addWidget(view)
+    graph = metadata_graph()
+    view.set_graph(graph)
+    refs = view.columns[1]
+    refs.sort.setCurrentIndex(refs.sort.findData("year_desc"))
+    refs.venue.setCurrentIndex(refs.venue.findData("neurips"))
+    for theme in THEMES.values():
+        view.theme = theme
+        view.set_graph(graph)
+        assert view.columns[1] is refs
+        assert displayed_ids(refs) == ["a"]
+    updated = graph.snapshot()
+    updated.nodes["d"] = replace(updated.nodes["a"], id="d", title="Delta", year="2025")
+    updated.levels["d"] = 1
+    updated.edges.add(("s1", "d"))
+    view.set_graph(updated)
+    assert view.columns[1] is not refs
+    assert displayed_ids(view.columns[1]) == ["d", "a"]
+    assert view.columns[1].sort.currentData() == "year_desc"
+    view.reset_column_options()
+    assert displayed_ids(view.columns[1]) == ["a", "b", "d", "c"]
+    assert view.columns[1].filter_button.text() == "Filter"
+    assert not view.column_options
+    assert view.columns[0].sort.currentData() == ColumnOptions().sort

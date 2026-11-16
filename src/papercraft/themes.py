@@ -299,6 +299,8 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             selection-color: white;
         }}
         QComboBox {{ padding-right: 28px; min-height: 18px; }}
+        QComboBox#referenceSort {{ padding: 5px 24px 5px 7px; font-size: 11px; }}
+        QToolButton#referenceFilter {{ padding: 5px 7px; font-size: 11px; }}
         QComboBox::drop-down {{ border: none; width: 24px; background: transparent; }}
         QComboBox::down-arrow {{ image: none; }}
         QComboBox QAbstractItemView {{ background: {t.paper}; color: {t.ink};
