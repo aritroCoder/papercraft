@@ -16,7 +16,7 @@ references; they are not part of the application or installers.
 - Incremental refresh: unchanged PDFs reuse cached metadata.
 - Paper titles from document metadata or prominent front-page text, with filename fallback.
 - Extracted abstracts, available author metadata, page counts, and file sizes.
-- Background recovery of missing library details from local OCR and matched Crossref records.
+- Background recovery of missing library details using local OCR and Explore's shared scholarly lookup.
 - Search by title, author, filename, or abstract; sort by title or file modification time.
 - Collapsible, resizable sidebar, with an icon-only filter for saved papers and tags.
 - Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
@@ -359,10 +359,13 @@ Tavily's account limits and the model provider's context window still apply.
 ### Scanned PDFs and local OCR
 
 After indexing, missing library metadata is enriched in the background. The first
-three pages are read with the same local OCR engine used by chat. A DOI or title
-is then looked up through Crossref to fill missing authors, publication year,
-abstract, and DOI when a confident match is available. Only the identifier or
-title is sent to Crossref, not PDF files or their body text. No API key is needed.
+three pages are read with the same local OCR engine used by chat. Reading and
+Explore share one resolver, response cache, and abstract parser, using Crossref,
+DataCite, and OpenAlex to fill missing authors, publication year, abstract, and
+DOI when a confident match is available. Verified seed metadata found in Explore
+also updates Reading immediately. Papers without a DOI can use a verified
+OpenAlex record. Only identifiers and bibliographic search hints leave the
+device; PDF files and body text stay local. No API key is needed.
 The overview and search update automatically, with the metadata source shown
 below the abstract. Existing metadata, notes, tags, bookmarks, and reading
 position are preserved. Locked PDFs must still be unlocked in the reader.
@@ -370,7 +373,8 @@ position are preserved. Locked PDFs must still be unlocked in the reader.
 Results are saved locally. Unsuccessful matches are cached for a day; connection
 failures can be retried by refreshing after 15 minutes. **File → Re-extract all
 metadata** clears the lookup cache immediately. If offline, recovered local text
-is still available. Crossref coverage varies, and some records omit abstracts.
+is still available. Coverage varies, and some records omit abstracts. Older
+Crossref-only attempts are retried automatically with the shared resolver.
 
 Selecting a paper starts background text preparation. Pages with usable text
 skip OCR; scanned or sparse-text pages use the bundled RapidOCR PP-OCRv6 small

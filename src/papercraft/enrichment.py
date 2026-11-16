@@ -1,43 +1,32 @@
-"""Background front-matter recovery and conservative Crossref metadata matching."""
+"""Background front-matter recovery using the shared Explore metadata resolver."""
 
 import logging
 import re
 from dataclasses import replace
-from difflib import SequenceMatcher
-from html.parser import HTMLParser
 from pathlib import Path
 from threading import Event
-from urllib.parse import quote
 
 import httpx
 from PySide6.QtCore import QObject, QRunnable, Signal
 
-from papercraft import __version__
 from papercraft.ai import ChatError
 from papercraft.indexing import clean, extract_abstract
 from papercraft.ocr import PaperText, check_cancelled, fingerprint, prepare_text
+from papercraft.references import (
+    Cancelled,
+    CrossrefClient,
+    DiscoveryError,
+    ReferenceStore,
+    parse_work,
+)
 
 log = logging.getLogger(__name__)
-DOI = re.compile(r"\b10\.\d{4,9}/[^\s<>\"]+", re.I)
+# Retry older Crossref-only attempts once with the shared multi-provider resolver.
+METADATA_VERSION = "scholarly-v2"
 
 
-class PlainText(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-
-    def handle_data(self, data):
-        self.parts.append(data)
-
-    def handle_endtag(self, tag):
-        if tag in {"p", "jats:p", "title", "jats:title"}:
-            self.parts.append(" ")
-
-
-def plain_text(value):
-    parser = PlainText()
-    parser.feed(value or "")
-    return clean("".join(parser.parts))
+def metadata_stamp(path):
+    return f"{METADATA_VERSION}:{fingerprint(path)}"
 
 
 def title_key(value):
@@ -88,89 +77,101 @@ def front_title(text):
     return next((title for title in front_titles(text) if len(title.split()) >= 4), "")
 
 
-def matching_title(local, remote):
-    local, remote = title_key(local), title_key(remote)
-    if len(local.split()) < 3:
-        return local == remote and len(local) >= 12
-    return SequenceMatcher(None, local, remote).ratio() >= 0.94
-
-
-def lookup_metadata(paper, text, cancelled):
-    """Send only an identifier or title, never PDF contents, to Crossref."""
-    check_cancelled(cancelled)
-    # A DOI in the references is not evidence of the identity of this paper.
-    first_page = re.split(r"(?im)^\s*(?:\d+\.?\s+)?references\b", text.split("\f")[0])[0]
-    dois = {m.rstrip(".,;)") for m in DOI.findall(first_page)}
-    doi = paper.doi or (next(iter(dois)) if len(dois) == 1 else "")
-    trusted_title = "" if fallback_title(paper) else paper.title
-    titles = [trusted_title] if trusted_title else front_titles(text)
-    query_title = titles[-1] if titles else ""
-    if not doi and len(title_key(query_title).split()) < 3:
-        return {}
-    headers = {
-        "User-Agent": f"Papercraft/{__version__} (https://github.com/aritroCoder/papercraft)"
-    }
-    with httpx.Client(timeout=8, headers=headers, follow_redirects=True) as client:
-        work = None
-        if doi:
-            response = client.get("https://api.crossref.org/works/" + quote(doi, safe=""))
-            check_cancelled(cancelled)
-            if response.status_code != 404:
-                response.raise_for_status()
-                candidate = response.json()["message"]
-                title = plain_text(" ".join(candidate.get("title", [])))
-                if candidate.get("DOI", "").casefold() == doi.casefold() and (
-                    not titles or any(matching_title(local, title) for local in titles)
-                ):
-                    work = candidate
-        if work is None and len(title_key(query_title).split()) >= 3:
-            response = client.get(
-                "https://api.crossref.org/works", params={"query.title": query_title, "rows": 3}
-            )
-            check_cancelled(cancelled)
-            response.raise_for_status()
-            matches = {
-                item["DOI"].casefold(): item
-                for item in response.json()["message"].get("items", [])
-                if item.get("DOI")
-                and any(
-                    matching_title(local, plain_text(" ".join(item.get("title", []))))
-                    for local in titles
-                )
-            }
-            if len(matches) == 1:
-                work = next(iter(matches.values()))
-        if work is None:
-            return {}
-    year = ""
-    for field in ("published-print", "published-online", "published", "issued"):
-        parts = work.get(field, {}).get("date-parts", [])
-        if parts and parts[0] and re.fullmatch(r"(?:19|20)\d{2}", str(parts[0][0])):
-            year = str(parts[0][0])
-            break
-    authors = "; ".join(
-        clean(
-            author.get("name")
-            or " ".join(filter(None, [author.get("given"), author.get("family")]))
-        )
-        for author in work.get("author", [])
-    )
-    abstract = plain_text(work.get("abstract", ""))
-    abstract = re.sub(r"(?i)^abstract\b[\s:—–-]*", "", abstract)
+def metadata_fields(work):
     return {
-        "title": plain_text(" ".join(work.get("title", [])))[:300],
-        "authors": authors[:1000],
-        "year": year,
-        "abstract": abstract[:6000] if len(abstract) >= 40 else "",
-        "doi": work.get("DOI", ""),
+        "title": work.title,
+        "authors": work.authors,
+        "year": work.year,
+        "abstract": work.abstract,
+        "doi": work.doi,
+        "_source": work.source,
     }
+
+
+def merge_metadata(paper, remote):
+    """Fill missing bibliographic fields while preserving the reader's own state."""
+    values = {
+        key: value
+        for key, value in remote.items()
+        if key in {"title", "authors", "year", "abstract", "doi"}
+        and value
+        and (not getattr(paper, key) or (key == "title" and fallback_title(paper)))
+    }
+    return replace(paper, **values)
+
+
+def save_discovered_metadata(library, papers, graph, cancelled):
+    """Make verified Explore seed metadata available in Reading immediately."""
+    originals = {paper.path: paper for paper in papers}
+    updated = []
+    for work in graph.nodes.values():
+        if not work.source:
+            continue
+        for path in work.local_paths:
+            original = originals.get(path)
+            paper = library.get(path)
+            if not original or not paper or cancelled.is_set():
+                continue
+            try:
+                stamp = metadata_stamp(path)
+                stat = Path(path).stat()
+            except OSError:
+                continue
+            if (stat.st_size, stat.st_mtime_ns) != (original.size, original.mtime_ns) or (
+                paper.size,
+                paper.mtime_ns,
+            ) != (original.size, original.mtime_ns):
+                continue
+            merged = merge_metadata(paper, metadata_fields(work))
+            if merged == paper:
+                continue
+            merged = replace(
+                merged,
+                status="ready" if merged.abstract else merged.status,
+                detail=" ".join(
+                    filter(
+                        None,
+                        [
+                            f"Missing details supplied by {work.source}.",
+                            f"DOI: {merged.doi}" if merged.doi else "",
+                        ],
+                    )
+                ),
+            )
+            try:
+                unchanged = metadata_stamp(path) == stamp
+            except OSError:
+                continue
+            if not cancelled.is_set() and unchanged:
+                library.save_metadata(merged, stamp)
+                updated.append(path)
+    return updated
+
+
+def lookup_metadata(paper, text, cancelled, library):
+    """Use Explore's matching, providers, response cache and abstract normalization."""
+    check_cancelled(cancelled)
+    client = CrossrefClient(ReferenceStore(library), cancelled)
+    try:
+        item = client.resolve(paper, text=text)
+        if not item:
+            return {}
+        return {
+            **metadata_fields(parse_work(item)),
+            "_incomplete": bool(client.provider_errors),
+        }
+    except Cancelled:
+        check_cancelled(cancelled)
+        raise
+    finally:
+        client.close()
 
 
 def enrich_paper(library, path, cancelled, progress=lambda _message: None):
     paper = library.get(path)
     if not paper or not needs_enrichment(paper):
         return
-    stamp = fingerprint(path)
+    stamp = metadata_stamp(path)
     if not library.metadata_due(path, stamp):
         return
     if (Path(path).stat().st_size, Path(path).stat().st_mtime_ns) != (paper.size, paper.mtime_ns):
@@ -184,6 +185,7 @@ def enrich_paper(library, path, cancelled, progress=lambda _message: None):
     ):
         if source in paper.detail:
             sources.append(source)
+    sources.extend(re.findall(r"Missing details supplied by [^.]+\.", paper.detail))
     retry_after = 86400
     try:
         prepared = prepare_text(library, path, "", cancelled, progress, max_pages=3)
@@ -213,21 +215,20 @@ def enrich_paper(library, path, cancelled, progress=lambda _message: None):
     progress("Looking up missing paper details…")
     remote = {}
     try:
-        remote = lookup_metadata(paper, text, cancelled)
-        values = {
-            key: value
-            for key, value in remote.items()
-            if value and (not getattr(paper, key) or (key == "title" and fallback_title(paper)))
-        }
-        if values:
-            paper = replace(paper, **values)
-            sources.append("Missing details supplied by Crossref.")
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        remote = lookup_metadata(paper, text, cancelled, library)
+        merged = merge_metadata(paper, remote)
+        if merged != paper:
+            paper = merged
+            sources.append(f"Missing details supplied by {remote.get('_source', 'Crossref')}.")
+        if remote.get("_incomplete"):
+            retry_after = 900
+            sources.append("Some metadata sources are unavailable; refresh to retry later.")
+    except (DiscoveryError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
         log.info("Metadata lookup unavailable for %s", path, exc_info=True)
         retry_after = 900
         sources.append("Online metadata lookup unavailable; refresh to retry later.")
     check_cancelled(cancelled)
-    if fingerprint(path) != stamp:
+    if metadata_stamp(path) != stamp:
         return
     if fallback_title(paper) and not remote.get("title", ""):
         if local_title:
