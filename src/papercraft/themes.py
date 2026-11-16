@@ -237,7 +237,9 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             padding: 8px; border-radius: {t.radius}px; font-size: 11px; }}
         QScrollArea#exploreInspector, QScrollArea#exploreInspector > QWidget > QWidget {{
             background: {t.paper}; border-radius: {t.radius}px; }}
-        QGraphicsView#referenceView {{ background: {t.background}; border: none; }}
+        QWidget#referenceView {{ background: {t.background}; border: none; }}
+        QFrame#referenceColumn {{ background: {soft}; border: none;
+            border-radius: {t.radius}px; }}
         QPushButton#workspaceSwitch {{ text-align: left; padding: 10px;
             border-radius: {t.radius}px; font-size: 13px; }}
         QMainWindow, QWidget#workspace, QWidget#main, QStackedWidget {{

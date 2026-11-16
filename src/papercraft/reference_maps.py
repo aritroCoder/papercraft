@@ -1,0 +1,129 @@
+"""Durable folder maps, independent of the expiring bibliographic response cache."""
+
+import hashlib
+import json
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+
+@dataclass
+class SavedMap:
+    graph: object
+    seeds: set[str]
+    fingerprint: str
+    saved: float
+
+
+def folder_key(root):
+    return str(Path(root).resolve())
+
+
+def configuration(seeds, depth):
+    return json.dumps([sorted(seeds), depth], separators=(",", ":"))
+
+
+def library_fingerprint(papers):
+    values = sorted((p.path, p.size, p.mtime_ns, p.title, p.authors, p.year) for p in papers)
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+class MapStore:
+    def __init__(self, library):
+        self.library = library
+        with library.connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS reference_maps (
+                root TEXT NOT NULL, configuration TEXT NOT NULL, payload TEXT NOT NULL,
+                saved REAL NOT NULL, used REAL NOT NULL, complete INTEGER NOT NULL,
+                PRIMARY KEY (root, configuration)
+            )""")
+
+    def save(self, root, seeds, papers, graph):
+        if not root or not graph.nodes:
+            return False
+        key = configuration(seeds, graph.depth)
+        payload = {
+            "version": 1,
+            "seeds": sorted(seeds),
+            "fingerprint": library_fingerprint(papers),
+            "graph": {
+                "nodes": {key: asdict(node) for key, node in graph.nodes.items()},
+                "edges": sorted(graph.edges),
+                "levels": graph.levels,
+                "warnings": graph.warnings,
+                "depth": graph.depth,
+                "complete": graph.complete,
+                "truncated": graph.truncated,
+            },
+        }
+        now = time.time()
+        with self.library.connect() as db:
+            # Cancellation/outages must not destroy the last finished map for these settings.
+            db.execute(
+                """INSERT INTO reference_maps VALUES (?,?,?,?,?,?)
+                ON CONFLICT(root,configuration) DO UPDATE SET
+                    payload=excluded.payload,saved=excluded.saved,used=excluded.used,
+                    complete=excluded.complete
+                WHERE excluded.complete OR NOT reference_maps.complete""",
+                (folder_key(root), key, json.dumps(payload), now, now, int(graph.complete)),
+            )
+            return db.execute("SELECT changes()").fetchone()[0] > 0
+
+    def load(self, root, seeds=None, depth=None):
+        from papercraft.references import ReferenceGraph, ReferencePaper
+
+        if not root:
+            return None
+        root = folder_key(root)
+        with self.library.connect() as db:
+            if seeds is None:
+                rows = db.execute(
+                    "SELECT * FROM reference_maps WHERE root=? ORDER BY used DESC", (root,)
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM reference_maps WHERE root=? AND configuration=?",
+                    (root, configuration(seeds, depth)),
+                ).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+                if payload["version"] != 1:
+                    continue
+                data = payload["graph"]
+                if not 1 <= data["depth"] <= 4 or len(data["nodes"]) > 200:
+                    continue
+                nodes = {}
+                for key, value in data["nodes"].items():
+                    node = ReferencePaper(**{**value, "local_paths": tuple(value["local_paths"])})
+                    if key != node.id:
+                        raise ValueError("Invalid node identity")
+                    nodes[key] = node
+                levels = data["levels"]
+                if set(levels) != set(nodes) or any(
+                    not isinstance(level, int) or not 0 <= level <= data["depth"]
+                    for level in levels.values()
+                ):
+                    continue
+                edges = {tuple(edge) for edge in data["edges"]}
+                if any(len(edge) != 2 or any(p not in nodes for p in edge) for edge in edges):
+                    continue
+                graph = ReferenceGraph(
+                    nodes,
+                    edges,
+                    levels,
+                    data["warnings"],
+                    data["depth"],
+                    data["complete"],
+                    data["truncated"],
+                )
+                saved = SavedMap(graph, set(payload["seeds"]), payload["fingerprint"], row["saved"])
+                with self.library.connect() as db:
+                    db.execute(
+                        "UPDATE reference_maps SET used=? WHERE root=? AND configuration=?",
+                        (time.time(), root, row["configuration"]),
+                    )
+                return saved
+            except (ValueError, TypeError, KeyError):
+                continue  # An old/corrupt snapshot never prevents opening the library.
+        return None

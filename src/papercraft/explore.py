@@ -1,19 +1,14 @@
 """Native Shared roots workspace: citation graph, paper preview, and folder imports."""
 
-import math
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QFrame,
-    QGraphicsItem,
-    QGraphicsObject,
-    QGraphicsScene,
-    QGraphicsView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -28,6 +23,8 @@ from PySide6.QtWidgets import (
 
 from papercraft.icons import icon
 from papercraft.paper_import import import_seed
+from papercraft.reference_maps import library_fingerprint
+from papercraft.reference_view import ReferenceView
 from papercraft.references import (
     Cancelled,
     CrossrefClient,
@@ -76,211 +73,6 @@ class ExploreTask(QRunnable):
             )
 
 
-class PaperNode(QGraphicsObject):
-    activated = Signal(str)
-    width = 218
-    height = 94
-
-    def __init__(self, paper, level, shared, theme):
-        super().__init__()
-        self.paper, self.level, self.shared, self.theme = paper, level, shared, theme
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"{paper.title}\n{paper.authors}\n{paper.year}\n{paper.detail}")
-        self.warning_icon = icon("warning", "#543900")
-
-    def boundingRect(self):
-        return QRectF(0, 0, self.width, self.height)
-
-    def paint(self, painter, option, widget=None):
-        t = self.theme
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        selected = self.isSelected() or self.hasFocus()
-        soft = "#e3e9d7" if t.name == "Moss" else t.selection
-        painter.setBrush(QColor(soft if selected else t.paper))
-        painter.setPen(
-            QPen(QColor(t.accent if selected or self.shared else t.line), 2 if selected else 1)
-        )
-        painter.drawRoundedRect(self.boundingRect().adjusted(1, 1, -1, -1), t.radius, t.radius)
-        if self.paper.local_paths:
-            painter.fillRect(QRectF(1, 14, 3, self.height - 28), QColor(t.accent))
-        font = QFont(painter.font())
-        font.setPixelSize(9)
-        painter.setFont(font)
-        painter.setPen(QColor(t.accent))
-        caption = "SEED" if self.level == 0 else f"LEVEL {self.level}"
-        if self.shared:
-            caption += f" · {self.shared} CITING PAPERS"
-        painter.drawText(QRectF(13, 10, 170 if self.paper.needs_doi else 192, 13), caption)
-        if self.paper.needs_doi:
-            self.warning_icon.paint(painter, 190, 8, 18, 18)
-        font.setPixelSize(12)
-        painter.setFont(font)
-        painter.setPen(QColor(t.ink))
-        painter.save()
-        painter.setClipRect(QRectF(13, 28, 192, 36))
-        painter.drawText(
-            QRectF(13, 28, 192, 36),
-            Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop,
-            self.paper.title,
-        )
-        painter.restore()
-        font.setPixelSize(10)
-        painter.setFont(font)
-        painter.setPen(QColor(t.muted))
-        metadata = " · ".join(
-            filter(None, [self.paper.year, "Local PDF" if self.paper.local_paths else "Reference"])
-        )
-        painter.drawText(QRectF(13, 73, 192, 14), metadata)
-
-    def mousePressEvent(self, event):
-        super().mousePressEvent(event)
-        self.activated.emit(self.paper.id)
-
-    def keyPressEvent(self, event):
-        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space}:
-            self.activated.emit(self.paper.id)
-            event.accept()
-        else:
-            super().keyPressEvent(event)
-
-
-class ReferenceView(QGraphicsView):
-    paper_selected = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("referenceView")
-        self.setAccessibleName(
-            "Shared roots reference map. Use Select paper for keyboard navigation."
-        )
-        self.setScene(QGraphicsScene(self))
-        self.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.graph = ReferenceGraph()
-        self.theme = THEMES["Fieldnotes"]
-        self.nodes = {}
-        self.links = []
-        self.selected = ""
-
-    def set_graph(self, graph, selected="", fit=False):
-        self.graph, self.selected = graph, selected
-        self.scene().clear()
-        self.nodes, self.links = {}, []
-        t = self.theme
-        self.setBackgroundBrush(QColor(t.background))
-        levels = sorted(set(graph.levels.values()))
-        if not levels:
-            message = self.scene().addText("Choose seed papers in the sidebar to begin.")
-            message.setDefaultTextColor(QColor(t.muted))
-            self.scene().setSceneRect(message.boundingRect().adjusted(-30, -30, 30, 30))
-            return
-        groups = [
-            [p for p in graph.nodes.values() if graph.levels[p.id] == level] for level in levels
-        ]
-        height = max(len(group) for group in groups) * 118 + 90
-        for level, group in zip(levels, groups, strict=True):
-            # Shared works are grouped together so converging citation lines are apparent.
-            group.sort(key=lambda p: (-len(graph.parents(p.id)), p.title.casefold()))
-            x = level * 330 + 24
-            lane_path = QPainterPath()
-            lane_path.addRoundedRect(
-                QRectF(x - 10, 12, 238, height - 20),
-                t.radius,
-                t.radius,
-            )
-            lane = self.scene().addPath(
-                lane_path,
-                QPen(Qt.PenStyle.NoPen),
-                QColor("#e3e9d7" if t.name == "Moss" else t.selection),
-            )
-            lane.setOpacity(0.35)
-            caption = (
-                "FOLDER SEEDS"
-                if level == 0
-                else "DIRECT REFERENCES"
-                if level == 1
-                else f"LEVEL {level}"
-            )
-            heading = self.scene().addText(caption)
-            heading.setDefaultTextColor(QColor(t.muted))
-            heading.setPos(x, 20)
-            for index, paper in enumerate(group):
-                count = len(graph.parents(paper.id))
-                node = PaperNode(paper, level, count if count > 1 else 0, t)
-                node.setPos(x, 60 + index * 118 + (height - 90 - len(group) * 118) / 2)
-                node.setZValue(2)
-                node.activated.connect(self.paper_selected)
-                self.scene().addItem(node)
-                self.nodes[paper.id] = node
-        for a, b in sorted(graph.edges):
-            start, end = self.nodes[a], self.nodes[b]
-            p1 = start.pos() + QPointF(start.width, start.height / 2)
-            p2 = end.pos() + QPointF(0, end.height / 2)
-            path = QPainterPath(p1)
-            if graph.levels[b] <= graph.levels[a]:
-                # Back/cycle edges route above cards, without recursive layout.
-                p1 = start.pos() + QPointF(start.width / 2, 0)
-                p2 = end.pos() + QPointF(end.width / 2, 0)
-                path = QPainterPath(p1)
-                path.cubicTo(p1 + QPointF(0, -35), p2 + QPointF(0, -35), p2)
-            else:
-                mid = (p1.x() + p2.x()) / 2
-                path.cubicTo(QPointF(mid, p1.y()), QPointF(mid, p2.y()), p2)
-            edge = self.scene().addPath(path)
-            tangent = path.pointAtPercent(0.99)
-            angle = math.atan2(p2.y() - tangent.y(), p2.x() - tangent.x())
-            arrow = QPolygonF(
-                [
-                    p2,
-                    p2 - QPointF(8 * math.cos(angle - 0.5), 8 * math.sin(angle - 0.5)),
-                    p2 - QPointF(8 * math.cos(angle + 0.5), 8 * math.sin(angle + 0.5)),
-                ]
-            )
-            tip = self.scene().addPolygon(arrow)
-            self.links.append((a, b, edge, tip))
-        self.scene().setSceneRect(self.scene().itemsBoundingRect().adjusted(-20, -20, 20, 20))
-        self.highlight(selected)
-        if fit:
-            self.fit_graph()
-
-    def highlight(self, selected):
-        self.selected = selected
-        for identity, node in self.nodes.items():
-            node.setSelected(identity == selected)
-        for a, b, edge, tip in self.links:
-            color = QColor(self.theme.accent)
-            active = selected in {a, b}
-            color.setAlphaF(0.95 if active else 0.28)
-            edge.setPen(QPen(color, 2 if active else 1.2))
-            tip.setPen(QPen(Qt.PenStyle.NoPen))
-            tip.setBrush(color)
-
-    def fit_graph(self):
-        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-        # Keep large maps navigable rather than shrinking titles into unreadable dots.
-        if self.transform().m11() < 0.55:
-            self.resetTransform()
-            self.scale(0.55, 0.55)
-        if self.selected in self.nodes:
-            self.centerOn(self.nodes[self.selected])
-
-    def zoom(self, factor):
-        current = self.transform().m11()
-        if 0.3 <= current * factor <= 2.5:
-            self.scale(factor, factor)
-
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.zoom(1.15 if event.angleDelta().y() > 0 else 1 / 1.15)
-            event.accept()
-        else:
-            super().wheelEvent(event)
-
-
 class ExplorePanel(QWidget):
     reading_requested = Signal(str)
     library_changed = Signal(str)
@@ -302,6 +94,8 @@ class ExplorePanel(QWidget):
         self.job = None
         self.importing = False
         self.indexing = False
+        self.saved_map = None
+        self.build_context = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.client_factory = CrossrefClient
@@ -320,7 +114,7 @@ class ExplorePanel(QWidget):
         layout.addWidget(
             text_label(
                 "Follow references from your folder. "
-                "Shared papers appear once, with all their citation links.",
+                "Scroll each level independently. Select a paper to see its incoming citations.",
                 "exploreMuted",
             )
         )
@@ -333,7 +127,9 @@ class ExplorePanel(QWidget):
         self.depth.currentIndexChanged.connect(self.depth_changed)
         controls.addWidget(self.depth)
         self.build_button = QPushButton("Build map", objectName="primary")
-        self.build_button.clicked.connect(self.build_map)
+        self.build_button.clicked.connect(
+            lambda: self.build_map(rebuild=True, fresh=self.saved_map is not None)
+        )
         controls.addWidget(self.build_button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.cancel)
@@ -382,19 +178,12 @@ class ExplorePanel(QWidget):
         self.view.paper_selected.connect(self.select_paper)
         canvas_layout.addWidget(self.view, 1)
         footer = QHBoxLayout()
-        footer.addWidget(text_label("Citing paper → reference", "exploreMuted"), 1)
-        for caption, action in [
-            ("−", lambda: self.view.zoom(1 / 1.2)),
-            ("+", lambda: self.view.zoom(1.2)),
-            ("Fit", self.view.fit_graph),
-        ]:
-            button = QPushButton(caption)
-            button.setAccessibleName(
-                {"−": "Zoom out", "+": "Zoom in", "Fit": "Fit reference map"}[caption]
-            )
-            button.setFixedWidth(38)
-            button.clicked.connect(action)
-            footer.addWidget(button)
+        footer.addWidget(
+            text_label("Only the selected paper’s incoming citations are shown.", "exploreMuted"), 1
+        )
+        clear = QPushButton("Clear selection", objectName="quietButton")
+        clear.clicked.connect(lambda: self.select_paper(""))
+        footer.addWidget(clear)
         canvas_layout.addLayout(footer)
         self.splitter.addWidget(canvas)
         self.inspector = QScrollArea()
@@ -440,6 +229,40 @@ class ExplorePanel(QWidget):
         self.splitter.setSizes([680, 260])
         self.refresh_controls()
 
+    def restore_map(self, latest=False):
+        saved = self.store.maps.load(
+            self.root,
+            None if latest else self.seeds,
+            None if latest else self.depth.currentIndex() + 1,
+        )
+        if not saved:
+            return False
+        self.saved_map = saved
+        if latest:
+            paths = {paper.path for paper in self.papers}
+            self.seeds = saved.seeds & paths
+            self.depth.blockSignals(True)
+            self.depth.setCurrentIndex(saved.graph.depth - 1)
+            self.depth.blockSignals(False)
+        self.show_graph(saved.graph, fit=True)
+        self.saved_status()
+        self.refresh_controls()
+        return True
+
+    def saved_status(self):
+        if not self.saved_map:
+            return
+        date = datetime.fromtimestamp(self.saved_map.saved).strftime("%d %b, %H:%M")
+        changed = self.saved_map.fingerprint != library_fingerprint(self.papers)
+        self.progress_label.setText(
+            f"Saved map · {date} · "
+            + (
+                "folder changed; Rebuild map to update."
+                if changed
+                else "restored locally. Rebuild map for fresh results."
+            )
+        )
+
     def set_library(self, root, papers):
         old = {(p.path, p.mtime_ns, p.size, p.title) for p in self.papers}
         new = {(p.path, p.mtime_ns, p.size, p.title) for p in papers}
@@ -450,11 +273,16 @@ class ExplorePanel(QWidget):
         self.root, self.papers = root, list(papers)
         paths = {p.path for p in papers}
         self.seeds = (self.seeds & paths if same_root else set()) | (paths - old_paths)
-        self.show_seed_graph()
-        self.progress_label.setText("Folder seeds updated. Build map to discover their references.")
+        if same_root and self.saved_map:
+            self.saved_status()
+        elif not self.restore_map(latest=True):
+            self.saved_map = None
+            self.show_seed_graph()
+            self.progress_label.setText("Choose seeds and Build map to discover their references.")
         self.refresh_controls()
 
     def show_seed_graph(self):
+        self.saved_map = None
         self.pending_selection = ""
         graph = ReferenceGraph(depth=self.depth.currentIndex() + 1)
         for paper in self.papers:
@@ -477,32 +305,43 @@ class ExplorePanel(QWidget):
         if self.job:
             return
         self.seeds = set(paths)
+        if self.restore_map():
+            return
         self.show_seed_graph()
         self.progress_label.setText("Seed selection changed. Build map to follow these references.")
         self.refresh_controls()
 
     def depth_changed(self):
-        if self.graph.complete and not self.job:
-            self.build_map()
-        else:
+        if self.job:
+            return
+        if not self.restore_map():
             self.show_seed_graph()
-            self.progress_label.setText("Depth changed. Build map to discover the selected levels.")
+            self.progress_label.setText("Choose Build map to generate this depth.")
+            self.refresh_controls()
 
-    def build_map(self):
+    def build_map(self, *, rebuild=False, fresh=False):
         if self.job or self.indexing or not self.seeds:
+            return
+        if not rebuild and self.restore_map():
             return
         papers = [p for p in self.papers if p.path in self.seeds]
         depth = self.depth.currentIndex() + 1
+        root, seeds, all_papers = self.root, set(self.seeds), list(self.papers)
+        self.build_context = (root, seeds, all_papers)
 
         def discover(cancel, progress):
             client = self.client_factory(self.store, cancel)
+            if hasattr(client, "refresh_cache"):
+                client.refresh_cache = fresh
             try:
-                return build_graph(papers, depth, client, cancel, progress)
+                graph = build_graph(papers, depth, client, cancel, progress)
+                self.store.maps.save(root, seeds, all_papers, graph)
+                return graph
             finally:
                 client.close()
 
         self.start_task(discover)
-        self.progress_label.setText("Automatically resolving papers and references…")
+        self.progress_label.setText("Resolving papers · parallel lookups and batched references…")
 
     def start_task(self, function, importing=False):
         self.importing = importing
@@ -524,14 +363,19 @@ class ExplorePanel(QWidget):
         self.importing = False
         if isinstance(result, ReferenceGraph):
             self.show_graph(result, fit=True)
+            context = self.build_context
+            saved = self.store.maps.load(context[0], context[1], result.depth) if context else None
+            if saved and saved.graph.complete == result.complete:
+                self.saved_map = saved
             self.progress_label.setText(
-                "Map ready · scholarly metadata · cached for 7 days."
+                "Map saved · reopen this folder to restore it instantly."
                 if result.complete and not result.warnings
                 else "Partial map · see discovery notices below."
             )
         elif result is not None and importing:
             self.library_changed.emit(result.path)
             self.progress_label.setText("Added to your folder and indexed as a seed.")
+        self.build_context = None
         if error:
             self.warning.setText(error)
             self.warning.show()
@@ -541,7 +385,7 @@ class ExplorePanel(QWidget):
         self.idle.emit()
         # Import explicitly requests a new seed, so refresh its new reference neighborhood.
         if result is not None and importing and not getattr(self.window(), "closing", False):
-            QTimer.singleShot(0, self, self.build_map)
+            QTimer.singleShot(0, self, lambda: self.build_map(rebuild=True))
 
     def cancel(self):
         if self.job:
@@ -556,6 +400,12 @@ class ExplorePanel(QWidget):
     def refresh_controls(self):
         busy = self.job is not None
         self.build_button.setEnabled(bool(self.seeds) and not busy and not self.indexing)
+        self.build_button.setText("Rebuild map" if self.saved_map else "Build map")
+        self.build_button.setToolTip(
+            "Fetch fresh metadata and replace the saved map."
+            if self.saved_map
+            else "Build and save this folder's reference map."
+        )
         self.depth.setEnabled(not busy and not self.indexing)
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
@@ -591,7 +441,7 @@ class ExplorePanel(QWidget):
         ):
             match = query in f"{paper.title} {paper.authors} {paper.year}".casefold()
             if identity in self.view.nodes:
-                self.view.nodes[identity].setOpacity(1 if match else 0.18)
+                self.view.nodes[identity].set_match(match)
             if match:
                 if paper.needs_doi:
                     self.paper_picker.addItem(icon("warning", "#543900"), paper.title, identity)
@@ -613,13 +463,15 @@ class ExplorePanel(QWidget):
         identity = self.paper_picker.itemData(index)
         if identity:
             self.select_paper(identity)
-            self.view.centerOn(self.view.nodes[identity])
+            self.view.reveal(identity)
 
     def select_paper(self, identity):
-        if identity not in self.graph.nodes:
+        if identity and identity not in self.graph.nodes:
             return
         self.selected = identity
         self.view.highlight(identity)
+        if identity:
+            self.view.reveal(identity)
         self.paper_picker.blockSignals(True)
         self.paper_picker.setCurrentIndex(self.paper_picker.findData(identity))
         self.paper_picker.blockSignals(False)
@@ -797,7 +649,7 @@ class ExplorePanel(QWidget):
             self.warning.setText(str(error))
             self.warning.show()
             return
-        self.build_map()
+        self.build_map(rebuild=True)
 
     def set_theme(self, theme):
         self.theme = self.view.theme = theme
