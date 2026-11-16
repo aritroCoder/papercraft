@@ -5,7 +5,6 @@ from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -34,7 +33,7 @@ from papercraft.references import (
     build_graph,
     normalize_doi,
 )
-from papercraft.themes import THEMES, serif_family
+from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox
 
 
@@ -106,19 +105,6 @@ class ExplorePanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 12)
         layout.setSpacing(12)
-        heading = QHBoxLayout()
-        self.title = text_label("Ideas in common", "exploreTitle")
-        heading.addWidget(self.title, 1)
-        self.summary = text_label("", "exploreMuted", wrap=False)
-        heading.addWidget(self.summary)
-        layout.addLayout(heading)
-        layout.addWidget(
-            text_label(
-                "Follow references from your folder. "
-                "Scroll each level independently. Select a paper to see its incoming citations.",
-                "exploreMuted",
-            )
-        )
         controls = QHBoxLayout()
         controls.addWidget(text_label("Depth", wrap=False))
         self.depth = ComboBox()
@@ -137,6 +123,8 @@ class ExplorePanel(QWidget):
         self.cancel_button.hide()
         controls.addWidget(self.cancel_button)
         controls.addStretch()
+        self.summary = text_label("", "exploreMuted", wrap=False)
+        controls.addWidget(self.summary)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find in map…")
         self.search.setAccessibleName("Find a paper in the reference map")
@@ -641,8 +629,5 @@ class ExplorePanel(QWidget):
         self.notice_close.setIcon(icon("close", theme.muted))
         self.preview_button.setIcon(icon("book", theme.accent))
         self.add_button.setIcon(icon("plus", "#ffffff"))
-        font = QFont(serif_family() if theme.serif else self.font().family())
-        font.setPixelSize(29)
-        self.title.setFont(font)
         self.view.set_graph(self.graph, self.selected)
         self.update_details()

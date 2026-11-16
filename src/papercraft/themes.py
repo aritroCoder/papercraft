@@ -230,7 +230,6 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
             }}
 
         QWidget#explorePanel {{ background: {t.background}; color: {t.ink}; }}
-        QLabel#exploreTitle {{ font: 29px "{family}"; color: {t.ink}; }}
         QLabel#explorePaperTitle {{ font: 22px "{family}"; color: {t.ink}; }}
         QLabel#exploreMuted {{ color: {t.muted}; font-size: 11px; }}
         QWidget#exploreNoticeBanner {{ background: {soft}; border-radius: {t.radius}px; }}
