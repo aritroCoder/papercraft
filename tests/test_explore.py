@@ -499,3 +499,15 @@ def test_notice_can_be_dismissed_to_expand_columns_and_stays_hidden_on_redraw(
     graph.warnings.append("A new discovery notice.")
     panel.show_graph(graph)
     assert panel.notice_banner.isVisible()
+
+
+def test_changing_folders_resets_column_controls(qtbot, library, tmp_path, make_pdf):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.explore.show_graph(fake_graph(window))
+    column = window.explore.view.columns[0]
+    column.query.setText("no match")
+    column.sort.setCurrentIndex(column.sort.findData("year_asc"))
+    other = tmp_path / "other"
+    other.mkdir()
+    window.explore.set_library(str(other), [])
+    assert not window.explore.view.column_options

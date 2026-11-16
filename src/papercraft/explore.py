@@ -261,6 +261,7 @@ class ExplorePanel(QWidget):
         same_root = root == self.root
         if not same_root:
             self.dismissed_notices.clear()
+            self.view.reset_column_options()
         if same_root and old == new:
             return
         old_paths = {p.path for p in self.papers} if same_root else set()
@@ -433,7 +434,7 @@ class ExplorePanel(QWidget):
         query = self.search.text().casefold().strip()
         matches = 0
         for identity, paper in self.graph.nodes.items():
-            match = query in f"{paper.title} {paper.authors} {paper.year}".casefold()
+            match = query in f"{paper.title} {paper.authors} {paper.year} {paper.venue}".casefold()
             if identity in self.view.nodes:
                 self.view.nodes[identity].set_match(match)
             matches += int(match)
@@ -489,6 +490,7 @@ class ExplorePanel(QWidget):
                     [
                         paper.authors,
                         paper.year,
+                        paper.venue,
                         paper.doi,
                         paper.source,
                         "No DOI listed; identified by OpenAlex."

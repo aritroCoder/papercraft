@@ -330,3 +330,23 @@ def test_local_abstract_preserved_when_sources_have_none(library):
         assert "local PDF abstract" in item["_registry"]
     finally:
         client.close()
+
+
+def test_openalex_enrichment_fills_missing_venue_and_preserves_publisher_venue(library):
+    remote = record()
+    remote["primary_location"] = {"source": {"display_name": "NeurIPS"}}
+    original = {"DOI": "10.1234/agents", "title": [TITLE]}
+    client, _ = client_for(
+        library,
+        records={"https://doi.org/10.1234/agents": remote},
+        crossref=[original],
+    )
+    try:
+        item = client.resolve(Paper("missing.pdf", TITLE))
+        assert parse_work(item).venue == "NeurIPS"
+        # A direct OpenAlex response must also preserve a cached publisher's venue.
+        client.remember_work({**original, "container-title": ["Publisher journal"]})
+        item = client.remember_work(normalize_work(remote))
+        assert parse_work(item).venue == "Publisher journal"
+    finally:
+        client.close()

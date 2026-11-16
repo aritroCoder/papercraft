@@ -113,7 +113,9 @@ class PaperPreview(QDialog):
         title.setWordWrap(True)
         title.setTextFormat(Qt.TextFormat.PlainText)
         details.addWidget(title)
-        metadata = QLabel(" · ".join(filter(None, [paper.authors, paper.year, paper.doi])))
+        metadata = QLabel(
+            " · ".join(filter(None, [paper.authors, paper.year, paper.venue, paper.doi]))
+        )
         metadata.setWordWrap(True)
         metadata.setTextFormat(Qt.TextFormat.PlainText)
         details.addWidget(metadata)

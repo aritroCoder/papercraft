@@ -6,25 +6,35 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QRegion
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLayout,
+    QLineEdit,
+    QMenu,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from papercraft.icons import icon
+from papercraft.reference_filters import ColumnOptions, incoming_counts, matches, ordered_papers
 from papercraft.references import ReferenceGraph
 from papercraft.themes import THEMES
+from papercraft.widgets import ComboBox
 
 
 class PaperCard(QAbstractButton):
     def __init__(self, paper, level, shared, theme, parent=None):
         super().__init__(parent)
         self.paper, self.level, self.shared, self.theme = paper, level, shared, theme
+        self.incoming_count = shared
         self.match = True
         self.setFixedSize(228, 112)
         self.setCheckable(True)
@@ -37,7 +47,9 @@ class PaperCard(QAbstractButton):
             "Select to inspect this paper and show its incoming citations."
         )
         self.setToolTip(
-            "\n".join(filter(None, [paper.title, paper.authors, paper.year, paper.detail]))
+            "\n".join(
+                filter(None, [paper.title, paper.authors, paper.year, paper.venue, paper.detail])
+            )
         )
         self.warning_icon = icon("warning", "#543900")
 
@@ -63,8 +75,8 @@ class PaperCard(QAbstractButton):
         painter.setFont(font)
         painter.setPen(QColor(t.accent))
         caption = "SEED" if self.level == 0 else f"LEVEL {self.level}"
-        if self.shared:
-            caption += f" · {self.shared} CITING PAPERS"
+        if self.level:
+            caption += f" · {self.incoming_count} INCOMING"
         painter.drawText(QRectF(13, 11, 174 if self.paper.needs_doi else 202, 14), caption)
         if self.paper.needs_doi:
             self.warning_icon.paint(painter, 199, 9, 18, 18)
@@ -87,11 +99,14 @@ class PaperCard(QAbstractButton):
                 None,
                 [
                     self.paper.year,
-                    "Local PDF" if self.paper.local_paths else "Reference",
+                    self.paper.venue or ("Local PDF" if self.paper.local_paths else "Reference"),
                 ],
             )
         )
-        painter.drawText(QRectF(13, 91, 202, 14), metadata)
+        painter.drawText(
+            QRectF(13, 91, 202, 14),
+            painter.fontMetrics().elidedText(metadata, Qt.TextElideMode.ElideRight, 202),
+        )
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(t.accent), 1, Qt.PenStyle.DotLine))
@@ -115,26 +130,65 @@ class ColumnBody(QWidget):
 
 
 class LevelColumn(QFrame):
-    def __init__(self, level, papers, parents, theme, board):
+    def __init__(self, level, papers, counts, theme, board):
         super().__init__()
+        self.level, self.papers, self.counts, self.board = level, papers, counts, board
         self.setObjectName("referenceColumn")
         self.setFixedWidth(256)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        caption = (
+        self.caption = caption = (
             "FOLDER SEEDS"
             if level == 0
             else "DIRECT REFERENCES"
             if level == 1
             else f"LEVEL {level}"
         )
+        self.header = QWidget()
+        header_layout = QVBoxLayout(self.header)
+        header_layout.setContentsMargins(10, 8, 10, 8)
+        header_layout.setSpacing(6)
         self.heading = QLabel(f"{caption} · {len(papers)}")
         self.heading.setObjectName("exploreMuted")
-        self.heading.setFixedHeight(44)
-        self.heading.setContentsMargins(12, 0, 8, 0)
-        layout.addWidget(self.heading)
+        self.heading.setFixedHeight(22)
+        header_layout.addWidget(self.heading)
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+        self.sort = ComboBox()
+        self.sort.setObjectName("referenceSort")
+        self.sort.setMinimumWidth(0)
+        self.sort.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.sort.setAccessibleName(f"{caption}: sort papers")
+        for label, value in (
+            ("Most incoming refs", "incoming_desc"),
+            ("Fewest incoming refs", "incoming_asc"),
+            ("Year: newest first", "year_desc"),
+            ("Year: oldest first", "year_asc"),
+            ("Title: A–Z", "title_asc"),
+            ("Title: Z–A", "title_desc"),
+            ("Author: A–Z", "authors_asc"),
+            ("Author: Z–A", "authors_desc"),
+            ("Venue: A–Z", "venue_asc"),
+            ("Venue: Z–A", "venue_desc"),
+        ):
+            self.sort.addItem(label, value)
+        self.sort.setToolTip(
+            "Sort this column. Incoming references count papers in earlier columns."
+        )
+        controls.addWidget(self.sort, 1)
+        self.filter_button = QToolButton()
+        self.filter_button.setObjectName("referenceFilter")
+        self.filter_button.setText("Filter")
+        self.filter_button.setAccessibleName(f"{caption}: filter papers")
+        self.filter_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.filter_menu = QMenu(self.filter_button)
+        self.filter_button.setMenu(self.filter_menu)
+        self.build_filters()
+        controls.addWidget(self.filter_button)
+        header_layout.addLayout(controls)
+        layout.addWidget(self.header)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -144,28 +198,169 @@ class LevelColumn(QFrame):
         self.scroll.verticalScrollBar().setSingleStep(36)
         body = ColumnBody()
         body.cleared.connect(lambda: board.paper_selected.emit(""))
-        content = QVBoxLayout(body)
+        self.content = content = QVBoxLayout(body)
         content.setContentsMargins(10, 4, 10, 10)
         content.setSpacing(12)
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.cards = {}
         for paper in papers:
-            count = len(parents.get(paper.id, ()))
+            count = counts[paper.id]
             card = PaperCard(paper, level, count if count > 1 else 0, theme)
+            card.incoming_count = count
+            card.setAccessibleDescription(
+                f"{count} incoming references from earlier columns. "
+                "Select to inspect this paper and show its incoming citations."
+            )
+            card.setToolTip(card.toolTip() + f"\n{count} incoming references from earlier columns")
             card.clicked.connect(
                 lambda checked=False, identity=paper.id: board.paper_selected.emit(identity)
             )
             content.addWidget(card)
             self.cards[paper.id] = card
-        if not papers:
-            empty = QLabel("No papers at this level yet.")
-            empty.setObjectName("exploreMuted")
-            empty.setWordWrap(True)
-            content.addWidget(empty)
+        self.empty = QLabel()
+        self.empty.setObjectName("exploreMuted")
+        self.empty.setWordWrap(True)
+        content.addWidget(self.empty)
         content.addStretch(1)
         self.scroll.setWidget(body)
         layout.addWidget(self.scroll, 1)
         self.scroll.verticalScrollBar().valueChanged.connect(board.update_links)
+        self.restore_options(board.column_options.get(level, ColumnOptions()))
+        self.sort.currentIndexChanged.connect(self.apply_options)
+        self.query.textChanged.connect(self.apply_options)
+        for control in (self.year_min, self.year_max, self.incoming_min, self.incoming_max):
+            control.valueChanged.connect(self.apply_options)
+        self.venue.currentIndexChanged.connect(self.apply_options)
+        self.availability.currentIndexChanged.connect(self.apply_options)
+
+    def build_filters(self):
+        panel = QWidget()
+        panel.setMinimumWidth(300)
+        form = QFormLayout(panel)
+        form.setContentsMargins(12, 12, 12, 12)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Title, author, venue, DOI…")
+        self.query.setClearButtonEnabled(True)
+        form.addRow("Search", self.query)
+
+        def bounds(label, minimum, maximum):
+            row = QHBoxLayout()
+            controls = []
+            for name in ("minimum", "maximum"):
+                control = QSpinBox()
+                control.setRange(minimum, maximum)
+                control.setSpecialValueText("Any")
+                control.setValue(minimum)
+                control.setAccessibleName(f"{self.caption}: {label} {name}")
+                control.setToolTip(f"{label} {name}, inclusive")
+                controls.append(control)
+            row.addWidget(controls[0])
+            row.addWidget(QLabel("to"))
+            row.addWidget(controls[1])
+            form.addRow(label, row)
+            return controls
+
+        self.year_min, self.year_max = bounds("Year", 0, 9999)
+        self.incoming_min, self.incoming_max = bounds("Incoming refs", -1, 9999)
+        self.incoming_min.setToolTip("Number of citing papers in earlier columns, inclusive")
+        self.venue = ComboBox()
+        self.venue.addItem("All venues", None)
+        self.venue.addItem("Unknown venue", "")
+        venues = {}
+        for paper in self.papers:
+            if paper.venue:
+                venues.setdefault(paper.venue.casefold(), paper.venue)
+        for key, label in sorted(venues.items()):
+            self.venue.addItem(label, key)
+        form.addRow("Conference / journal", self.venue)
+        self.availability = ComboBox()
+        for label, value in (
+            ("All papers", "all"),
+            ("Local PDFs", "local"),
+            ("References only", "reference"),
+        ):
+            self.availability.addItem(label, value)
+        form.addRow("Availability", self.availability)
+        for control, name in (
+            (self.query, "search"),
+            (self.venue, "conference or journal venue"),
+            (self.availability, "PDF availability"),
+        ):
+            control.setAccessibleName(f"{self.caption}: {name}")
+        reset = QPushButton("Clear filters")
+        reset.clicked.connect(
+            lambda: self.restore_options(ColumnOptions(sort=self.sort.currentData()))
+        )
+        form.addRow(reset)
+        action = QWidgetAction(self.filter_menu)
+        action.setDefaultWidget(panel)
+        self.filter_menu.addAction(action)
+
+    def restore_options(self, options):
+        values = (
+            (self.sort, options.sort),
+            (self.venue, options.venue),
+            (self.availability, options.availability),
+        )
+        for control, value in values:
+            # Keep an active venue even if a progressive rebuild has not found it yet.
+            index = control.findData(value)
+            if index < 0:
+                control.addItem(str(value), value)
+                index = control.count() - 1
+            control.blockSignals(True)
+            control.setCurrentIndex(index)
+            control.blockSignals(False)
+        for control, value in (
+            (self.query, options.query),
+            (self.year_min, options.year_min),
+            (self.year_max, options.year_max),
+            (self.incoming_min, options.incoming_min),
+            (self.incoming_max, options.incoming_max),
+        ):
+            control.blockSignals(True)
+            if isinstance(control, QLineEdit):
+                control.setText(value)
+            else:
+                control.setValue(value)
+            control.blockSignals(False)
+        self.apply_options()
+
+    def apply_options(self, *_args):
+        options = ColumnOptions(
+            self.sort.currentData(),
+            self.query.text(),
+            self.year_min.value(),
+            self.year_max.value(),
+            self.incoming_min.value(),
+            self.incoming_max.value(),
+            self.venue.currentData(),
+            self.availability.currentData(),
+        )
+        self.board.column_options[self.level] = options
+        self.ordered_papers = ordered_papers(self.papers, self.counts, options.sort)
+        visible = 0
+        for index, paper in enumerate(self.ordered_papers):
+            card = self.cards[paper.id]
+            self.content.removeWidget(card)
+            self.content.insertWidget(index, card)
+            show = matches(paper, self.counts[paper.id], options)
+            card.setVisible(show)
+            visible += show
+        count = f"{visible} / {len(self.papers)}" if options.filter_count else str(len(self.papers))
+        self.heading.setText(f"{self.caption} · {count}")
+        self.filter_button.setText(
+            f"Filter ({options.filter_count})" if options.filter_count else "Filter"
+        )
+        self.empty.setText(
+            "No papers match these filters. Clear filters to see all papers."
+            if self.papers
+            else "No papers at this level yet."
+        )
+        self.empty.setVisible(visible == 0)
+        self.scroll.verticalScrollBar().setValue(0)
+        self.board.update_links()
+        QTimer.singleShot(0, self.board, self.board.update_links)
 
 
 class ConnectionOverlay(QWidget):
@@ -187,8 +382,8 @@ class ConnectionOverlay(QWidget):
                 visible -= QRegion(rect.toAlignedRect().adjusted(1, 1, -1, -1))
         for column in self.board.columns.values():
             visible -= QRegion(
-                column.heading.rect().translated(
-                    self.mapFromGlobal(column.heading.mapToGlobal(QPoint()))
+                column.header.rect().translated(
+                    self.mapFromGlobal(column.header.mapToGlobal(QPoint()))
                 )
             )
         painter.setClipRegion(visible)
@@ -211,6 +406,7 @@ class ReferenceView(QWidget):
         self.graph = ReferenceGraph()
         self.theme = THEMES["Fieldnotes"]
         self.nodes, self.columns, self.links = {}, {}, []
+        self.column_options = {}
         self.selected = self.connection_selection = ""
         self.generation = 0
         self._rendered_nodes, self._rendered_levels, self._rendered_edges = {}, {}, set()
@@ -271,13 +467,10 @@ class ReferenceView(QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         self.nodes, self.columns, self.links = {}, {}, []
-        parents = {}
-        for source, target in graph.edges:
-            parents.setdefault(target, []).append(source)
+        counts = incoming_counts(graph)
         for level in range(graph.depth + 1) if graph.nodes else ():
             papers = [p for p in graph.nodes.values() if graph.levels[p.id] == level]
-            papers.sort(key=lambda paper: (-len(parents.get(paper.id, ())), paper.title.casefold()))
-            column = LevelColumn(level, papers, parents, self.theme, self)
+            column = LevelColumn(level, papers, counts, self.theme, self)
             self.row.addWidget(column)
             self.columns[level] = column
             self.nodes.update(column.cards)
@@ -300,6 +493,12 @@ class ReferenceView(QWidget):
 
         QTimer.singleShot(0, self, restore_positions)
 
+    def reset_column_options(self):
+        self.column_options.clear()
+        for column in self.columns.values():
+            column.restore_options(ColumnOptions())
+        self.column_options.clear()
+
     def highlight(self, selected, *, reveal_connections=True):
         self.selected = selected
         if reveal_connections:
@@ -311,7 +510,7 @@ class ReferenceView(QWidget):
 
     def reveal(self, identity):
         card = self.nodes.get(identity)
-        if card is None:
+        if card is None or card.isHidden():
             return
         column = self.columns[self.graph.levels[identity]]
         column.scroll.ensureWidgetVisible(card, 0, 12)

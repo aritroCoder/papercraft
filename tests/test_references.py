@@ -262,3 +262,61 @@ def test_missing_reference_metadata_reports_the_depth_actually_reached():
     assert not graph.truncated
     assert any("Requested 3 levels; reached level 0" in notice for notice in graph.warnings)
     assert not graph.nodes["doi:10.1234/seed"].needs_doi
+
+
+def test_venue_metadata_is_parsed_from_works_and_unresolved_bibliography():
+    from papercraft.openalex import normalize_work
+    from papercraft.references import datacite_work, reference_stub
+
+    item = {**work("10.1234/venue"), "container-title": ["<i>Journal</i> &amp; Research"]}
+    assert parse_work(item).venue == "Journal & Research"
+    assert parse_work(work("10.1234/unknown")).venue == ""
+    item = normalize_work(
+        {
+            "id": "https://openalex.org/W123",
+            "title": "Conference paper",
+            "primary_location": {"source": {"display_name": "ICML"}},
+        }
+    )
+    assert parse_work(item).venue == "ICML"
+    item = datacite_work(
+        {
+            "id": "10.1234/data",
+            "attributes": {
+                "titles": [{"title": "Dataset"}],
+                "container": {"title": "Research Archive"},
+            },
+        }
+    )
+    assert parse_work(item).venue == "Research Archive"
+    stub = reference_stub({"article-title": "Unresolved", "journal-title": "NeurIPS"}, "a", 0)
+    assert stub.venue == "NeurIPS"
+
+
+def test_fetch_preserves_bibliography_venue_when_work_metadata_has_none(bibliography):
+    bibliography.records["10.1234/a"]["reference"] = [
+        {"DOI": "10.1234/b", "journal-title": "ICML"},
+    ]
+    graph = build_graph([Paper("a.pdf", "A")], 1, bibliography, Event())
+    assert graph.nodes["doi:10.1234/b"].venue == "ICML"
+
+
+def test_venue_round_trips_in_saved_maps_and_older_maps_still_load(library, tmp_path):
+    import json
+
+    from papercraft.reference_maps import MapStore
+    from papercraft.references import ReferenceGraph, ReferencePaper
+
+    store = MapStore(library)
+    graph = ReferenceGraph(
+        nodes={"a": ReferencePaper("a", "Alpha", venue="NeurIPS")},
+        levels={"a": 0},
+    )
+    store.save(str(tmp_path), set(), [], graph)
+    assert store.load(str(tmp_path)).graph.nodes["a"].venue == "NeurIPS"
+    with library.connect() as db:
+        row = db.execute("SELECT payload FROM reference_maps").fetchone()
+        payload = json.loads(row["payload"])
+        del payload["graph"]["nodes"]["a"]["venue"]
+        db.execute("UPDATE reference_maps SET payload=?", (json.dumps(payload),))
+    assert store.load(str(tmp_path)).graph.nodes["a"].venue == ""

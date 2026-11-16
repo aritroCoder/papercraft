@@ -174,6 +174,16 @@ distance from any selected seed.
    in a column to clear the selection. Scrolling one level does not move the others. Discovery
    notices can be dismissed with their × button to free up vertical space; build
    status is available in the Build/Rebuild button tooltip.
+   Each column's pinned sort menu orders by year, incoming reference count, title,
+   author, or conference/journal venue in either direction. **Filter** combines a
+   text search, inclusive year and incoming-count ranges, venue (including unknown),
+   and local PDF availability. Incoming counts include citing papers in earlier
+   columns; same-level links and cycles do not inflate them. Counts use the full
+   map even when other columns are filtered. Missing years and venues sort last.
+   The heading shows the visible and total paper counts; **Clear filters** resets
+   just that column. Options survive map updates and workspace/theme changes,
+   and reset when changing folders or restarting the app. Rebuild older saved maps
+   to fetch venue metadata that was not previously stored.
 4. **Preview** opens a discovered paper in a native PDF reader with page navigation,
    zoom, and text search, alongside an **Abstract and details** tab. It tries available
    PDF sources and caches validated downloads outside the library folder, so
