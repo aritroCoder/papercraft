@@ -213,3 +213,52 @@ def test_only_explicit_open_license_supplies_download_url():
     assert normalize_doi("https://doi.org/10.1234/ABC") == "10.1234/abc"
     with pytest.raises(DiscoveryError):
         normalize_doi("file:///tmp/example.pdf")
+
+
+class WideBibliography:
+    def resolve(self, paper):
+        return self.work("10.1234/" + paper.path)
+
+    def work(self, doi):
+        return {
+            "DOI": doi,
+            "title": [doi],
+            "reference": [{"DOI": f"{doi}/r{i}"} for i in range(50)],
+        }
+
+
+@pytest.mark.parametrize("depth", [2, 3, 4])
+def test_wide_seed_bibliographies_leave_room_for_every_requested_depth(depth):
+    from collections import Counter
+
+    seeds = [Paper(f"seed{i}", f"Seed {i}") for i in range(8)]
+    graph = build_graph(seeds, depth, WideBibliography(), Event())
+    assert graph.complete and graph.truncated
+    assert len(graph.nodes) == 200
+    counts = Counter(graph.levels.values())
+    assert counts[0] == 8
+    assert set(counts) == set(range(depth + 1))
+    # Every seed contributes references; the first few do not consume the level.
+    for paper in seeds:
+        assert any(parent == "doi:10.1234/" + paper.path for parent, _child in graph.edges)
+    assert max(counts.values()) <= (200 - 8) // depth + 1
+    assert any("reserve space for deeper levels" in notice for notice in graph.warnings)
+
+
+def test_small_capacity_can_follow_a_deep_chain_instead_of_filling_level_one():
+    graph = build_graph([Paper("seed", "Seed")], 3, WideBibliography(), Event(), max_nodes=4)
+    assert graph.complete
+    assert len(graph.nodes) == 4
+    assert sorted(graph.levels.values()) == [0, 1, 2, 3]
+
+
+def test_missing_reference_metadata_reports_the_depth_actually_reached():
+    class Client:
+        def resolve(self, paper):
+            return {"DOI": "10.1234/seed", "title": [paper.title]}
+
+    graph = build_graph([Paper("seed", "Seed")], 3, Client(), Event())
+    assert graph.complete
+    assert not graph.truncated
+    assert any("Requested 3 levels; reached level 0" in notice for notice in graph.warnings)
+    assert not graph.nodes["doi:10.1234/seed"].needs_doi

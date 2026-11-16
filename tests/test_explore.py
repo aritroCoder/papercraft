@@ -351,6 +351,7 @@ def test_manual_reference_link_rebuilds_and_clears_warning(
     window = make_window(qtbot, library, tmp_path, make_pdf)
     window.set_workspace("explore")
     panel = window.explore
+    panel.depth.setCurrentIndex(0)
     reference = {"unstructured": "An obscure reference without sufficient metadata"}
     identity = reference_stub(reference, "doi:10.1234/seed", 0).id
 

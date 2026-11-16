@@ -237,7 +237,11 @@ Coverage depends on the bibliographies available from the metadata services.
 Some papers have no matching indexed record or available references, so their
 branches may not expand. This is not a full-text bibliography extractor. The map
 is bounded to 200 papers, 50 outgoing references per paper, and
-400 network requests per build; limits are reported and fewer seeds can be
+400 network requests per build. Space is shared across the requested levels and
+sampled across seed/parent bibliographies so level 1 cannot consume the entire
+map before deeper levels are explored. All requested columns remain visible;
+empty levels and discovery notices explain when available metadata cannot reach
+the selected depth. Limits are reported and fewer seeds can be
 selected to inspect another branch. Cached responses do not count toward the
 request limit. Discovery errors and unmatched references are never replaced with
 invented metadata.

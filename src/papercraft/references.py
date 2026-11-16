@@ -856,6 +856,7 @@ def build_graph(
         graph.truncated = True
         graph.warn(f"Only the first {max_nodes} seeds are shown. Select fewer seeds to see others.")
     documents, frontier = {}, deque()
+    depth_limited = False
     messages = SimpleQueue()
     last_progress = 0.0
 
@@ -972,6 +973,14 @@ def build_graph(
                     )
                     graph.warn("Some referenced papers are unavailable from the metadata sources.")
                 report(f"Level {level} · " + node.title)
+            # Share the remaining capacity across the remaining levels. Otherwise a
+            # wide first bibliography can fill the entire map before level 2 starts.
+            remaining_levels = max(1, depth - level)
+            capacity = max(0, max_nodes - len(graph.nodes))
+            level_limit = len(graph.nodes) + (capacity + remaining_levels - 1) // remaining_levels
+            reserved = set(graph.nodes)
+            selected = []
+            bibliographies = []
             for identity in layer:
                 check_cancel(cancel)
                 visited.add(identity)
@@ -986,59 +995,63 @@ def build_graph(
                     )
                 if len(references) > max_references:
                     graph.truncated = True
-                selected = []
-                reserved = set(graph.nodes)
-                remaining = max_nodes - len(graph.nodes)
-                for index, ref in enumerate(references[:max_references]):
+                bibliographies.append((identity, deque(enumerate(references[:max_references]))))
+
+            # Round-robin sampling gives every seed/parent a share, instead of allowing
+            # the first few parents to monopolize the level's capacity.
+            while any(refs for _identity, refs in bibliographies):
+                for identity, refs in bibliographies:
+                    if not refs:
+                        continue
+                    index, ref = refs.popleft()
                     stub = reference_stub(ref, identity, index)
-                    if stub.id in reserved:
-                        selected.append((ref, stub))
-                    elif remaining > 0:
-                        selected.append((ref, stub))
+                    if stub.id in reserved or len(reserved) < level_limit:
+                        selected.append((identity, ref, stub))
                         reserved.add(stub.id)
-                        remaining -= 1
                     else:
                         graph.truncated = True
-                if hasattr(client, "prefetch_references"):
-                    client.prefetch_references([ref for ref, _stub in selected])
+                        if level < depth - 1:
+                            depth_limited = True
+            if hasattr(client, "prefetch_references"):
+                client.prefetch_references([ref for _identity, ref, _stub in selected])
 
-                def resolve_entry(entry):
-                    ref, child = entry
-                    if child.doi:
-                        return child, None
-                    resolved = client.resolve_reference(ref, child.id)
-                    if resolved:
-                        return parse_work(resolved), resolved
-                    return replace(
-                        child,
-                        needs_doi=True,
-                        detail=(
-                            "Automatic bibliography lookup found no unique DOI. "
-                            "If this paper has a DOI, use Link DOI to expand it."
-                        ),
-                    ), None
+            def resolve_entry(entry):
+                _identity, ref, child = entry
+                if child.doi:
+                    return child, None
+                resolved = client.resolve_reference(ref, child.id)
+                if resolved:
+                    return parse_work(resolved), resolved
+                return replace(
+                    child,
+                    needs_doi=True,
+                    detail=(
+                        "Automatic bibliography lookup found no unique DOI. "
+                        "If this paper has a DOI, use Link DOI to expand it."
+                    ),
+                ), None
 
-                for _entry, (child, resolved) in parallel(resolve_entry, selected):
-                    check_cancel(cancel)
-                    if child.id == identity:
+            for (identity, _ref, _stub), (child, resolved) in parallel(resolve_entry, selected):
+                check_cancel(cancel)
+                if child.id == identity:
+                    continue
+                if child.id not in graph.nodes:
+                    if len(graph.nodes) >= level_limit:
+                        graph.truncated = True
                         continue
-                    if child.id not in graph.nodes:
-                        if len(graph.nodes) >= max_nodes:
-                            graph.truncated = True
-                            continue
-                        graph.nodes[child.id] = child
-                        graph.levels[child.id] = graph.levels[identity] + 1
-                        if child.doi or child.openalex_id:
-                            frontier.append(child.id)
-                    if resolved:
-                        documents[child.id] = resolved
-                    graph.edges.add((identity, child.id))
-                    if child.needs_doi:
-                        graph.warn(
-                            "References still without a DOI are marked ! after automatic lookup. "
-                            "Select a marked paper to link it manually."
-                        )
-                    report("Found reference · " + child.title)
+                    graph.nodes[child.id] = child
+                    graph.levels[child.id] = graph.levels[identity] + 1
+                    if child.doi or child.openalex_id:
+                        frontier.append(child.id)
+                if resolved:
+                    documents[child.id] = resolved
+                graph.edges.add((identity, child.id))
+                if child.needs_doi:
+                    graph.warn(
+                        "References still without a DOI are marked ! after automatic lookup. "
+                        "Select a marked paper to link it manually."
+                    )
+                report("Found reference · " + child.title)
         graph.complete = True
     except Cancelled:
         graph.warn("Discovery cancelled. The partial map is preserved.")
@@ -1049,6 +1062,17 @@ def build_graph(
         pool.shutdown(wait=True, cancel_futures=True)
     for notice in getattr(client, "notices", []):
         graph.warn(notice)
+    if depth_limited:
+        graph.warn(
+            "Some references were omitted to reserve space for deeper levels "
+            f"within the {max_nodes}-paper limit."
+        )
+    reached = max(graph.levels.values(), default=0)
+    if graph.complete and reached < depth and graph.nodes:
+        graph.warn(
+            f"Requested {depth} levels; reached level {reached}. "
+            "No further papers could be expanded from the available references."
+        )
     if graph.truncated:
         graph.warn(
             f"Partial map: {max_nodes} paper limit, {max_references} references per paper. "

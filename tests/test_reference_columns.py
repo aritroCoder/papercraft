@@ -157,3 +157,20 @@ def test_horizontal_scrolling_hides_clipped_endpoints_and_overlay_allows_card_cl
     view.nodes["r00"].setFocus()
     qtbot.keyClick(view.nodes["r00"], Qt.Key.Key_Return)
     assert selections[-1] == "r00"
+
+
+def test_requested_empty_levels_stay_visible_and_depth_change_adds_columns(qtbot):
+    view = ReferenceView()
+    qtbot.addWidget(view)
+    view.resize(1000, 440)
+    view.show()
+    paper = ReferencePaper("seed", "Seed with no indexed references")
+    graph = ReferenceGraph(nodes={paper.id: paper}, levels={paper.id: 0}, depth=3, complete=True)
+    view.set_graph(graph)
+    assert set(view.columns) == {0, 1, 2, 3}
+    assert not view.columns[2].cards
+    assert view.columns[2].heading.text() == "LEVEL 2 · 0"
+    graph.depth = 4
+    view.set_graph(graph)
+    assert set(view.columns) == {0, 1, 2, 3, 4}
+    assert not view.columns[4].cards
