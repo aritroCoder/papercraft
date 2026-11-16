@@ -233,8 +233,10 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QLabel#exploreTitle {{ font: 29px "{family}"; color: {t.ink}; }}
         QLabel#explorePaperTitle {{ font: 22px "{family}"; color: {t.ink}; }}
         QLabel#exploreMuted {{ color: {t.muted}; font-size: 11px; }}
-        QLabel#exploreNotice {{ background: {soft}; color: {t.ink};
-            padding: 8px; border-radius: {t.radius}px; font-size: 11px; }}
+        QWidget#exploreNoticeBanner {{ background: {soft}; border-radius: {t.radius}px; }}
+        QLabel#exploreNoticeText {{ color: {t.ink}; font-size: 11px; }}
+        QPushButton#exploreNoticeClose {{ background: transparent; border: none; padding: 3px; }}
+        QPushButton#exploreNoticeClose:hover {{ background: {t.paper}; }}
         QScrollArea#exploreInspector, QScrollArea#exploreInspector > QWidget > QWidget {{
             background: {t.paper}; border-radius: {t.radius}px; }}
         QWidget#referenceView {{ background: {t.background}; border: none; }}

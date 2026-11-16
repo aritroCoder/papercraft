@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -96,6 +95,8 @@ class ExplorePanel(QWidget):
         self.indexing = False
         self.saved_map = None
         self.build_context = None
+        self.status = ""
+        self.dismissed_notices = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.client_factory = CrossrefClient
@@ -144,36 +145,26 @@ class ExplorePanel(QWidget):
         self.search.textChanged.connect(self.filter_papers)
         controls.addWidget(self.search)
         layout.addLayout(controls)
-        self.progress_label = text_label(
-            "Lookup uses Crossref, DataCite and OpenAlex. Text recognition runs locally.",
-            "exploreMuted",
-        )
-        self.progress_label.setAccessibleName("Discovery status")
-        self.progress_label.setMaximumHeight(44)
-        layout.addWidget(self.progress_label)
-        self.warning = text_label("", "exploreNotice")
+        self.notice_banner = QWidget(objectName="exploreNoticeBanner")
+        notice_row = QHBoxLayout(self.notice_banner)
+        notice_row.setContentsMargins(10, 8, 8, 8)
+        self.warning = text_label("", "exploreNoticeText")
         self.warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.warning.hide()
-        layout.addWidget(self.warning)
+        notice_row.addWidget(self.warning, 1)
+        self.notice_close = QPushButton(objectName="exploreNoticeClose")
+        self.notice_close.setFixedSize(24, 24)
+        self.notice_close.setAccessibleName("Dismiss discovery notices")
+        self.notice_close.setToolTip("Dismiss notices")
+        self.notice_close.clicked.connect(self.dismiss_notice)
+        notice_row.addWidget(self.notice_close, 0, Qt.AlignmentFlag.AlignTop)
+        self.notice_banner.hide()
+        layout.addWidget(self.notice_banner)
         self.splitter = QSplitter()
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter, 1)
         canvas = QWidget()
         canvas_layout = QVBoxLayout(canvas)
         canvas_layout.setContentsMargins(0, 0, 8, 0)
-        picker_row = QHBoxLayout()
-        picker_row.addWidget(text_label("Select paper", wrap=False))
-        self.paper_picker = ComboBox()
-        self.paper_picker.setAccessibleName("Select a paper to inspect")
-        self.paper_picker.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.paper_picker.setMinimumWidth(100)
-        self.paper_picker.setSizeAdjustPolicy(
-            ComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.paper_picker.setMinimumContentsLength(10)
-        self.paper_picker.currentIndexChanged.connect(self.picker_selected)
-        picker_row.addWidget(self.paper_picker, 1)
-        canvas_layout.addLayout(picker_row)
         self.view = ReferenceView()
         self.view.paper_selected.connect(self.select_paper)
         canvas_layout.addWidget(self.view, 1)
@@ -229,6 +220,21 @@ class ExplorePanel(QWidget):
         self.splitter.setSizes([680, 260])
         self.refresh_controls()
 
+    def set_status(self, text):
+        self.status = text
+        self.build_button.setToolTip(text)
+        self.build_button.setAccessibleDescription(text)
+
+    def show_notice(self, text, *, force=False):
+        if force:
+            self.dismissed_notices.discard(text)
+        self.warning.setText(text)
+        self.notice_banner.setVisible(bool(text) and text not in self.dismissed_notices)
+
+    def dismiss_notice(self):
+        self.dismissed_notices.add(self.warning.text())
+        self.notice_banner.hide()
+
     def restore_map(self, latest=False):
         saved = self.store.maps.load(
             self.root,
@@ -254,7 +260,7 @@ class ExplorePanel(QWidget):
             return
         date = datetime.fromtimestamp(self.saved_map.saved).strftime("%d %b, %H:%M")
         changed = self.saved_map.fingerprint != library_fingerprint(self.papers)
-        self.progress_label.setText(
+        self.set_status(
             f"Saved map · {date} · "
             + (
                 "folder changed; Rebuild map to update."
@@ -267,6 +273,8 @@ class ExplorePanel(QWidget):
         old = {(p.path, p.mtime_ns, p.size, p.title) for p in self.papers}
         new = {(p.path, p.mtime_ns, p.size, p.title) for p in papers}
         same_root = root == self.root
+        if not same_root:
+            self.dismissed_notices.clear()
         if same_root and old == new:
             return
         old_paths = {p.path for p in self.papers} if same_root else set()
@@ -278,7 +286,7 @@ class ExplorePanel(QWidget):
         elif not self.restore_map(latest=True):
             self.saved_map = None
             self.show_seed_graph()
-            self.progress_label.setText("Choose seeds and Build map to discover their references.")
+            self.set_status("Choose seeds and Build map to discover their references.")
         self.refresh_controls()
 
     def show_seed_graph(self):
@@ -308,7 +316,7 @@ class ExplorePanel(QWidget):
         if self.restore_map():
             return
         self.show_seed_graph()
-        self.progress_label.setText("Seed selection changed. Build map to follow these references.")
+        self.set_status("Seed selection changed. Build map to follow these references.")
         self.refresh_controls()
 
     def depth_changed(self):
@@ -316,7 +324,7 @@ class ExplorePanel(QWidget):
             return
         if not self.restore_map():
             self.show_seed_graph()
-            self.progress_label.setText("Choose Build map to generate this depth.")
+            self.set_status("Choose Build map to generate this depth.")
             self.refresh_controls()
 
     def build_map(self, *, rebuild=False, fresh=False):
@@ -328,6 +336,7 @@ class ExplorePanel(QWidget):
         depth = self.depth.currentIndex() + 1
         root, seeds, all_papers = self.root, set(self.seeds), list(self.papers)
         self.build_context = (root, seeds, all_papers)
+        self.dismissed_notices.clear()
 
         def discover(cancel, progress):
             client = self.client_factory(self.store, cancel)
@@ -341,7 +350,7 @@ class ExplorePanel(QWidget):
                 client.close()
 
         self.start_task(discover)
-        self.progress_label.setText("Resolving papers · parallel lookups and batched references…")
+        self.set_status("Resolving papers · parallel lookups and batched references…")
 
     def start_task(self, function, importing=False):
         self.importing = importing
@@ -354,8 +363,7 @@ class ExplorePanel(QWidget):
 
     def discovery_progress(self, graph, status):
         self.show_graph(graph)
-        self.progress_label.setText(status)
-        self.progress_label.setToolTip(status)
+        self.set_status(status)
 
     def task_finished(self, result, error):
         importing = self.importing
@@ -367,18 +375,17 @@ class ExplorePanel(QWidget):
             saved = self.store.maps.load(context[0], context[1], result.depth) if context else None
             if saved and saved.graph.complete == result.complete:
                 self.saved_map = saved
-            self.progress_label.setText(
+            self.set_status(
                 "Map saved · reopen this folder to restore it instantly."
                 if result.complete and not result.warnings
                 else "Partial map · see discovery notices below."
             )
         elif result is not None and importing:
             self.library_changed.emit(result.path)
-            self.progress_label.setText("Added to your folder and indexed as a seed.")
+            self.set_status("Added to your folder and indexed as a seed.")
         self.build_context = None
         if error:
-            self.warning.setText(error)
-            self.warning.show()
+            self.show_notice(error, force=True)
         self.pending_selection = ""
         self.busy_changed.emit(False)
         self.refresh_controls()
@@ -391,7 +398,7 @@ class ExplorePanel(QWidget):
         if self.job:
             self.job.cancel.set()
             self.cancel_button.setEnabled(False)
-            self.progress_label.setText("Stopping the current operation…")
+            self.set_status("Stopping the current operation…")
 
     def set_indexing(self, active):
         self.indexing = active
@@ -402,9 +409,12 @@ class ExplorePanel(QWidget):
         self.build_button.setEnabled(bool(self.seeds) and not busy and not self.indexing)
         self.build_button.setText("Rebuild map" if self.saved_map else "Build map")
         self.build_button.setToolTip(
-            "Fetch fresh metadata and replace the saved map."
-            if self.saved_map
-            else "Build and save this folder's reference map."
+            self.status
+            or (
+                "Fetch fresh metadata and replace the saved map."
+                if self.saved_map
+                else "Build and save this folder's reference map."
+            )
         )
         self.depth.setEnabled(not busy and not self.indexing)
         self.cancel_button.setVisible(busy)
@@ -426,44 +436,22 @@ class ExplorePanel(QWidget):
         self.view.set_graph(graph, self.selected, fit=fit)
         shared = sum(len(graph.parents(identity)) > 1 for identity in graph.nodes)
         self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
-        self.warning.setText("\n".join(graph.warnings))
-        self.warning.setVisible(bool(graph.warnings))
+        self.show_notice("\n".join(graph.warnings))
         self.filter_papers()
         self.update_details()
         self.graph_changed.emit(graph)
 
     def filter_papers(self):
         query = self.search.text().casefold().strip()
-        self.paper_picker.blockSignals(True)
-        self.paper_picker.clear()
-        for identity, paper in sorted(
-            self.graph.nodes.items(), key=lambda item: item[1].title.casefold()
-        ):
+        matches = 0
+        for identity, paper in self.graph.nodes.items():
             match = query in f"{paper.title} {paper.authors} {paper.year}".casefold()
             if identity in self.view.nodes:
                 self.view.nodes[identity].set_match(match)
-            if match:
-                if paper.needs_doi:
-                    self.paper_picker.addItem(icon("warning", "#543900"), paper.title, identity)
-                else:
-                    self.paper_picker.addItem(paper.title, identity)
-                self.paper_picker.setItemData(
-                    self.paper_picker.count() - 1,
-                    paper.detail,
-                    Qt.ItemDataRole.ToolTipRole,
-                )
-        self.paper_picker.setCurrentIndex(self.paper_picker.findData(self.selected))
-        self.paper_picker.blockSignals(False)
-        if query and self.paper_picker.count() == 0:
-            self.paper_picker.setPlaceholderText("No matches in this map")
-        else:
-            self.paper_picker.setPlaceholderText("Choose a paper")
-
-    def picker_selected(self, index):
-        identity = self.paper_picker.itemData(index)
-        if identity:
-            self.select_paper(identity)
-            self.view.reveal(identity)
+            matches += int(match)
+        self.search.setToolTip(
+            f"{matches} matching papers" if query else "Find a paper in this map"
+        )
 
     def select_paper(self, identity):
         if identity and identity not in self.graph.nodes:
@@ -472,9 +460,6 @@ class ExplorePanel(QWidget):
         self.view.highlight(identity)
         if identity:
             self.view.reveal(identity)
-        self.paper_picker.blockSignals(True)
-        self.paper_picker.setCurrentIndex(self.paper_picker.findData(identity))
-        self.paper_picker.blockSignals(False)
         self.update_details()
 
     def update_details(self):
@@ -614,7 +599,7 @@ class ExplorePanel(QWidget):
             ),
             importing=True,
         )
-        self.progress_label.setText("Adding PDF to your folder…")
+        self.set_status("Adding PDF to your folder…")
 
     def link_doi(self):
         paper = self.graph.nodes.get(self.selected)
@@ -646,14 +631,14 @@ class ExplorePanel(QWidget):
                 self.store.link_reference(paper.id, doi)
             self.pending_selection = "doi:" + doi
         except DiscoveryError as error:
-            self.warning.setText(str(error))
-            self.warning.show()
+            self.show_notice(str(error), force=True)
             return
         self.build_map(rebuild=True)
 
     def set_theme(self, theme):
         self.theme = self.view.theme = theme
         self.build_button.setIcon(icon("tree", "#ffffff"))
+        self.notice_close.setIcon(icon("close", theme.muted))
         self.preview_button.setIcon(icon("book", theme.accent))
         self.add_button.setIcon(icon("plus", "#ffffff"))
         font = QFont(serif_family() if theme.serif else self.font().family())
