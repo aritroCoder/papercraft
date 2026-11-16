@@ -405,6 +405,10 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
             background: transparent; }}
         QSplitter::handle {{ background: {t.line}; width: 1px; }}
+        QSplitter#exploreSplitter::handle:horizontal {{
+            background: transparent; border-left: 1px solid {t.line}; width: 6px; }}
+        QSplitter#exploreSplitter::handle:horizontal:hover {{
+            background: {soft}; border-left-color: {t.accent}; }}
         QStatusBar {{ background: {t.background}; color: {t.muted}; font-size: 11px; }}
         QProgressBar {{ border: none; background: {t.line}; height: 3px; max-height: 3px; }}
         QProgressBar::chunk {{ background: {t.accent}; }}

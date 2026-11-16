@@ -159,7 +159,8 @@ distance from any selected seed.
    **Rebuild map** explicitly refreshes metadata and replaces the saved map. Folder
    changes show a notice while keeping the existing map until you rebuild.
 3. Click a paper card (or focus it with Tab and press Enter) to inspect its
-   abstract, metadata, and citing papers. Search highlights matching
+   abstract, metadata, and citing papers. Drag the divider beside the details
+   sidebar to widen or narrow it. Search highlights matching
    titles, authors, and years. Each fixed-width level column has a pinned heading
    and its own vertical scrollbar, so paper cards stay readable at any map size.
    Use the horizontal scrollbar to reach later levels when the window is narrow.
