@@ -59,9 +59,9 @@ def test_pdf_source_falls_back_to_openalex_and_corrupt_cache_is_replaced(
         def __init__(self, store, cancel):
             pass
 
-        def openalex_work(self, identity):
+        def pdf_sources(self, identity):
             assert identity == item.doi
-            return {"_preview_url": "https://example.org/open.pdf"}
+            return ["https://example.org/open.pdf"]
 
         def close(self):
             pass
@@ -94,8 +94,8 @@ def test_cancel_and_invalid_pdf_remove_partial_downloads(library):
         def __init__(self, *args):
             pass
 
-        def openalex_work(self, identity):
-            return None
+        def pdf_sources(self, identity):
+            return []
 
         def close(self):
             pass
@@ -117,8 +117,8 @@ def test_no_online_source_is_an_explicit_fallback(library):
         def __init__(self, *args):
             pass
 
-        def openalex_work(self, identity):
-            return None
+        def pdf_sources(self, identity):
+            return []
 
         def close(self):
             pass

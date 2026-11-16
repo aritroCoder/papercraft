@@ -9,7 +9,7 @@ from threading import Event
 from pypdf import PdfReader
 
 from papercraft.paper_import import MAX_PDF_BYTES, download_pdf
-from papercraft.references import CrossrefClient, DiscoveryError, check_cancel
+from papercraft.references import DiscoveryError, MetadataResolver, check_cancel
 
 
 def cached_pdf(paper, store):
@@ -42,7 +42,7 @@ def prepare_preview(
     cancel: Event,
     progress=lambda _message: None,
     *,
-    client_factory=CrossrefClient,
+    client_factory=MetadataResolver,
     download=download_pdf,
 ):
     target = cached_pdf(paper, store)
@@ -83,12 +83,14 @@ def prepare_preview(
             progress("Finding an available PDF…")
             client = client_factory(store, cancel)
             try:
-                work = client.openalex_work(identity)
-                url = (work or {}).get("_preview_url", "")
+                for url in client.pdf_sources(identity):
+                    if url not in tried:
+                        try:
+                            return fetch(url)
+                        except DiscoveryError as failure:
+                            error = failure
             finally:
                 client.close()
-            if url and url not in tried:
-                return fetch(url)
         if error:
             raise error
         raise DiscoveryError(

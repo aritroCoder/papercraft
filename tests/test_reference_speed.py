@@ -233,7 +233,8 @@ def test_doi_reference_batch_skips_individual_crossref_requests(library):
 
     def handle(request):
         calls.append(request)
-        assert request.url.host == "api.openalex.org"
+        if request.url.host != "api.openalex.org":
+            return httpx.Response(404)
         assert request.url.params["filter"] == "doi:10.1234/one|10.1234/two"
         return httpx.Response(
             200,
@@ -243,11 +244,19 @@ def test_doi_reference_batch_skips_individual_crossref_requests(library):
                         "id": "https://openalex.org/W1",
                         "doi": "https://doi.org/10.1234/one",
                         "title": "First paper",
+                        "authorships": [{"author": {"display_name": "Maya Chen"}}],
+                        "publication_year": 2024,
+                        "abstract_inverted_index": {"Abstract": [0]},
+                        "referenced_works": ["https://openalex.org/W4"],
                     },
                     {
                         "id": "https://openalex.org/W2",
                         "doi": "https://doi.org/10.1234/two",
                         "title": "Second paper",
+                        "authorships": [{"author": {"display_name": "Maya Chen"}}],
+                        "publication_year": 2024,
+                        "abstract_inverted_index": {"Abstract": [0]},
+                        "referenced_works": ["https://openalex.org/W4"],
                     },
                     {
                         "id": "https://openalex.org/W3",
@@ -396,9 +405,9 @@ def test_crossref_batches_openalex_misses_and_leaves_omissions_for_fallback(libr
                 {"DOI": "10.1234/one"},
             ]
         )
-        assert len(calls) == 2
-        assert client.cached(client.cache_key("/works/10.1234%2Fone"))["abstract"] == "An abstract"
-        assert client.cached(client.cache_key("/works/10.1234%2Ftwo"))["title"] == ["Second title"]
+        assert len(calls) == 3  # A Semantic Scholar batch also tries to fill missing fields.
+        assert client.cached_work("10.1234/one")["abstract"] == "An abstract"
+        assert client.cached_work("10.1234/two")["title"] == ["Second title"]
         assert client.cached(client.cache_key("/works/10.1234%2Fmissing")) is None
         assert client.cached(client.cache_key("/works/10.1234%2Funrequested")) is None
         assert client.work("10.1234/missing") is None  # Individual fallback still runs.

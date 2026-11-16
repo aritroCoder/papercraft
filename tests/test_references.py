@@ -137,7 +137,7 @@ def test_cache_exact_match_and_fingerprint_invalidation(library):
 
     def transport(request):
         calls.append(request)
-        if request.url.host == "api.openalex.org":
+        if request.url.host != "api.crossref.org":
             return httpx.Response(404)
         return httpx.Response(200, json={"message": {"items": [work("10.1234/a", seed.title)]}})
 
@@ -150,7 +150,11 @@ def test_cache_exact_match_and_fingerprint_invalidation(library):
     assert client.resolve(seed)["DOI"] == "10.1234/a"
     assert store.linked_doi(Paper(seed.path, seed.title, size=21, mtime_ns=13)) == ""
     client.request("/works", {"query.bibliographic": seed.title, "rows": 20})
-    assert len(calls) == 2  # One title search and one cached OpenAlex enrichment attempt.
+    # A partial record checks all applicable services once, then reuses the result.
+    count = len(calls)
+    assert client.resolve(seed)["DOI"] == "10.1234/a"
+    assert len(calls) == count
+    assert sum(r.url.host == "api.crossref.org" for r in calls) == 1
     assert "a.pdf" not in str(calls[0].url)
     assert list(calls[0].url.params) == ["query.bibliographic", "rows"]
     client.close()
@@ -171,7 +175,9 @@ def test_no_fuzzy_or_ambiguous_automatic_matches(library):
             httpx.Client(
                 transport=httpx.MockTransport(
                     lambda request, rows=candidates: httpx.Response(
-                        200,
+                        200
+                        if request.url.host in {"api.crossref.org", "api.datacite.org"}
+                        else 404,
                         json={"data": []}
                         if request.url.host == "api.datacite.org"
                         else {"message": {"items": rows}},

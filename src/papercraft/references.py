@@ -10,11 +10,12 @@ import re
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from queue import Empty, SimpleQueue
-from threading import Condition, Event, Lock, local
+from threading import Event, Lock, local
 from urllib.parse import quote
+from xml.etree.ElementTree import ParseError
 
 import httpx
 
@@ -34,6 +35,16 @@ from papercraft.doi_matching import (
     years,
 )
 from papercraft.library import Library, Paper
+from papercraft.metadata_limits import SHARED_SCHEDULER, ProviderScheduler, ProviderUnavailable
+from papercraft.metadata_providers import (
+    PROVIDERS,
+    SEMANTIC_FIELDS,
+    decode_payload,
+    semantic_work,
+)
+from papercraft.metadata_providers import (
+    lookup as provider_lookup,
+)
 from papercraft.openalex import normalize_work as openalex_work
 from papercraft.openalex import work_id as openalex_id
 from papercraft.reference_maps import MapStore
@@ -193,28 +204,28 @@ class ReferenceStore:
         return row["doi"] if row else ""
 
 
-class CrossrefClient:
+class MetadataResolver:
+    """All remote paper metadata goes through shared admission and identity checks."""
+
     base_url = "https://api.crossref.org"
 
     def __init__(self, store: ReferenceStore, cancel: Event, client=None, interval=None):
         self.store = store
         self.cancel = cancel
         self.client = client or httpx.Client(
-            timeout=httpx.Timeout(20, connect=8),
+            timeout=httpx.Timeout(8, connect=3),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
             follow_redirects=False,
             headers={"User-Agent": "Papercraft/Explore (desktop citation explorer)"},
         )
         self.interval = interval
         self.last_request = 0.0
         self._state_lock = Lock()
-        self._slots = Condition(self._state_lock)
-        self._active = {}
-        self._concurrency = {"crossref": 1, "datacite": 4, "openalex": 4}
-        self._blocked_until = {}
-        self._request_locks = {}
+        self.scheduler = SHARED_SCHEDULER if interval is None else ProviderScheduler(interval)
+        self._concurrency = self.scheduler.concurrency
+        self._provider_interval = self.scheduler.intervals
         self._local = local()
-        self._next_request = {}
-        self._provider_interval = {}
+        self._provider_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="metadata")
         self.refresh_cache = False
         self._memory = {}
         self.network_requests = 0
@@ -234,6 +245,7 @@ class CrossrefClient:
         self._local.ambiguous = value
 
     def close(self):
+        self._provider_pool.shutdown(wait=True, cancel_futures=True)
         self.client.close()
 
     def cache_key(self, path, params=None, provider="crossref"):
@@ -257,138 +269,83 @@ class CrossrefClient:
         self._memory[key] = payload
         self.store.cache(key, payload)
 
-    def request(self, path, params=None, provider="crossref"):
+    def request(self, path, params=None, provider="crossref", *, body=None):
         # One request per cache key, even when multiple seeds cite the same work.
-        key = self.cache_key(path, params, provider)
-        with self._state_lock:
-            lock = self._request_locks.setdefault(key, Lock())
-        while not lock.acquire(timeout=0.1):
-            check_cancel(self.cancel)
-        try:
-            return self._request(path, params, provider)
-        finally:
-            lock.release()
+        key = self.cache_key(path, params, provider) + (
+            json.dumps(body, sort_keys=True) if body else ""
+        )
+        with self.scheduler.single_flight(self.flight_key(key), lambda: check_cancel(self.cancel)):
+            return self._request(path, params, provider, body=body)
 
-    @contextmanager
+    def flight_key(self, key):
+        scope = id(self) if self.refresh_cache else str(self.store.library.path)
+        return scope, key
+
     def provider_slot(self, provider):
-        with self._slots:
-            while self._active.get(provider, 0) >= self._concurrency[provider]:
-                check_cancel(self.cancel)
-                self._slots.wait(0.1)
-            self._active[provider] = self._active.get(provider, 0) + 1
-        try:
-            yield
-        finally:
-            with self._slots:
-                self._active[provider] -= 1
-                self._slots.notify_all()
+        return self.scheduler.slot(provider, lambda: check_cancel(self.cancel))
 
     def provider_interval(self, provider):
-        default = 0.15 if provider == "openalex" else 1.0
-        return self._provider_interval.get(
-            provider, default if self.interval is None else self.interval
-        )
+        return self.scheduler.intervals[provider]
 
     def provider_limits(self, provider, response):
-        # Crossref advertises both request rate and in-flight concurrency limits.
-        with self._slots:
-            try:
-                limit = int(response.headers["x-concurrency-limit"])
-                self._concurrency[provider] = max(1, min(4, limit))
-                self._slots.notify_all()
-            except (KeyError, ValueError):
-                pass
-            try:
-                period = float(response.headers["x-rate-limit-interval"].removesuffix("s"))
-                limit = float(response.headers["x-rate-limit-limit"])
-                if period > 0 and limit > 0:
-                    self._provider_interval[provider] = max(
-                        self._provider_interval.get(provider, 0), 0.1, period / limit
-                    )
-            except (KeyError, ValueError):
-                pass
+        self.scheduler.limits(provider, response)
 
-    def _request(self, path, params=None, provider="crossref"):
+    def _request(self, path, params=None, provider="crossref", *, body=None):
         check_cancel(self.cancel)
-        base_url, name = {
-            "crossref": (self.base_url, "Crossref"),
-            "datacite": ("https://api.datacite.org", "DataCite"),
-            "openalex": ("https://api.openalex.org", "OpenAlex"),
-        }[provider]
-        key = self.cache_key(path, params, provider)
+        base_url, name, *_ = PROVIDERS[provider]
+        if provider == "crossref":
+            base_url = self.base_url
+        key = self.cache_key(path, params, provider) + (
+            json.dumps(body, sort_keys=True) if body else ""
+        )
         cached = self.cached(key)
         if cached is not None:
             return None if cached == {"_not_found": True} else cached
-        if provider in self.provider_errors:
-            raise ProviderError(self.provider_errors[provider])
-        for attempt in range(3):
-            try:
-                with self.provider_slot(provider):
-                    # Services have independent pacing; one slow provider cannot stall the rest.
-                    with self._state_lock:
-                        if self.network_requests >= 400:
-                            raise DiscoveryError(
-                                "Automatic lookup reached its request limit. "
-                                "Select fewer seeds and retry."
-                            )
-                        self.network_requests += 1
-                        now = time.monotonic()
-                        start = max(now, self._next_request.get(provider, 0))
-                        self._next_request[provider] = start + self.provider_interval(provider)
-                    while True:
-                        if self.cancel.wait(max(0, start - time.monotonic())):
-                            raise Cancelled()
-                        # Re-reserve after a concurrent backoff instead of releasing a burst.
-                        with self._state_lock:
-                            blocked = self._blocked_until.get(provider, 0)
-                            if start >= blocked:
-                                break
-                            start = max(blocked, self._next_request.get(provider, 0))
-                            self._next_request[provider] = start + self.provider_interval(provider)
-                    if provider in self.provider_errors:
-                        raise ProviderError(self.provider_errors[provider])
-                    self.last_request = time.monotonic()
+        try:
+            with self.provider_slot(provider):
+                with self._state_lock:
+                    if self.network_requests >= 400:
+                        raise DiscoveryError(
+                            "Automatic lookup reached its request limit. "
+                            "Select fewer seeds and retry."
+                        )
+                    self.network_requests += 1
+                self.last_request = time.monotonic()
+                if body is None:
                     response = self.client.get(base_url + path, params=params)
-                    self.provider_limits(provider, response)
+                else:
+                    response = self.client.post(base_url + path, params=params, json=body)
+                self.provider_limits(provider, response)
                 check_cancel(self.cancel)
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    self.scheduler.fail(provider, response)
+                    raise ProviderError(
+                        f"{name} is busy or rate-limited; using other metadata sources."
+                    )
                 if response.status_code == 404:
+                    self.scheduler.success(provider)
+                    with self._state_lock:
+                        self.provider_errors.pop(provider, None)
                     self.cache(key, {"_not_found": True})
                     return None
-                if response.status_code in {429, 502, 503, 504}:
-                    if attempt == 2:
-                        raise ProviderError(f"{name} is busy or rate-limited. Try Build map later.")
-                    try:
-                        wait = min(10, max(1, float(response.headers.get("Retry-After", 2))))
-                    except ValueError:
-                        wait = 2
-                    with self._state_lock:
-                        self._next_request[provider] = max(
-                            self._next_request.get(provider, 0), time.monotonic() + wait
-                        )
-                        self._blocked_until[provider] = time.monotonic() + wait
-                        self._provider_interval[provider] = max(
-                            self.provider_interval(provider), wait
-                        )
-                    if self.cancel.wait(wait):
-                        raise Cancelled()
-                    continue
                 response.raise_for_status()
-                payload = response.json()
-                if provider != "openalex":
-                    payload = payload["message" if provider == "crossref" else "data"]
-                if not isinstance(payload, (dict, list) if provider == "datacite" else dict):
-                    raise ValueError()
+                payload = decode_payload(provider, response)
+                self.scheduler.success(provider)
+                with self._state_lock:
+                    self.provider_errors.pop(provider, None)
                 self.cache(key, payload)
                 return payload
-            except (httpx.HTTPError, ValueError, KeyError) as error:
-                raise ProviderError(
-                    f"Could not read {name} metadata. Check your connection and retry."
-                ) from error
-        return None
+        except ProviderUnavailable as error:
+            raise ProviderError(str(error)) from error
+        except (httpx.HTTPError, ValueError, KeyError, ParseError) as error:
+            self.scheduler.fail(provider)
+            raise ProviderError(
+                f"Could not read {name} metadata; using other metadata sources."
+            ) from error
 
-    def optional_request(self, path, params=None, provider="crossref"):
+    def optional_request(self, path, params=None, provider="crossref", *, body=None):
         try:
-            return self.request(path, params, provider)
+            return self.request(path, params, provider, body=body)
         except ProviderError as error:
             with self._state_lock:
                 self.provider_errors[provider] = str(error)
@@ -413,19 +370,48 @@ class CrossrefClient:
             return None
         return item
 
-    def enrich(self, item):
-        if item.get("_registry") == "OpenAlex" or (
-            item.get("_openalex_checked") and item.get("author") and item.get("published")
-        ):
-            return item
-        if all(item.get(field) for field in ("abstract", "reference", "author", "published")):
-            return item
-        extra = self.openalex_work(item["DOI"])
-        if not extra:
-            if "openalex" not in self.provider_errors:
-                return self.remember_work({**item, "_openalex_checked": True})
-            return item
-        merged = {**item, "_openalex_checked": True, "_openalex_id": extra["_openalex_id"]}
+    def provider_work(self, provider, doi):
+        try:
+            if provider == "crossref":
+                item = self.optional_request("/works/" + quote(doi, safe=""))
+                candidates = [item] if item else []
+            elif provider == "datacite":
+                record = self.optional_request("/dois/" + quote(doi, safe=""), provider=provider)
+                candidates = [datacite_work(record)] if record else []
+            elif provider == "openalex":
+                item = self.openalex_work(doi)
+                candidates = [item] if item else []
+            else:
+                candidates = provider_lookup(provider, self.optional_request, doi=doi)
+            return next(
+                (
+                    item
+                    for item in candidates
+                    if item and item.get("title") and item.get("DOI", "").casefold() == doi
+                ),
+                None,
+            )
+        except (ValueError, KeyError, TypeError, AttributeError, ParseError) as error:
+            self.record_error(provider, error)
+            return None
+
+    def record_error(self, provider, error):
+        message = f"Could not read {PROVIDERS[provider][1]} metadata; using other metadata sources."
+        with self._state_lock:
+            self.provider_errors[provider] = message
+            if message not in self.notices:
+                self.notices.append(message)
+        self.scheduler.fail(provider)
+
+    @staticmethod
+    def complete(item):
+        return bool(
+            item.get("abstract") and item.get("reference") and item.get("author") and years(item)
+        )
+
+    @staticmethod
+    def merge_work(item, extra):
+        merged = dict(item)
         added = False
         for attribute in (
             "author",
@@ -435,74 +421,160 @@ class CrossrefClient:
             "container-title",
             "_preview_url",
             "_landing_url",
+            "_openalex_id",
+            "link",
+            "license",
         ):
-            if not merged.get(attribute) and extra.get(attribute):
+            existing = merged.get(attribute)
+            if attribute == "published":
+                existing = years(merged)
+            elif attribute == "container-title":
+                existing = any(existing or [])
+            if not existing and extra.get(attribute):
                 merged[attribute] = extra[attribute]
-                added = True
+                if not attribute.startswith("_"):
+                    added = True
         if added:
-            merged["_registry"] = item.get("_registry", "Crossref") + " + OpenAlex"
-        return self.remember_work(merged)
+            sources = list(
+                dict.fromkeys(
+                    (
+                        item.get("_registry", "Crossref")
+                        + " + "
+                        + extra.get("_registry", "Crossref")
+                    ).split(" + ")
+                )
+            )
+            merged["_registry"] = " + ".join(sources)
+        return merged
+
+    def enrich(self, item):
+        doi = item.get("DOI", "")
+        if not doi or self.complete(item):
+            return self.remember_work(item)
+        checked = set(item.get("_providers_checked", []))
+        source = item.get("_registry", "Crossref").split(" + ")
+        checked.update(p for p, spec in PROVIDERS.items() if spec[1] in source)
+        # Europe PMC title search returns bibliographic records; fetch the
+        # selected paper's separate outgoing-reference endpoint only after matching.
+        if (
+            "Europe PMC" in source
+            and "reference" not in item
+            and "europe_pmc" not in item.get("_providers_checked", [])
+        ):
+            checked.discard("europe_pmc")
+        if item.get("_openalex_checked") and item.get("author") and years(item):
+            checked.add("openalex")
+        candidates = [
+            p
+            for p in PROVIDERS
+            if p not in checked
+            and not (p in {"arxiv", "dblp"} and item.get("author") and years(item))
+            and (p != "arxiv" or doi.startswith("10.48550/arxiv."))
+        ]
+        candidates = self.scheduler.rank(candidates)
+        while candidates and not self.complete(item):
+            batch, candidates = candidates[:2], candidates[2:]
+            futures = [(p, self._provider_pool.submit(self.provider_work, p, doi)) for p in batch]
+            for provider, future in futures:
+                extra = future.result()
+                if provider not in self.provider_errors:
+                    checked.add(provider)
+                if provider == "openalex" and provider in checked:
+                    item = {**item, "_openalex_checked": True}
+                if extra:
+                    item = self.merge_work(item, extra)
+        return self.remember_work({**item, "_providers_checked": sorted(checked)})
 
     def work(self, doi):
         if openalex_id(doi):
             item = self.openalex_work(doi)
             if item:
-                return self.remember_work(item)
+                return self.enrich(self.remember_work(item))
             self.incomplete_lookup()
             return None
         doi = normalize_doi(doi)
-        if doi in self.missing_works:
+        key = "resolve:" + doi
+        with self.scheduler.single_flight(self.flight_key(key), lambda: check_cancel(self.cancel)):
+            if doi in self.missing_works:
+                return None
+            cached = self.cached_work(doi)
+            if cached:
+                return self.enrich(cached)
+            checked = []
+            for provider in self.scheduler.rank(PROVIDERS):
+                if provider == "arxiv" and not doi.startswith("10.48550/arxiv."):
+                    continue
+                item = self.provider_work(provider, doi)
+                if provider not in self.provider_errors:
+                    checked.append(provider)
+                if item:
+                    return self.enrich({**item, "_providers_checked": checked})
+            self.incomplete_lookup()
+            self.missing_works.add(doi)
             return None
-        item = self.optional_request("/works/" + quote(doi, safe=""))
-        if item is None:
-            record = self.optional_request("/dois/" + quote(doi, safe=""), provider="datacite")
-            item = datacite_work(record) if record else None
-        if item is None:
-            item = self.openalex_work(doi)
-        if item:
-            return self.remember_work(self.enrich(item))
-        self.incomplete_lookup()
-        self.missing_works.add(doi)
-        return None
+
+    def pdf_sources(self, identity):
+        """Yield preview URLs across providers, even for otherwise complete works."""
+        identifier = openalex_id(identity)
+        doi = "" if identifier else normalize_doi(identity)
+        item = self.openalex_work(identifier) if identifier else self.cached_work(doi)
+        if item and item.get("DOI"):
+            doi = item["DOI"]
+        seen = set()
+
+        def urls(item):
+            if not item:
+                return
+            candidates = [item.get("_preview_url", "")]
+            candidates.extend(
+                link.get("URL", "")
+                for link in item.get("link") or []
+                if link.get("content-type") == "application/pdf"
+            )
+            for url in candidates:
+                if url.startswith(("https://", "http://")) and url not in seen:
+                    seen.add(url)
+                    yield url
+
+        yield from urls(item)
+        if not doi:
+            return
+        providers = ["crossref", "openalex", "semantic_scholar"]
+        if doi.startswith("10.48550/arxiv."):
+            providers.append("arxiv")
+        for provider in self.scheduler.rank(providers):
+            check_cancel(self.cancel)
+            extra = self.provider_work(provider, doi)
+            if extra:
+                self.remember_work(extra)
+                yield from urls(extra)
 
     def cached_work(self, doi):
         """Read prefetched titles without starting or waiting for another request."""
-        item = self.cached(self.cache_key("/works/" + quote(normalize_doi(doi), safe="")))
+        doi = normalize_doi(doi)
+        item = self.cached("metadata:v3:" + doi)
+        if item is None:
+            item = self.cached(self.cache_key("/works/" + quote(doi, safe="")))
         return item if item and item.get("DOI") else None
 
-    def remember_work(self, item):
+    def remember_work(self, item, *, prefer_new=False):
         if not item.get("DOI"):
             return item
         doi = normalize_doi(item["DOI"])
-        key = self.cache_key("/works/" + quote(doi, safe=""))
+        item = {**item, "DOI": doi}
+        key = "metadata:v3:" + doi
         with self._state_lock:
-            previous = self.cached(key)
-            if (
-                item.get("_registry") == "OpenAlex"
-                and previous
-                and previous.get("DOI")
-                and previous.get("_registry") != "OpenAlex"
-            ):
-                merged = {
-                    **previous,
-                    "_openalex_id": item["_openalex_id"],
-                    "_openalex_checked": True,
-                }
-                added = False
-                for attribute in (
-                    "author",
-                    "published",
-                    "abstract",
-                    "reference",
-                    "container-title",
-                    "_preview_url",
-                    "_landing_url",
-                ):
-                    if not merged.get(attribute) and item.get(attribute):
-                        merged[attribute] = item[attribute]
-                        added = True
-                if added:
-                    merged["_registry"] = previous.get("_registry", "Crossref") + " + OpenAlex"
+            previous = self.cached_work(doi)
+            if previous and previous.get("DOI"):
+                merged = self.merge_work(previous, item)
+                if prefer_new or item.get("_registry", "Crossref") == "Crossref":
+                    merged = self.merge_work(item, previous)
+                merged["_providers_checked"] = sorted(
+                    set(previous.get("_providers_checked", []))
+                    | set(item.get("_providers_checked", []))
+                )
+                if item.get("_openalex_checked"):
+                    merged["_openalex_checked"] = True
                 item = merged
             self.cache(key, item)
         return item
@@ -526,11 +598,7 @@ class CrossrefClient:
             for identity in identifiers
             if self.cached(self.cache_key("/works/" + identity, provider="openalex")) is None
         ]
-        missing_dois = [
-            doi
-            for doi in dois
-            if self.cached(self.cache_key("/works/" + quote(doi, safe=""))) is None
-        ]
+        missing_dois = [doi for doi in dois if self.cached_work(doi) is None]
         for identifier_type, values in (("openalex", missing_ids), ("doi", missing_dois)):
             if len(values) < 2:
                 continue
@@ -556,12 +624,15 @@ class CrossrefClient:
         # OpenAlex does not index every publisher DOI. Resolve the remainder with
         # Crossref's repeated DOI filters (OR semantics), rather than N paced GETs.
         # Omitted records still use the existing individual/provider fallbacks.
-        remaining = [
-            doi
-            for doi in missing_dois
-            if self.cached(self.cache_key("/works/" + quote(doi, safe=""))) is None
-            and "," not in doi  # A literal comma would introduce another filter.
-        ]
+        def needs_provider(doi, provider):
+            item = self.cached_work(doi)
+            return not item or (
+                not self.complete(item)
+                and provider not in item.get("_providers_checked", [])
+                and PROVIDERS[provider][1] not in item.get("_registry", "").split(" + ")
+            )
+
+        remaining = [doi for doi in dois if needs_provider(doi, "crossref") and "," not in doi]
         for offset in range(0, len(remaining), 50):
             batch = remaining[offset : offset + 50]
             if len(batch) < 2:
@@ -576,21 +647,70 @@ class CrossrefClient:
                 except DiscoveryError:
                     continue
                 if doi in batch:
-                    self.remember_work(item)
+                    self.remember_work({**item, "_providers_checked": ["crossref"]})
 
-    def openalex_search(self, query, matches):
-        response = self.optional_request(
-            "/works", {"search": query[:500], "per-page": 20}, provider="openalex"
-        )
-        found = {}
-        for record in (response or {}).get("results", []):
-            if record.get("is_retracted") or record.get("is_paratext"):
+        remaining = [doi for doi in dois if needs_provider(doi, "semantic_scholar")]
+        for offset in range(0, len(remaining), 50):
+            batch = remaining[offset : offset + 50]
+            if len(batch) < 2:
                 continue
-            item = openalex_work(record)
-            if item and matches(item):
-                identity = item.get("DOI") or item["_openalex_id"]
-                found[identity] = item
-        return found
+            response = self.optional_request(
+                "/graph/v1/paper/batch",
+                {"fields": SEMANTIC_FIELDS},
+                provider="semantic_scholar",
+                body={"ids": ["DOI:" + doi for doi in batch]},
+            )
+            for record in response if isinstance(response, list) else []:
+                item = semantic_work(record) if isinstance(record, dict) else None
+                if item and item["DOI"] in batch:
+                    self.remember_work({**item, "_providers_checked": ["semantic_scholar"]})
+
+    def provider_search(self, provider, query, title=""):
+        try:
+            if provider == "crossref":
+                response = self.optional_request(
+                    "/works", {"query.bibliographic": query[:1000], "rows": 20}
+                )
+                return (response or {}).get("items", [])
+            if provider == "datacite":
+                records = (
+                    self.optional_request(
+                        "/dois",
+                        {"query": " ".join(words(query)), "page[size]": 20},
+                        provider="datacite",
+                    )
+                    or []
+                )
+                return [
+                    datacite_work(r)
+                    for r in records
+                    if (r.get("attributes", {}).get("types") or {}).get("resourceTypeGeneral")
+                    in {
+                        "Text",
+                        "Preprint",
+                        "JournalArticle",
+                        "ConferencePaper",
+                        "Book",
+                        "BookChapter",
+                    }
+                ]
+            if provider == "openalex":
+                response = self.optional_request(
+                    "/works",
+                    {"search": (title or query)[:500], "per-page": 20},
+                    provider="openalex",
+                )
+                return [
+                    item
+                    for record in (response or {}).get("results", [])
+                    if not record.get("is_retracted")
+                    and not record.get("is_paratext")
+                    and (item := openalex_work(record))
+                ]
+            return provider_lookup(provider, self.optional_request, query=title or query)
+        except (ValueError, KeyError, TypeError, AttributeError, ParseError) as error:
+            self.record_error(provider, error)
+            return []
 
     def search_match(
         self, title="", authors="", year="", citation="", reference=None, frontmatter=""
@@ -599,14 +719,12 @@ class CrossrefClient:
         query = " ".join(filter(None, [title, authors, str(year)])) if title else citation
         if len(title_key(query)) < 10:
             return None
-        response = self.optional_request(
-            "/works", {"query.bibliographic": query[:1000], "rows": 20}
-        )
 
         def collect(items):
             matches = {}
             for item in items:
-                if not item.get("DOI"):
+                identity = item.get("DOI") or openalex_id(item.get("_openalex_id"))
+                if not identity:
                     continue
                 matched = (
                     frontmatter_match(item, frontmatter, str(year))
@@ -634,49 +752,24 @@ class CrossrefClient:
                     )
                 if matched:
                     try:
-                        matches[normalize_doi(item["DOI"])] = item
+                        key = normalize_doi(item["DOI"]) if item.get("DOI") else identity
+                        matches[key] = item
                     except DiscoveryError:
                         continue
             return matches
 
-        matches = collect((response or {}).get("items", []))
-        if not matches:
-            records = (
-                self.optional_request(
-                    "/dois",
-                    {
-                        "query": " ".join(words(query)),
-                        "page[size]": 20,
-                    },
-                    provider="datacite",
-                )
-                or []
-            )
-            records = [
-                r
-                for r in records
-                if (r.get("attributes", {}).get("types") or {}).get("resourceTypeGeneral")
-                in {"Text", "Preprint", "JournalArticle", "ConferencePaper", "Book", "BookChapter"}
-            ]
-            matches = collect(datacite_work(record) for record in records)
-        if not matches:
-            matches = self.openalex_search(
-                title or query,
-                lambda item: (
-                    bool(collect([item]))
-                    or (
-                        not item.get("DOI")
-                        and (
-                            frontmatter_match(item, frontmatter, str(year))
-                            if frontmatter
-                            else bibliographic_match(item, title, authors, str(year), citation)
-                        )
-                    )
-                ),
-            )
+        matches = {}
+        for provider in self.scheduler.rank(PROVIDERS):
+            try:
+                matches = collect(self.provider_search(provider, query, title))
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                self.record_error(provider, error)
+            if matches:
+                break
         # Provider relevance is not identity evidence: competing works remain unresolved.
         if len(matches) == 1:
-            return self.remember_work(self.enrich(next(iter(matches.values()))))
+            item = self.remember_work(next(iter(matches.values())), prefer_new=True)
+            return self.enrich(item)
         self.ambiguous = len(matches) > 1
         self.incomplete_lookup()
         return None
@@ -801,6 +894,10 @@ class CrossrefClient:
                 resolved = self.search_match(title, authors, year, citation, reference)
         self.reference_matches[key] = resolved
         return resolved
+
+
+# Compatibility for integrations that imported the original provider-specific name.
+CrossrefClient = MetadataResolver
 
 
 def datacite_work(record):
@@ -933,7 +1030,7 @@ def reference_stub(item, parent, index):
 
 
 def build_graph(
-    papers, depth, client, cancel, progress=None, max_nodes=200, max_references=50, workers=4
+    papers, depth, client, cancel, progress=None, max_nodes=200, max_references=50, workers=16
 ):
     if not 1 <= depth <= 4:
         raise ValueError("Reference depth must be between 1 and 4.")
@@ -957,7 +1054,7 @@ def build_graph(
 
     if hasattr(client, "progress"):
         client.progress = messages.put  # Workers never read or mutate the graph.
-    workers = max(1, min(4, workers))
+    workers = max(1, min(32, workers))
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="paper-lookup")
     stopped = Event()
 

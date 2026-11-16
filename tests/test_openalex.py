@@ -44,7 +44,8 @@ def client_for(library, results=(), records=None, crossref=None, failing=()):
             return (
                 httpx.Response(200, json={"data": []}) if path == "/dois" else httpx.Response(404)
             )
-        assert host == "api.openalex.org"
+        if host != "api.openalex.org":
+            return httpx.Response(404)
         if path == "/works":
             return httpx.Response(200, json={"results": list(results)})
         item = (records or {}).get(path.removeprefix("/works/"))
