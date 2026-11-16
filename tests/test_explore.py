@@ -54,8 +54,11 @@ def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tm
     graph = fake_graph(window)
     window.explore.show_graph(graph, fit=True)
     window.explore.select_paper("doi:10.1234/shared")
-    window.explore.view.zoom(1.2)
-    zoom = window.explore.view.transform().m11()
+    connection_selection = window.explore.view.connection_selection
+    scroll_positions = {
+        level: column.scroll.verticalScrollBar().value()
+        for level, column in window.explore.view.columns.items()
+    }
     assert window.seed_list.isVisible()
     assert not window.paper_list.isVisible()
     assert not window.chat_button.isVisible()
@@ -67,7 +70,11 @@ def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tm
     window.set_workspace("explore")
     assert window.explore.graph is graph
     assert window.explore.selected == "doi:10.1234/shared"
-    assert window.explore.view.transform().m11() == zoom
+    assert window.explore.view.connection_selection == connection_selection
+    assert {
+        level: column.scroll.verticalScrollBar().value()
+        for level, column in window.explore.view.columns.items()
+    } == scroll_positions
 
 
 def test_explore_preview_cancel_preserves_unsaved_annotations(
@@ -112,7 +119,7 @@ def test_native_graph_all_themes_search_and_seed_selection(qtbot, library, tmp_p
         window.set_theme(theme)
         assert window.explore.view.theme.name == theme
         assert len(window.explore.view.nodes) == 3
-        assert len(window.explore.view.links) == 2
+        assert not window.explore.view.links
         assert window.explore.view.nodes["doi:10.1234/shared"].shared == 2
     window.explore.search.setText("shared")
     assert window.explore.paper_picker.count() == 1

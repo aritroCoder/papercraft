@@ -648,7 +648,7 @@ class MainWindow(QMainWindow):
         )
         if exploring and not self.explore.property("shown"):
             self.explore.setProperty("shown", True)
-            QTimer.singleShot(0, self.explore, self.explore.view.fit_graph)
+            QTimer.singleShot(0, self.explore, self.explore.view.update_links)
 
     def populate_seeds(self):
         self.seed_list.blockSignals(True)
