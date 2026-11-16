@@ -87,6 +87,7 @@ class ReferencePaper:
     openalex_id: str = ""
     preview_url: str = ""
     landing_url: str = ""
+    venue: str = ""
 
 
 @dataclass
@@ -424,7 +425,13 @@ class CrossrefClient:
             return item
         merged = {**item, "_openalex_checked": True, "_openalex_id": extra["_openalex_id"]}
         added = False
-        for attribute in ("abstract", "reference", "_preview_url", "_landing_url"):
+        for attribute in (
+            "abstract",
+            "reference",
+            "container-title",
+            "_preview_url",
+            "_landing_url",
+        ):
             if not merged.get(attribute) and extra.get(attribute):
                 merged[attribute] = extra[attribute]
                 added = True
@@ -473,7 +480,13 @@ class CrossrefClient:
                     "_openalex_checked": True,
                 }
                 added = False
-                for attribute in ("abstract", "reference", "_preview_url", "_landing_url"):
+                for attribute in (
+                    "abstract",
+                    "reference",
+                    "container-title",
+                    "_preview_url",
+                    "_landing_url",
+                ):
                     if not merged.get(attribute) and item.get(attribute):
                         merged[attribute] = item[attribute]
                         added = True
@@ -775,6 +788,7 @@ def datacite_work(record):
             "",
         ),
         "reference": references,
+        "container-title": [(data.get("container") or {}).get("title", "")],
         "_registry": "DataCite",
     }
 
@@ -815,6 +829,7 @@ def parse_work(item: dict) -> ReferencePaper:
         abstract_markdown(item.get("abstract") or "")[:20000],
         doi,
         pdf_url,
+        venue=plain("; ".join(filter(None, item.get("container-title") or [])))[:1000],
         source=item.get("_registry", "Crossref"),
         openalex_id=identifier,
         preview_url=item.get("_preview_url")
@@ -853,6 +868,7 @@ def reference_stub(item, parent, index):
         str(item.get("year") or ""),
         doi=doi,
         detail="" if doi else "Looking for a DOI automatically…",
+        venue=plain(item.get("journal-title") or item.get("conference-name") or "")[:1000],
     )
 
 
@@ -978,7 +994,10 @@ def build_graph(
                 node = graph.nodes[identity]
                 documents[identity] = item
                 if item:
-                    graph.nodes[identity] = replace(parse_work(item), local_paths=node.local_paths)
+                    work = parse_work(item)
+                    graph.nodes[identity] = replace(
+                        work, local_paths=node.local_paths, venue=work.venue or node.venue
+                    )
                 else:
                     graph.nodes[identity] = replace(
                         node, detail="This paper is unavailable. Branch not expanded."
