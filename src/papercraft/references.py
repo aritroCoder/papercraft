@@ -9,9 +9,11 @@ import json
 import re
 import time
 from collections import deque
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from threading import Event
+from queue import Empty, SimpleQueue
+from threading import Condition, Event, Lock, local
 from urllib.parse import quote
 
 import httpx
@@ -33,6 +35,7 @@ from papercraft.doi_matching import (
 from papercraft.library import Library, Paper
 from papercraft.openalex import normalize_work as openalex_work
 from papercraft.openalex import work_id as openalex_id
+from papercraft.reference_maps import MapStore
 
 
 class DiscoveryError(Exception):
@@ -117,6 +120,7 @@ class ReferenceStore:
 
     def __init__(self, library: Library):
         self.library = library
+        self.maps = MapStore(library)
         with library.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS reference_cache (
@@ -188,7 +192,7 @@ class ReferenceStore:
 class CrossrefClient:
     base_url = "https://api.crossref.org"
 
-    def __init__(self, store: ReferenceStore, cancel: Event, client=None, interval=1.0):
+    def __init__(self, store: ReferenceStore, cancel: Event, client=None, interval=None):
         self.store = store
         self.cancel = cancel
         self.client = client or httpx.Client(
@@ -198,6 +202,17 @@ class CrossrefClient:
         )
         self.interval = interval
         self.last_request = 0.0
+        self._state_lock = Lock()
+        self._slots = Condition(self._state_lock)
+        self._active = {}
+        self._concurrency = {"crossref": 1, "datacite": 4, "openalex": 4}
+        self._blocked_until = {}
+        self._request_locks = {}
+        self._local = local()
+        self._next_request = {}
+        self._provider_interval = {}
+        self.refresh_cache = False
+        self._memory = {}
         self.network_requests = 0
         self.reference_matches = {}
         self.missing_works = set()
@@ -206,37 +221,134 @@ class CrossrefClient:
         self.ambiguous = False
         self.progress = lambda _message: None
 
+    @property
+    def ambiguous(self):
+        return getattr(self._local, "ambiguous", False)
+
+    @ambiguous.setter
+    def ambiguous(self, value):
+        self._local.ambiguous = value
+
     def close(self):
         self.client.close()
 
+    def cache_key(self, path, params=None, provider="crossref"):
+        return (
+            (provider + ":" if provider != "crossref" else "")
+            + path
+            + json.dumps(params or {}, sort_keys=True)
+        )
+
+    def cached(self, key):
+        if key in self._memory:
+            return self._memory[key]
+        if self.refresh_cache:
+            return None
+        payload = self.store.cached(key)
+        if payload is not None:
+            self._memory[key] = payload
+        return payload
+
+    def cache(self, key, payload):
+        self._memory[key] = payload
+        self.store.cache(key, payload)
+
     def request(self, path, params=None, provider="crossref"):
+        # One request per cache key, even when multiple seeds cite the same work.
+        key = self.cache_key(path, params, provider)
+        with self._state_lock:
+            lock = self._request_locks.setdefault(key, Lock())
+        while not lock.acquire(timeout=0.1):
+            check_cancel(self.cancel)
+        try:
+            return self._request(path, params, provider)
+        finally:
+            lock.release()
+
+    @contextmanager
+    def provider_slot(self, provider):
+        with self._slots:
+            while self._active.get(provider, 0) >= self._concurrency[provider]:
+                check_cancel(self.cancel)
+                self._slots.wait(0.1)
+            self._active[provider] = self._active.get(provider, 0) + 1
+        try:
+            yield
+        finally:
+            with self._slots:
+                self._active[provider] -= 1
+                self._slots.notify_all()
+
+    def provider_interval(self, provider):
+        default = 0.15 if provider == "openalex" else 1.0
+        return self._provider_interval.get(
+            provider, default if self.interval is None else self.interval
+        )
+
+    def provider_limits(self, provider, response):
+        # Crossref advertises both request rate and in-flight concurrency limits.
+        with self._slots:
+            try:
+                limit = int(response.headers["x-concurrency-limit"])
+                self._concurrency[provider] = max(1, min(4, limit))
+                self._slots.notify_all()
+            except (KeyError, ValueError):
+                pass
+            try:
+                period = float(response.headers["x-rate-limit-interval"].removesuffix("s"))
+                limit = float(response.headers["x-rate-limit-limit"])
+                if period > 0 and limit > 0:
+                    self._provider_interval[provider] = max(
+                        self._provider_interval.get(provider, 0), 0.1, period / limit
+                    )
+            except (KeyError, ValueError):
+                pass
+
+    def _request(self, path, params=None, provider="crossref"):
         check_cancel(self.cancel)
         base_url, name = {
             "crossref": (self.base_url, "Crossref"),
             "datacite": ("https://api.datacite.org", "DataCite"),
             "openalex": ("https://api.openalex.org", "OpenAlex"),
         }[provider]
-        key = (provider + ":" if provider != "crossref" else "") + path
-        key += json.dumps(params or {}, sort_keys=True)
-        cached = self.store.cached(key)
+        key = self.cache_key(path, params, provider)
+        cached = self.cached(key)
         if cached is not None:
-            return cached
+            return None if cached == {"_not_found": True} else cached
         if provider in self.provider_errors:
             raise ProviderError(self.provider_errors[provider])
         for attempt in range(3):
-            delay = max(0, self.last_request + self.interval - time.monotonic())
-            if self.cancel.wait(delay):
-                raise Cancelled()
             try:
-                if self.network_requests >= 400:
-                    raise DiscoveryError(
-                        "Automatic lookup reached its request limit. Select fewer seeds and retry."
-                    )
-                self.network_requests += 1
-                self.last_request = time.monotonic()
-                response = self.client.get(base_url + path, params=params)
+                with self.provider_slot(provider):
+                    # Services have independent pacing; one slow provider cannot stall the rest.
+                    with self._state_lock:
+                        if self.network_requests >= 400:
+                            raise DiscoveryError(
+                                "Automatic lookup reached its request limit. "
+                                "Select fewer seeds and retry."
+                            )
+                        self.network_requests += 1
+                        now = time.monotonic()
+                        start = max(now, self._next_request.get(provider, 0))
+                        self._next_request[provider] = start + self.provider_interval(provider)
+                    while True:
+                        if self.cancel.wait(max(0, start - time.monotonic())):
+                            raise Cancelled()
+                        # Re-reserve after a concurrent backoff instead of releasing a burst.
+                        with self._state_lock:
+                            blocked = self._blocked_until.get(provider, 0)
+                            if start >= blocked:
+                                break
+                            start = max(blocked, self._next_request.get(provider, 0))
+                            self._next_request[provider] = start + self.provider_interval(provider)
+                    if provider in self.provider_errors:
+                        raise ProviderError(self.provider_errors[provider])
+                    self.last_request = time.monotonic()
+                    response = self.client.get(base_url + path, params=params)
+                    self.provider_limits(provider, response)
                 check_cancel(self.cancel)
                 if response.status_code == 404:
+                    self.cache(key, {"_not_found": True})
                     return None
                 if response.status_code in {429, 502, 503, 504}:
                     if attempt == 2:
@@ -245,6 +357,14 @@ class CrossrefClient:
                         wait = min(10, max(1, float(response.headers.get("Retry-After", 2))))
                     except ValueError:
                         wait = 2
+                    with self._state_lock:
+                        self._next_request[provider] = max(
+                            self._next_request.get(provider, 0), time.monotonic() + wait
+                        )
+                        self._blocked_until[provider] = time.monotonic() + wait
+                        self._provider_interval[provider] = max(
+                            self.provider_interval(provider), wait
+                        )
                     if self.cancel.wait(wait):
                         raise Cancelled()
                     continue
@@ -254,7 +374,7 @@ class CrossrefClient:
                     payload = payload["message" if provider == "crossref" else "data"]
                 if not isinstance(payload, (dict, list) if provider == "datacite" else dict):
                     raise ValueError()
-                self.store.cache(key, payload)
+                self.cache(key, payload)
                 return payload
             except (httpx.HTTPError, ValueError, KeyError) as error:
                 raise ProviderError(
@@ -266,9 +386,10 @@ class CrossrefClient:
         try:
             return self.request(path, params, provider)
         except ProviderError as error:
-            self.provider_errors[provider] = str(error)
-            if str(error) not in self.notices:
-                self.notices.append(str(error))
+            with self._state_lock:
+                self.provider_errors[provider] = str(error)
+                if str(error) not in self.notices:
+                    self.notices.append(str(error))
             return None
 
     def incomplete_lookup(self):
@@ -331,10 +452,79 @@ class CrossrefClient:
         return None
 
     def remember_work(self, item):
-        if item.get("DOI"):
-            doi = normalize_doi(item["DOI"])
-            self.store.cache("/works/" + quote(doi, safe="") + "{}", item)
+        if not item.get("DOI"):
+            return item
+        doi = normalize_doi(item["DOI"])
+        key = self.cache_key("/works/" + quote(doi, safe=""))
+        with self._state_lock:
+            previous = self.cached(key)
+            if (
+                item.get("_registry") == "OpenAlex"
+                and previous
+                and previous.get("DOI")
+                and previous.get("_registry") != "OpenAlex"
+            ):
+                merged = {
+                    **previous,
+                    "_openalex_id": item["_openalex_id"],
+                    "_openalex_checked": True,
+                }
+                added = False
+                for attribute in ("abstract", "reference"):
+                    if not merged.get(attribute) and item.get(attribute):
+                        merged[attribute] = item[attribute]
+                        added = True
+                if added:
+                    merged["_registry"] = previous.get("_registry", "Crossref") + " + OpenAlex"
+                item = merged
+            self.cache(key, item)
         return item
+
+    def prefetch_references(self, references):
+        """Resolve known reference identifiers in batches before individual fallbacks."""
+        identifiers, dois = [], []
+        for ref in references:
+            identifier = openalex_id(ref.get("_openalex_id"))
+            if identifier and identifier not in identifiers:
+                identifiers.append(identifier)
+            if ref.get("DOI"):
+                try:
+                    doi = normalize_doi(ref["DOI"])
+                except DiscoveryError:
+                    continue
+                if doi not in dois:
+                    dois.append(doi)
+        missing_ids = [
+            identity
+            for identity in identifiers
+            if self.cached(self.cache_key("/works/" + identity, provider="openalex")) is None
+        ]
+        missing_dois = [
+            doi
+            for doi in dois
+            if self.cached(self.cache_key("/works/" + quote(doi, safe=""))) is None
+        ]
+        for identifier_type, values in (("openalex", missing_ids), ("doi", missing_dois)):
+            if len(values) < 2:
+                continue
+            for offset in range(0, len(values), 50):
+                batch = values[offset : offset + 50]
+                response = self.optional_request(
+                    "/works",
+                    {"filter": identifier_type + ":" + "|".join(batch), "per-page": 50},
+                    provider="openalex",
+                )
+                for record in (response or {}).get("results", []):
+                    item = openalex_work(record)
+                    if not item:
+                        continue
+                    key = item["_openalex_id"] if identifier_type == "openalex" else item["DOI"]
+                    if key in batch:
+                        self.cache(
+                            self.cache_key("/works/" + item["_openalex_id"], provider="openalex"),
+                            record,
+                        )
+                        self.remember_work(item)
 
     def openalex_search(self, query, matches):
         response = self.optional_request(
@@ -653,7 +843,9 @@ def reference_stub(item, parent, index):
     )
 
 
-def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max_references=50):
+def build_graph(
+    papers, depth, client, cancel, progress=None, max_nodes=200, max_references=50, workers=4
+):
     if not 1 <= depth <= 4:
         raise ValueError("Reference depth must be between 1 and 4.")
     graph = ReferenceGraph(depth=depth)
@@ -662,11 +854,53 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
         papers = papers[:max_nodes]
         graph.truncated = True
         graph.warn(f"Only the first {max_nodes} seeds are shown. Select fewer seeds to see others.")
-    documents = {}
-    frontier = deque()
-    if progress and hasattr(client, "progress"):
-        client.progress = lambda message: progress(graph.snapshot(), message)
-    # Add every local seed before traversing so a seed reached by a citation stays level 0.
+    documents, frontier = {}, deque()
+    messages = SimpleQueue()
+    last_progress = 0.0
+
+    def report(message, force=False):
+        nonlocal last_progress
+        now = time.monotonic()
+        if progress and (force or now - last_progress >= 0.2):
+            last_progress = now
+            progress(graph.snapshot(), message)
+
+    if hasattr(client, "progress"):
+        client.progress = messages.put  # Workers never read or mutate the graph.
+    workers = max(1, min(4, workers))
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="paper-lookup")
+    stopped = Event()
+
+    def parallel(function, values):
+        """Keep a bounded window and apply results in input order for stable graphs/caps."""
+
+        def invoke(value):
+            check_cancel(cancel)
+            if stopped.is_set():
+                raise Cancelled()
+            return function(value)
+
+        iterator = iter(values)
+        pending = deque()
+        for _ in range(workers):
+            value = next(iterator, None)
+            if value is not None:
+                pending.append((value, pool.submit(invoke, value)))
+        while pending:
+            value, future = pending.popleft()
+            while not wait([future], timeout=0.1).done:
+                check_cancel(cancel)
+                try:
+                    report(messages.get_nowait())
+                except Empty:
+                    pass
+            check_cancel(cancel)
+            result = future.result()
+            yield value, result
+            value = next(iterator, None)
+            if value is not None:
+                pending.append((value, pool.submit(invoke, value)))
+
     for paper in papers:
         identity = "local:" + paper.path
         graph.nodes[identity] = ReferencePaper(
@@ -680,12 +914,9 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
         )
         graph.levels[identity] = 0
     try:
-        for paper in papers:
-            check_cancel(cancel)
+        report(f"Matching {len(papers)} seeds · up to {workers} parallel lookups", force=True)
+        for paper, item in parallel(client.resolve, papers):
             local_id = "local:" + paper.path
-            if progress:
-                progress(graph.snapshot(), "Matching " + paper.title)
-            item = client.resolve(paper)
             if not item:
                 graph.nodes[local_id] = replace(
                     graph.nodes[local_id],
@@ -709,84 +940,112 @@ def build_graph(papers, depth, client, cancel, progress=None, max_nodes=200, max
             documents[work.id] = item
             if not previous:
                 frontier.append(work.id)
+            report("Matched " + paper.title)
         visited = set()
         while frontier:
             check_cancel(cancel)
-            identity = frontier.popleft()
-            if identity in visited:
-                continue
-            visited.add(identity)
-            node = graph.nodes[identity]
-            level = graph.levels[identity]
-            if progress:
-                progress(graph.snapshot(), f"Level {level} · {node.title}")
-            item = documents.get(identity)
-            if item is None and (node.doi or node.openalex_id):
-                item = client.work(node.doi or node.openalex_id)
+            layer = [identity for identity in frontier if identity not in visited]
+            frontier.clear()
+            if not layer:
+                break
+            level = graph.levels[layer[0]]
+            report(f"Level {level} · resolving {len(layer)} papers", force=True)
+            check_cancel(cancel)
+
+            missing = [identity for identity in layer if identity not in documents]
+            # Snapshot identifiers for worker reads; only this coordinator mutates the graph.
+            identities = {identity: graph.nodes[identity] for identity in missing}
+
+            def fetch(identity, identities=identities):
+                node = identities[identity]
+                return client.work(node.doi or node.openalex_id)
+
+            for identity, item in parallel(fetch, missing):
+                node = graph.nodes[identity]
+                documents[identity] = item
                 if item:
                     graph.nodes[identity] = replace(parse_work(item), local_paths=node.local_paths)
                 else:
                     graph.nodes[identity] = replace(
-                        node,
-                        detail=(
-                            "This paper is unavailable from the metadata sources. "
-                            "Branch not expanded."
-                        ),
+                        node, detail="This paper is unavailable. Branch not expanded."
                     )
                     graph.warn("Some referenced papers are unavailable from the metadata sources.")
-            if item is None or level >= depth:
-                continue
-            references = item.get("reference") or []
-            if not references:
-                source = graph.nodes[identity].source or "the metadata sources"
-                graph.nodes[identity] = replace(
-                    graph.nodes[identity], detail=f"No references available from {source}."
-                )
-            if len(references) > max_references:
-                graph.truncated = True
-            for index, ref in enumerate(references[:max_references]):
+                report(f"Level {level} · " + node.title)
+            for identity in layer:
                 check_cancel(cancel)
-                child = reference_stub(ref, identity, index)
-                if not child.doi:
-                    if child.id not in graph.nodes and len(graph.nodes) >= max_nodes:
+                visited.add(identity)
+                item = documents.get(identity)
+                if item is None or graph.levels[identity] >= depth:
+                    continue
+                references = item.get("reference") or []
+                if not references:
+                    source = graph.nodes[identity].source or "the metadata sources"
+                    graph.nodes[identity] = replace(
+                        graph.nodes[identity], detail=f"No references available from {source}."
+                    )
+                if len(references) > max_references:
+                    graph.truncated = True
+                selected = []
+                reserved = set(graph.nodes)
+                remaining = max_nodes - len(graph.nodes)
+                for index, ref in enumerate(references[:max_references]):
+                    stub = reference_stub(ref, identity, index)
+                    if stub.id in reserved:
+                        selected.append((ref, stub))
+                    elif remaining > 0:
+                        selected.append((ref, stub))
+                        reserved.add(stub.id)
+                        remaining -= 1
+                    else:
                         graph.truncated = True
-                        continue
-                    if progress:
-                        progress(graph.snapshot(), "Finding reference · " + child.title)
+                if hasattr(client, "prefetch_references"):
+                    client.prefetch_references([ref for ref, _stub in selected])
+
+                def resolve_entry(entry):
+                    ref, child = entry
+                    if child.doi:
+                        return child, None
                     resolved = client.resolve_reference(ref, child.id)
                     if resolved:
-                        child = parse_work(resolved)
-                        documents[child.id] = resolved
-                    else:
-                        child = replace(
-                            child,
-                            needs_doi=True,
-                            detail=(
-                                "Automatic bibliography lookup found no unique DOI. "
-                                "If this paper has a DOI, use Link DOI to expand it."
-                            ),
-                        )
-                if child.id == identity:
-                    continue
-                if child.id not in graph.nodes:
-                    if len(graph.nodes) >= max_nodes:
-                        graph.truncated = True
+                        return parse_work(resolved), resolved
+                    return replace(
+                        child,
+                        needs_doi=True,
+                        detail=(
+                            "Automatic bibliography lookup found no unique DOI. "
+                            "If this paper has a DOI, use Link DOI to expand it."
+                        ),
+                    ), None
+
+                for _entry, (child, resolved) in parallel(resolve_entry, selected):
+                    check_cancel(cancel)
+                    if child.id == identity:
                         continue
-                    graph.nodes[child.id] = child
-                    graph.levels[child.id] = level + 1
-                    if child.doi or child.openalex_id:
-                        frontier.append(child.id)
-                graph.edges.add((identity, child.id))
-                if child.needs_doi:
-                    graph.warn(
-                        "References still without a DOI are marked ! after automatic lookup. "
-                        "Select a marked paper to link it manually."
-                    )
+                    if child.id not in graph.nodes:
+                        if len(graph.nodes) >= max_nodes:
+                            graph.truncated = True
+                            continue
+                        graph.nodes[child.id] = child
+                        graph.levels[child.id] = graph.levels[identity] + 1
+                        if child.doi or child.openalex_id:
+                            frontier.append(child.id)
+                    if resolved:
+                        documents[child.id] = resolved
+                    graph.edges.add((identity, child.id))
+                    if child.needs_doi:
+                        graph.warn(
+                            "References still without a DOI are marked ! after automatic lookup. "
+                            "Select a marked paper to link it manually."
+                        )
+                    report("Found reference · " + child.title)
         graph.complete = True
     except Cancelled:
         graph.warn("Discovery cancelled. The partial map is preserved.")
     except DiscoveryError as error:
         graph.warn(str(error))
+    finally:
+        stopped.set()
+        pool.shutdown(wait=True, cancel_futures=True)
     for notice in getattr(client, "notices", []):
         graph.warn(notice)
     if graph.truncated:

@@ -152,8 +152,12 @@ are drawn without recursively duplicating nodes. Depth is the shortest citation
 distance from any selected seed.
 
 1. Check the folder papers you want to use as seeds in the sidebar.
-2. Choose the reference depth and click **Build map**. Changing depth after a
-   completed discovery rebuilds the map using cached metadata where available.
+2. Choose the reference depth and click **Build map**. The map is saved for this
+   folder, seed selection, and depth. Reopening the folder restores its last saved
+   map without network requests or OCR. Changing depth or seeds restores a matching
+   saved map; use **Build map** to generate a configuration you have not saved yet.
+   **Rebuild map** explicitly refreshes metadata and replaces the saved map. Folder
+   changes show a notice while keeping the existing map until you rebuild.
 3. Click a paper or use the keyboard-accessible **Select paper** control to
    inspect its abstract, metadata, and citing papers. Search highlights matching
    titles, authors, and years. Drag to pan, use the zoom buttons or Ctrl+wheel,
@@ -197,7 +201,17 @@ a retryable partial map rather than requiring manual DOI linking.
 
 Queries send titles, authors, years, reference citations, identifiers, and short
 front-matter search hints to the metadata services. PDF files and local paths
-stay on your device. Responses are cached locally for seven days, including across restarts.
+stay on your device. Responses (including confirmed missing identifiers) are
+cached locally for seven days, including across restarts. Full saved maps have no
+automatic expiry. An interrupted rebuild preserves the last finished saved map;
+a first, incomplete discovery can be restored as a partial map.
+
+Discovery uses up to four concurrent lookup workers, with separate provider
+pacing and shared duplicate-request suppression. OpenAlex reference lookups are
+batched in groups of up to 50 IDs or DOIs, with individual fallbacks when needed.
+Crossref's advertised concurrency and rate limits and provider backoff are
+respected. Progress redraws are throttled so large maps do not redraw per request.
+The first build still depends on metadata coverage, service limits, and local OCR.
 PDF downloads contact the public source supplied in the metadata. All network
 and import operations run off the UI thread and can be cancelled. A cancelled or
 failed discovery retains its partial map; failed imports remove partial files.

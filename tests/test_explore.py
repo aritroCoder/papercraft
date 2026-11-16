@@ -381,3 +381,90 @@ def test_manual_reference_link_rebuilds_and_clears_warning(
     assert not panel.graph.nodes[panel.selected].needs_doi
     assert not panel.doi_button.isVisible()
     assert not panel.graph.warnings
+
+
+def test_saved_folder_map_restores_without_network_and_depth_changes_do_not_rebuild(
+    qtbot, library, tmp_path, make_pdf, monkeypatch
+):
+    from papercraft.explore import ExplorePanel
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    panel = window.explore
+    graph = fake_graph(window)
+    panel.store.maps.save(window.root, panel.seeds, window.all_papers, graph)
+    calls = []
+    monkeypatch.setattr("httpx.Client.get", lambda *a, **kw: calls.append(a))
+    reopened = ExplorePanel(library)
+    qtbot.addWidget(reopened)
+    reopened.set_library(window.root, window.all_papers)
+    assert reopened.graph == graph
+    assert reopened.job is None
+    assert reopened.build_button.text() == "Rebuild map"
+    assert "restored locally" in reopened.progress_label.text()
+    reopened.build_map()
+    assert reopened.job is None
+    reopened.depth.setCurrentIndex(2)
+    assert reopened.job is None
+    assert not reopened.graph.complete
+    assert reopened.build_button.text() == "Build map"
+    reopened.depth.setCurrentIndex(1)
+    assert reopened.graph == graph
+    assert not calls
+
+
+def test_build_saves_map_and_explicit_rebuild_refreshes_results(qtbot, library, tmp_path, make_pdf):
+    from papercraft.explore import ExplorePanel
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    panel = window.explore
+    generation = [0]
+    clients = []
+
+    class LocalClient:
+        def __init__(self, store, cancel):
+            self.refresh_cache = False
+            clients.append(self)
+
+        def resolve(self, paper):
+            return {"DOI": "10.1234/test", "title": [f"Generation {generation[0]}"]}
+
+        def close(self):
+            pass
+
+    panel.client_factory = LocalClient
+    panel.build_button.click()
+    qtbot.waitUntil(lambda: panel.job is None, timeout=10000)
+    assert panel.saved_map
+    assert not clients[0].refresh_cache
+    generation[0] = 1
+    panel.build_map()
+    assert len(clients) == 1  # Default opening uses the saved graph.
+    panel.build_button.click()
+    qtbot.waitUntil(lambda: panel.job is None, timeout=10000)
+    assert clients[-1].refresh_cache
+    assert panel.graph.nodes["doi:10.1234/test"].title == "Generation 1"
+    reopened = ExplorePanel(library)
+    qtbot.addWidget(reopened)
+    reopened.set_library(window.root, window.all_papers)
+    assert reopened.graph == panel.graph
+    assert reopened.seeds == panel.seeds
+
+
+def test_folder_changes_keep_saved_map_until_explicit_rebuild(qtbot, library, tmp_path, make_pdf):
+    from dataclasses import replace
+
+    from papercraft.explore import ExplorePanel
+
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    graph = fake_graph(window)
+    window.explore.store.maps.save(window.root, window.explore.seeds, window.all_papers, graph)
+    reopened = ExplorePanel(library)
+    qtbot.addWidget(reopened)
+    papers = [replace(p, mtime_ns=p.mtime_ns + 1) for p in window.all_papers]
+    reopened.set_library(window.root, papers)
+    assert reopened.graph == graph
+    assert "folder changed" in reopened.progress_label.text()
+    reopened.set_library(window.root, [replace(p, mtime_ns=p.mtime_ns + 1) for p in papers])
+    assert reopened.graph == graph
+    assert reopened.job is None
+    assert "folder changed" in reopened.progress_label.text()

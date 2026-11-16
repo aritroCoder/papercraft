@@ -1,6 +1,7 @@
 """Native Shared roots workspace: citation graph, paper preview, and folder imports."""
 
 import math
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from papercraft.icons import icon
 from papercraft.paper_import import import_seed
+from papercraft.reference_maps import library_fingerprint
 from papercraft.references import (
     Cancelled,
     CrossrefClient,
@@ -302,6 +304,8 @@ class ExplorePanel(QWidget):
         self.job = None
         self.importing = False
         self.indexing = False
+        self.saved_map = None
+        self.build_context = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.client_factory = CrossrefClient
@@ -333,7 +337,9 @@ class ExplorePanel(QWidget):
         self.depth.currentIndexChanged.connect(self.depth_changed)
         controls.addWidget(self.depth)
         self.build_button = QPushButton("Build map", objectName="primary")
-        self.build_button.clicked.connect(self.build_map)
+        self.build_button.clicked.connect(
+            lambda: self.build_map(rebuild=True, fresh=self.saved_map is not None)
+        )
         controls.addWidget(self.build_button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.cancel)
@@ -440,6 +446,40 @@ class ExplorePanel(QWidget):
         self.splitter.setSizes([680, 260])
         self.refresh_controls()
 
+    def restore_map(self, latest=False):
+        saved = self.store.maps.load(
+            self.root,
+            None if latest else self.seeds,
+            None if latest else self.depth.currentIndex() + 1,
+        )
+        if not saved:
+            return False
+        self.saved_map = saved
+        if latest:
+            paths = {paper.path for paper in self.papers}
+            self.seeds = saved.seeds & paths
+            self.depth.blockSignals(True)
+            self.depth.setCurrentIndex(saved.graph.depth - 1)
+            self.depth.blockSignals(False)
+        self.show_graph(saved.graph, fit=True)
+        self.saved_status()
+        self.refresh_controls()
+        return True
+
+    def saved_status(self):
+        if not self.saved_map:
+            return
+        date = datetime.fromtimestamp(self.saved_map.saved).strftime("%d %b, %H:%M")
+        changed = self.saved_map.fingerprint != library_fingerprint(self.papers)
+        self.progress_label.setText(
+            f"Saved map · {date} · "
+            + (
+                "folder changed; Rebuild map to update."
+                if changed
+                else "restored locally. Rebuild map for fresh results."
+            )
+        )
+
     def set_library(self, root, papers):
         old = {(p.path, p.mtime_ns, p.size, p.title) for p in self.papers}
         new = {(p.path, p.mtime_ns, p.size, p.title) for p in papers}
@@ -450,11 +490,16 @@ class ExplorePanel(QWidget):
         self.root, self.papers = root, list(papers)
         paths = {p.path for p in papers}
         self.seeds = (self.seeds & paths if same_root else set()) | (paths - old_paths)
-        self.show_seed_graph()
-        self.progress_label.setText("Folder seeds updated. Build map to discover their references.")
+        if same_root and self.saved_map:
+            self.saved_status()
+        elif not self.restore_map(latest=True):
+            self.saved_map = None
+            self.show_seed_graph()
+            self.progress_label.setText("Choose seeds and Build map to discover their references.")
         self.refresh_controls()
 
     def show_seed_graph(self):
+        self.saved_map = None
         self.pending_selection = ""
         graph = ReferenceGraph(depth=self.depth.currentIndex() + 1)
         for paper in self.papers:
@@ -477,32 +522,43 @@ class ExplorePanel(QWidget):
         if self.job:
             return
         self.seeds = set(paths)
+        if self.restore_map():
+            return
         self.show_seed_graph()
         self.progress_label.setText("Seed selection changed. Build map to follow these references.")
         self.refresh_controls()
 
     def depth_changed(self):
-        if self.graph.complete and not self.job:
-            self.build_map()
-        else:
+        if self.job:
+            return
+        if not self.restore_map():
             self.show_seed_graph()
-            self.progress_label.setText("Depth changed. Build map to discover the selected levels.")
+            self.progress_label.setText("Choose Build map to generate this depth.")
+            self.refresh_controls()
 
-    def build_map(self):
+    def build_map(self, *, rebuild=False, fresh=False):
         if self.job or self.indexing or not self.seeds:
+            return
+        if not rebuild and self.restore_map():
             return
         papers = [p for p in self.papers if p.path in self.seeds]
         depth = self.depth.currentIndex() + 1
+        root, seeds, all_papers = self.root, set(self.seeds), list(self.papers)
+        self.build_context = (root, seeds, all_papers)
 
         def discover(cancel, progress):
             client = self.client_factory(self.store, cancel)
+            if hasattr(client, "refresh_cache"):
+                client.refresh_cache = fresh
             try:
-                return build_graph(papers, depth, client, cancel, progress)
+                graph = build_graph(papers, depth, client, cancel, progress)
+                self.store.maps.save(root, seeds, all_papers, graph)
+                return graph
             finally:
                 client.close()
 
         self.start_task(discover)
-        self.progress_label.setText("Automatically resolving papers and references…")
+        self.progress_label.setText("Resolving papers · parallel lookups and batched references…")
 
     def start_task(self, function, importing=False):
         self.importing = importing
@@ -524,14 +580,19 @@ class ExplorePanel(QWidget):
         self.importing = False
         if isinstance(result, ReferenceGraph):
             self.show_graph(result, fit=True)
+            context = self.build_context
+            saved = self.store.maps.load(context[0], context[1], result.depth) if context else None
+            if saved and saved.graph.complete == result.complete:
+                self.saved_map = saved
             self.progress_label.setText(
-                "Map ready · scholarly metadata · cached for 7 days."
+                "Map saved · reopen this folder to restore it instantly."
                 if result.complete and not result.warnings
                 else "Partial map · see discovery notices below."
             )
         elif result is not None and importing:
             self.library_changed.emit(result.path)
             self.progress_label.setText("Added to your folder and indexed as a seed.")
+        self.build_context = None
         if error:
             self.warning.setText(error)
             self.warning.show()
@@ -541,7 +602,7 @@ class ExplorePanel(QWidget):
         self.idle.emit()
         # Import explicitly requests a new seed, so refresh its new reference neighborhood.
         if result is not None and importing and not getattr(self.window(), "closing", False):
-            QTimer.singleShot(0, self, self.build_map)
+            QTimer.singleShot(0, self, lambda: self.build_map(rebuild=True))
 
     def cancel(self):
         if self.job:
@@ -556,6 +617,12 @@ class ExplorePanel(QWidget):
     def refresh_controls(self):
         busy = self.job is not None
         self.build_button.setEnabled(bool(self.seeds) and not busy and not self.indexing)
+        self.build_button.setText("Rebuild map" if self.saved_map else "Build map")
+        self.build_button.setToolTip(
+            "Fetch fresh metadata and replace the saved map."
+            if self.saved_map
+            else "Build and save this folder's reference map."
+        )
         self.depth.setEnabled(not busy and not self.indexing)
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
@@ -797,7 +864,7 @@ class ExplorePanel(QWidget):
             self.warning.setText(str(error))
             self.warning.show()
             return
-        self.build_map()
+        self.build_map(rebuild=True)
 
     def set_theme(self, theme):
         self.theme = self.view.theme = theme
