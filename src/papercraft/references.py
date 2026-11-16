@@ -414,9 +414,11 @@ class CrossrefClient:
         return item
 
     def enrich(self, item):
-        if item.get("_openalex_checked") or item.get("_registry") == "OpenAlex":
+        if item.get("_registry") == "OpenAlex" or (
+            item.get("_openalex_checked") and item.get("author") and item.get("published")
+        ):
             return item
-        if item.get("abstract") and item.get("reference"):
+        if all(item.get(field) for field in ("abstract", "reference", "author", "published")):
             return item
         extra = self.openalex_work(item["DOI"])
         if not extra:
@@ -426,6 +428,8 @@ class CrossrefClient:
         merged = {**item, "_openalex_checked": True, "_openalex_id": extra["_openalex_id"]}
         added = False
         for attribute in (
+            "author",
+            "published",
             "abstract",
             "reference",
             "container-title",
@@ -481,6 +485,8 @@ class CrossrefClient:
                 }
                 added = False
                 for attribute in (
+                    "author",
+                    "published",
                     "abstract",
                     "reference",
                     "container-title",
@@ -556,7 +562,9 @@ class CrossrefClient:
                 found[identity] = item
         return found
 
-    def search_match(self, title="", authors="", year="", citation="", reference=None):
+    def search_match(
+        self, title="", authors="", year="", citation="", reference=None, frontmatter=""
+    ):
         self.ambiguous = False
         query = " ".join(filter(None, [title, authors, str(year)])) if title else citation
         if len(title_key(query)) < 10:
@@ -570,7 +578,11 @@ class CrossrefClient:
             for item in items:
                 if not item.get("DOI"):
                     continue
-                matched = bibliographic_match(item, title, authors, str(year), citation)
+                matched = (
+                    frontmatter_match(item, frontmatter, str(year))
+                    if frontmatter
+                    else bibliographic_match(item, title, authors, str(year), citation)
+                )
                 if not matched and reference and not title:
                     # All journal coordinates must agree when no article title is available.
                     journal = reference.get("journal-title", "")
@@ -624,7 +636,11 @@ class CrossrefClient:
                     bool(collect([item]))
                     or (
                         not item.get("DOI")
-                        and bibliographic_match(item, title, authors, str(year), citation)
+                        and (
+                            frontmatter_match(item, frontmatter, str(year))
+                            if frontmatter
+                            else bibliographic_match(item, title, authors, str(year), citation)
+                        )
                     )
                 ),
             )
@@ -635,9 +651,10 @@ class CrossrefClient:
         self.incomplete_lookup()
         return None
 
-    def resolve(self, paper: Paper):
+    def resolve(self, paper: Paper, *, text: str | None = None):
+        """Resolve a local paper, optionally reusing text already prepared by the reader."""
         check_cancel(self.cancel)
-        linked = self.store.linked_doi(paper)
+        linked = self.store.linked_doi(paper) or paper.doi
         if linked:
             item = self.work(linked)
             if item:
@@ -645,7 +662,7 @@ class CrossrefClient:
         evidence = pdf_evidence(paper.path, self.cancel)
         local_abstract = paper.abstract
         ocr_error = None
-        if evidence.needs_ocr:
+        if evidence.needs_ocr and text is None:
             from papercraft.ai import ChatError
             from papercraft.ocr import prepare_text
 
@@ -653,18 +670,17 @@ class CrossrefClient:
                 prepared = prepare_text(
                     self.store.library, paper.path, "", self.cancel, self.progress, max_pages=2
                 )
-                text = "\n".join(prepared.pages)
-                from papercraft.indexing import extract_abstract
-
-                local_abstract = local_abstract or extract_abstract(text)
-                evidence.frontmatter = frontmatter_text(prepared.pages[0] if prepared.pages else "")
-                identifiers = extract_dois(frontmatter_text(text)) + arxiv_dois(
-                    frontmatter_text(text)
-                )
-                evidence.identifiers = list(dict.fromkeys(evidence.identifiers + identifiers))[:6]
+                text = "\f".join(prepared.pages)
             except ChatError as error:
                 check_cancel(self.cancel)
                 ocr_error = error
+        if text:
+            from papercraft.indexing import extract_abstract
+
+            local_abstract = local_abstract or extract_abstract(text.replace("\f", "\n"))
+            evidence.frontmatter = frontmatter_text(text.split("\f")[0])
+            identifiers = extract_dois(evidence.frontmatter) + arxiv_dois(evidence.frontmatter)
+            evidence.identifiers = list(dict.fromkeys(evidence.identifiers + identifiers))[:6]
         check_cancel(self.cancel)
         matches = {}
         for doi in evidence.identifiers:
@@ -686,14 +702,19 @@ class CrossrefClient:
             if not item and evidence.frontmatter and not self.ambiguous:
                 found = {}
                 for query in frontmatter_queries(evidence.frontmatter):
-                    found.update(
-                        self.openalex_search(
-                            query,
-                            lambda candidate: frontmatter_match(
-                                candidate, evidence.frontmatter, paper.year
-                            ),
+                    try:
+                        candidate = self.search_match(
+                            query, year=paper.year, frontmatter=evidence.frontmatter
                         )
-                    )
+                    except LookupIncomplete as error:
+                        lookup_error = error
+                        continue
+                    if self.ambiguous:
+                        found = {}
+                        break
+                    if candidate:
+                        identity = candidate.get("DOI") or candidate["_openalex_id"]
+                        found[identity] = candidate
                 if len(found) == 1:
                     item = self.remember_work(next(iter(found.values())))
             if not item and lookup_error:
@@ -803,7 +824,14 @@ def parse_work(item: dict) -> ReferencePaper:
         " ".join(filter(None, [a.get("given"), a.get("family")])) or a.get("name", "")
         for a in (item.get("author") or [])[:30]
     )
-    dates = (item.get("published") or item.get("issued") or {}).get("date-parts") or [[]]
+    dates = next(
+        (
+            item[field]["date-parts"]
+            for field in ("published-print", "published-online", "published", "issued")
+            if (item.get(field) or {}).get("date-parts")
+        ),
+        [[]],
+    )
     year = str(dates[0][0]) if dates[0] else ""
     # A PDF link alone is not evidence of open access. Require an explicit CC license.
     open_license = any(
@@ -826,7 +854,9 @@ def parse_work(item: dict) -> ReferencePaper:
         plain(titles[0])[:1000],
         authors[:2000],
         year,
-        abstract_markdown(item.get("abstract") or "")[:20000],
+        re.sub(r"(?i)^abstract\b[\s:—–-]*", "", abstract_markdown(item.get("abstract") or ""))[
+            :20000
+        ],
         doi,
         pdf_url,
         venue=plain("; ".join(filter(None, item.get("container-title") or [])))[:1000],

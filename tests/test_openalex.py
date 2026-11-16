@@ -116,6 +116,33 @@ def test_enrichment_rejects_different_doi(library):
         client.close()
 
 
+@pytest.mark.parametrize("previously_checked", [False, True])
+def test_openalex_fills_missing_authors_and_year_in_partial_publisher_metadata(
+    library, previously_checked
+):
+    original = {
+        "DOI": "10.1234/agents",
+        "title": [TITLE],
+        "abstract": "Publisher abstract",
+        "reference": [{"DOI": "10.1234/cited"}],
+        "_openalex_checked": previously_checked,
+    }
+    client, _ = client_for(
+        library,
+        records={"https://doi.org/10.1234/agents": record()},
+        crossref=[original],
+    )
+    try:
+        item = client.resolve(Paper("missing.pdf", TITLE))
+        work = parse_work(item)
+        assert work.authors == "Maya Chen" and work.year == "2024"
+        assert work.abstract == original["abstract"]
+        assert item["reference"] == original["reference"]
+        assert work.doi == original["DOI"]
+    finally:
+        client.close()
+
+
 def test_no_doi_papers_expand_and_shared_doi_references_deduplicate(library):
     root = record(doi="", references=["W2", "W3"])
     client, _ = client_for(

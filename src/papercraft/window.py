@@ -36,12 +36,11 @@ from papercraft import __version__
 from papercraft.ai import ChatStore
 from papercraft.chat import ChatPanel
 from papercraft.chrome import StatusStrip, TitleBar, WindowResize
-from papercraft.enrichment import EnrichmentWorker, needs_enrichment
+from papercraft.enrichment import EnrichmentWorker, metadata_stamp, needs_enrichment
 from papercraft.explore import ExplorePanel
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Paper
-from papercraft.ocr import fingerprint
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
 from papercraft.tags import FilterButton, TagChip, TagPicker, paint_tag
@@ -598,6 +597,7 @@ class MainWindow(QMainWindow):
         self.explore = ExplorePanel(self.library, self)
         self.explore.reading_requested.connect(self.preview_reference)
         self.explore.library_changed.connect(self.import_finished)
+        self.explore.metadata_changed.connect(self.metadata_updated)
         self.explore.idle.connect(self.chat_idle)
         self.explore.busy_changed.connect(self.explore_busy)
         self.explore.graph_changed.connect(self.update_seed_warnings)
@@ -806,7 +806,7 @@ class MainWindow(QMainWindow):
                 if (
                     paper.path not in active
                     and needs_enrichment(paper)
-                    and self.library.metadata_due(paper.path, fingerprint(paper.path))
+                    and self.library.metadata_due(paper.path, metadata_stamp(paper.path))
                 ):
                     self.enrichment_pending[paper.path] = None
             except OSError:
@@ -961,7 +961,8 @@ class MainWindow(QMainWindow):
                 "Built with Qt Widgets, Qt PDF, and pypdf.\n"
                 "Local reading with optional AWS Bedrock chat.\n"
                 "Chat sends selected context to your configured model.\n\n"
-                "Missing library details use local OCR and Crossref DOI/title lookups.\n"
+                "Missing library details use local OCR and shared Crossref, DataCite, "
+                "and OpenAlex lookups.\n"
                 "Third-party license notices are included with the distribution.",
             )
         )
