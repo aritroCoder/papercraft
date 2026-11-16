@@ -165,8 +165,8 @@ distance from any selected seed.
    and its own vertical scrollbar, so paper cards stay readable at any map size.
    Use the horizontal scrollbar to reach later levels when the window is narrow.
    Connections are hidden until you select a paper. Only its incoming citation
-   arrows are shown, and only while both endpoints are in view. **Clear selection**
-   hides the arrows again. Scrolling one level does not move the others. Discovery
+   arrows are shown, and only while both endpoints are in view. Click empty space
+   in a column to clear the selection. Scrolling one level does not move the others. Discovery
    notices can be dismissed with their × button to free up vertical space; build
    status is available in the Build/Rebuild button tooltip.
 4. **Preview** shows the full metadata of a discovered reference. For local

@@ -158,14 +158,6 @@ class ExplorePanel(QWidget):
         self.view = ReferenceView()
         self.view.paper_selected.connect(self.select_paper)
         canvas_layout.addWidget(self.view, 1)
-        footer = QHBoxLayout()
-        footer.addWidget(
-            text_label("Only the selected paper’s incoming citations are shown.", "exploreMuted"), 1
-        )
-        clear = QPushButton("Clear selection", objectName="quietButton")
-        clear.clicked.connect(lambda: self.select_paper(""))
-        footer.addWidget(clear)
-        canvas_layout.addLayout(footer)
         self.splitter.addWidget(canvas)
         self.inspector = QScrollArea()
         self.inspector.setWidgetResizable(True)
