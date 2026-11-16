@@ -160,7 +160,11 @@ distance from any selected seed.
    changes show a notice while keeping the existing map until you rebuild.
 3. Click a paper card (or focus it with Tab and press Enter) to inspect its
    abstract, metadata, and citing papers. Drag the divider beside the details
-   sidebar to widen or narrow it. Search highlights matching
+   sidebar to widen or narrow it. Sidebar and preview abstracts render inline and
+   display LaTeX with the bundled offline math renderer; copying retains LaTeX,
+   and wide equations can scroll horizontally. If an older saved map already lost
+   publisher TeX during metadata cleanup, rebuild it once to recover the source.
+   Search highlights matching
    titles, authors, and years. Each fixed-width level column has a pinned heading
    and its own vertical scrollbar, so paper cards stay readable at any map size.
    Use the horizontal scrollbar to reach later levels when the window is narrow.

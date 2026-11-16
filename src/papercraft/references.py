@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 import httpx
 
+from papercraft.abstracts import abstract_markdown
 from papercraft.doi_matching import (
     arxiv_dois,
     author_agrees,
@@ -809,7 +810,7 @@ def parse_work(item: dict) -> ReferencePaper:
         plain(titles[0])[:1000],
         authors[:2000],
         year,
-        plain(item.get("abstract") or "")[:20000],
+        abstract_markdown(item.get("abstract") or "")[:20000],
         doi,
         pdf_url,
         source=item.get("_registry", "Crossref"),

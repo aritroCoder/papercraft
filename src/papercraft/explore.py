@@ -33,6 +33,7 @@ from papercraft.references import (
     build_graph,
     normalize_doi,
 )
+from papercraft.rich_text import ChatText
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox
 
@@ -173,8 +174,8 @@ class ExplorePanel(QWidget):
         details.addWidget(self.paper_title)
         self.metadata = text_label("", "exploreMuted")
         details.addWidget(self.metadata)
-        self.abstract = text_label()
-        self.abstract.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.abstract = ChatText()
+        self.abstract.setAccessibleName("Paper abstract")
         details.addWidget(self.abstract)
         self.provenance = text_label("", "exploreMuted")
         details.addWidget(self.provenance)
@@ -466,12 +467,13 @@ class ExplorePanel(QWidget):
             self.paper_title.setText("Select a paper")
             for widget in (
                 self.metadata,
-                self.abstract,
                 self.provenance,
                 self.paper_note,
                 self.import_hint,
             ):
                 widget.clear()
+            if self.abstract.text():
+                self.abstract.setText("")
             return
         level = self.graph.levels.get(paper.id, 0)
         self.level_label.setText(f"SELECTED PAPER · LEVEL {level}")
@@ -492,9 +494,9 @@ class ExplorePanel(QWidget):
                 )
             )
         )
-        self.abstract.setText(
-            paper.abstract[:1800] or "No abstract available. Preview shows the full metadata."
-        )
+        abstract = paper.abstract or "No abstract available from the metadata sources."
+        if self.abstract.text() != abstract:
+            self.abstract.setText(abstract)
         parents = self.graph.parents(paper.id)
         self.provenance.setText(
             "Referenced by\n"
@@ -532,8 +534,9 @@ class ExplorePanel(QWidget):
         content.addWidget(text_label(paper.title, "explorePaperTitle"))
         content.addWidget(text_label(" · ".join(filter(None, [paper.authors, paper.year]))))
         content.addWidget(text_label(paper.doi, "exploreMuted"))
-        abstract = text_label(paper.abstract or "No abstract available from the metadata sources.")
-        abstract.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        abstract = ChatText()
+        abstract.setAccessibleName("Paper abstract")
+        abstract.setText(paper.abstract or "No abstract available from the metadata sources.")
         content.addWidget(abstract)
         content.addWidget(text_label(paper.detail, "exploreMuted"))
         content.addStretch()
