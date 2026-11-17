@@ -202,6 +202,7 @@ class TagCheckDelegate(QStyledItemDelegate):
 
 class TagPicker(QFrame):
     changed = Signal()
+    create_requested = Signal(str)
     manage_requested = Signal()
 
     def __init__(self, parent, filter_mode=False):
@@ -225,10 +226,11 @@ class TagPicker(QFrame):
         self.saved.setVisible(filter_mode)
         layout.addWidget(self.saved)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Find a tag…")
+        self.search.setPlaceholderText("Find a tag…" if filter_mode else "Find or create a tag…")
         self.search.setAccessibleName("Find tags")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_list)
+        self.search.returnPressed.connect(self.create_tag)
         layout.addWidget(self.search)
         self.list = QListWidget()
         self.list.setItemDelegate(TagCheckDelegate(parent, self.list))
@@ -241,6 +243,14 @@ class TagPicker(QFrame):
         self.empty = plain("")
         self.empty.setProperty("muted", True)
         layout.addWidget(self.empty)
+        self.create_button = QPushButton("Create tag", objectName="quietButton")
+        self.create_button.clicked.connect(self.create_tag)
+        self.create_button.hide()
+        layout.addWidget(self.create_button)
+        self.status = plain("")
+        self.status.setAccessibleName("Tag creation status")
+        self.status.hide()
+        layout.addWidget(self.status)
         if filter_mode:
             hint = plain("Match any selected tag. Saved only also applies when selected.")
             hint.setProperty("muted", True)
@@ -278,22 +288,43 @@ class TagPicker(QFrame):
         self.filter_list()
 
     def filter_list(self):
-        query = self.search.text().strip().casefold()
+        name = self.search.text().strip()
+        query = name.casefold()
         visible = 0
+        exists = False
         for index in range(self.list.count()):
             item = self.list.item(index)
-            match = query in item.data(Qt.ItemDataRole.UserRole).name.casefold()
+            tag_name = item.data(Qt.ItemDataRole.UserRole).name.casefold()
+            exists |= query == tag_name
+            match = query in tag_name
             item.setHidden(not match)
             visible += match
+        self.create_button.setVisible(not self.filter_mode and bool(name) and not exists)
+        self.create_button.setEnabled(len(name) <= 80 and not any(ord(c) < 32 for c in name))
+        action = f"Create tag “{name}”"
+        self.create_button.setText(
+            self.create_button.fontMetrics().elidedText(action, Qt.TextElideMode.ElideRight, 250)
+        )
+        self.create_button.setToolTip(action)
+        self.status.clear()
+        self.status.hide()
         self.empty.setText(
             "No matching tags."
             if self.list.count()
-            else "No tags yet. Create one in Settings → Tags."
+            else (
+                "No tags yet. Create one in Settings → Tags."
+                if self.filter_mode
+                else "No tags yet. Type a name to create one."
+            )
         )
         self.empty.setVisible(not visible)
         self.list.setFixedHeight(min(240, max(68, visible * 34 + 2)))
         if self.isVisible():
             self.adjustSize()
+
+    def create_tag(self):
+        if not self.create_button.isHidden() and self.create_button.isEnabled():
+            self.create_requested.emit(self.search.text().strip())
 
     def item_changed(self, item):
         tag = item.data(Qt.ItemDataRole.UserRole)

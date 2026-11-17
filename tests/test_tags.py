@@ -1,3 +1,4 @@
+import sqlite3
 from dataclasses import replace
 
 import pytest
@@ -227,6 +228,117 @@ def test_picker_row_click_search_and_manage(qtbot, tagged_window):
     assert not picker.isVisible()
     assert window.workspace_pages.currentWidget() is window.settings_page
     assert window.settings_page.tags_button.isChecked()
+
+
+@pytest.mark.parametrize("use_enter", [False, True])
+def test_paper_picker_creates_and_assigns_tag(qtbot, tagged_window, use_enter):
+    window, methods, _ = tagged_window
+    window.show_paper_tags()
+    picker = window.tag_popup
+    path = window.current.path
+    picker.search.setText("  Methods review  ")
+    assert picker.create_button.isVisible()
+    if use_enter:
+        qtbot.keyClick(picker.search, Qt.Key.Key_Return)
+    else:
+        qtbot.mouseClick(picker.create_button, Qt.MouseButton.LeftButton)
+    created = next(t for t in window.library.tags() if t.name == "Methods review")
+    assert created.color == "#6292c9"
+    assert picker.isVisible()
+    assert picker.search.text() == ""
+    assert picker.selected == {methods.id, created.id}
+    assert Library(window.library.path).get(path).tags == (methods, created)
+    assert window.current.tags == (methods, created)
+    assert any(chip.tag == created for chip in window.tag_row.findChildren(TagChip))
+    assert any(
+        window.filter_popup.list.item(i).data(Qt.ItemDataRole.UserRole) == created
+        for i in range(window.filter_popup.list.count())
+    )
+    picker.close()
+    window.open_settings(page="tags")
+    assert any(
+        window.settings_page.tags_page.list.item(i).data(Qt.ItemDataRole.UserRole) == created
+        for i in range(window.settings_page.tags_page.list.count())
+    )
+
+
+def test_paper_picker_creates_first_tag_in_reader(qtbot, tagged_window):
+    window, _, _ = tagged_window
+    for tag in window.library.tags():
+        window.library.delete_tag(tag.id)
+    window.tags_changed()
+    window.read_paper()
+    path = window.reader.path
+    window.tag_button.click()
+    picker = window.tag_popup
+    assert "Type a name" in picker.empty.text()
+    picker.search.setText("First tag")
+    qtbot.keyClick(picker.search, Qt.Key.Key_Return)
+    assert [t.name for t in window.library.get(path).tags] == ["First tag"]
+    assert window.reader.path == path
+    assert window.stack.currentWidget() is window.reader
+    assert picker.isVisible()
+
+
+@pytest.mark.parametrize("query", ["", "   ", " METHODS ", " STRASSE ", "a" * 81])
+def test_paper_picker_rejects_empty_duplicate_and_overlong_creation(qtbot, tagged_window, query):
+    window, _, _ = tagged_window
+    window.library.save_tag("Straße", "#123456")
+    before = window.library.tags()
+    window.show_paper_tags()
+    picker = window.tag_popup
+    picker.search.setText(query)
+    assert picker.create_button.isHidden() or not picker.create_button.isEnabled()
+    qtbot.keyClick(picker.search, Qt.Key.Key_Return)
+    assert window.library.tags() == before
+
+
+def test_filter_picker_does_not_offer_tag_creation(qtbot, tagged_window):
+    window, _, _ = tagged_window
+    before = window.library.tags()
+    window.show_filters()
+    window.filter_popup.search.setText("New tag")
+    assert window.filter_popup.create_button.isHidden()
+    qtbot.keyClick(window.filter_popup.search, Qt.Key.Key_Return)
+    assert window.library.tags() == before
+
+
+def test_paper_picker_can_create_with_partial_matches_and_stale_catalog(tagged_window):
+    window, methods, _ = tagged_window
+    window.show_paper_tags()
+    picker = window.tag_popup
+    picker.search.setText("Method")
+    assert picker.create_button.isVisible()
+    assert any(not picker.list.item(i).isHidden() for i in range(picker.list.count()))
+    # A tag created after opening the popup should be reused without changing its color.
+    created = window.library.save_tag("Method", "#123456")
+    picker.create_button.click()
+    assert picker.selected == {methods.id, created.id}
+    assert set(window.current.tags) == {methods, created}
+    assert len(window.library.tags()) == 3
+
+
+def test_paper_picker_reports_creation_failure_and_allows_retry(qtbot, tagged_window, monkeypatch):
+    window, _, _ = tagged_window
+    window.show_paper_tags()
+    picker = window.tag_popup
+    before = window.current.tags
+    picker.search.setText("New tag")
+    save = window.library.save_tag
+
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(window.library, "save_tag", fail)
+    picker.create_button.click()
+    assert picker.isVisible()
+    assert picker.search.text() == "New tag"
+    assert picker.status.text() == "database is locked"
+    assert window.library.get(window.current.path).tags == before
+    monkeypatch.setattr(window.library, "save_tag", save)
+    picker.create_button.click()
+    assert picker.status.isHidden()
+    assert "New tag" in {t.name for t in window.current.tags}
 
 
 def test_settings_create_edit_delete_updates_filtered_paper(tagged_window, monkeypatch):

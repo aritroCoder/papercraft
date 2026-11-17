@@ -457,6 +457,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.tag_button)
         self.tag_popup = TagPicker(self)
         self.tag_popup.changed.connect(self.assign_tags)
+        self.tag_popup.create_requested.connect(self.create_paper_tag)
         self.tag_popup.manage_requested.connect(lambda: self.open_settings(page="tags"))
         self.tag_popup_path = ""
         self.notes_button = QToolButton(objectName="iconButton")
@@ -1426,6 +1427,26 @@ class MainWindow(QMainWindow):
         self.tag_popup.set_tags(self.library.tags(), {t.id for t in paper.tags})
         anchor = self.sender()
         self.tag_popup.open_at(anchor if isinstance(anchor, QWidget) else self.tag_button)
+
+    def create_paper_tag(self, name):
+        try:
+            # Reuse a tag created since the picker opened, preserving its color.
+            tag = next(
+                (t for t in self.library.tags() if t.name.casefold() == name.casefold()), None
+            )
+            if tag is None:
+                tag = self.library.save_tag(name, "#6292c9")
+            selected = self.tag_popup.selected | {tag.id}
+            self.library.set_paper_tags(self.tag_popup_path, selected)
+        except (ValueError, sqlite3.Error) as error:
+            self.tag_popup.status.setText(str(error))
+            self.tag_popup.status.show()
+            self.tag_popup.adjustSize()
+            return
+        self.tag_popup.search.clear()
+        self.tag_popup.set_tags(self.library.tags(), selected)
+        self.tags_changed(refresh_picker=False)
+        self.tag_popup.search.setFocus()
 
     def assign_tags(self):
         try:
