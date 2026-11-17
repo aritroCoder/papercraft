@@ -88,6 +88,9 @@ Create labels in **Settings → Tags**, choosing a name and color for each. Sele
 an existing tag to rename or recolor it. In a paper’s overview, use **Add tags** or
 **Edit tags** to select multiple labels; the tag icon in the top bar also works
 while reading a PDF. Changes apply immediately and survive restarts and reindexing.
+Type a new name in the paper’s tag picker and click **Create tag** or press Enter
+to create and apply it immediately. New tags use the default blue; change their
+color in **Settings → Tags**.
 Deleting a tag removes its assignments without deleting papers, bookmarks, or notes.
 
 The filter icon beside the library sort control combines **Saved only** with a
