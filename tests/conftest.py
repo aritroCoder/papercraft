@@ -15,6 +15,14 @@ def offline_metadata(monkeypatch):
     monkeypatch.setattr("papercraft.enrichment.lookup_metadata", lambda *_args: {})
 
 
+@pytest.fixture(autouse=True)
+def offline_chat_titles(monkeypatch):
+    # Chat replies have their own mocks; automatic naming must also stay offline.
+    monkeypatch.setattr(
+        "papercraft.chat.bedrock_reply", lambda *_args: ("An automatic chat title", {})
+    )
+
+
 @pytest.fixture
 def library(tmp_path):
     return Library(tmp_path / "state" / "library.sqlite3")

@@ -1,0 +1,250 @@
+import sqlite3
+from threading import Event
+
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QPushButton
+
+from papercraft.ai import ChatError, ChatStore, Connection
+from papercraft.chat import ChatPanel
+from papercraft.conversations import TemporaryChatStore
+from papercraft.rich_text import ChatText
+from papercraft.settings import ConnectionSettings
+
+
+def panel_for(qtbot, library, tmp_path):
+    store = ChatStore(library)
+    connection = Connection(name="Research", model="response.model")
+    store.save_connection(connection)
+    settings = QSettings(str(tmp_path / "chats.ini"), QSettings.Format.IniFormat)
+    panel = ChatPanel(store, settings, lambda _path: "")
+    panel.resize(420, 800)
+    qtbot.addWidget(panel)
+    panel.show()
+    return panel
+
+
+def test_migrates_legacy_conversations_once_without_losing_sources(library):
+    store = ChatStore(library)
+    store.append("/first.pdf", {"question": "First question", "answer": "First answer"})
+    store.append("library:/second", {"question": "Second question", "answer": "Second answer"})
+    store.save_sources("/first.pdf", ["/first.pdf", "/another.pdf"])
+    recovered = ChatStore(library)
+    assert {c["id"] for c in recovered.conversations()} == {"/first.pdf", "library:/second"}
+    assert recovered.conversation("/first.pdf")["title"] == "First question"
+    assert recovered.sources("/first.pdf") == ["/another.pdf", "/first.pdf"]
+    recovered.rename_conversation("/first.pdf", "My title")
+    again = ChatStore(library)
+    assert len(again.conversations()) == 2
+    assert again.conversation("/first.pdf")["title"] == "My title"
+    assert again.turns("library:/second")[0]["answer"] == "Second answer"
+
+
+def test_new_chat_and_restart_preserve_draft_and_rich_context(qtbot, library, tmp_path):
+    panel = panel_for(qtbot, library, tmp_path)
+    first = panel.conversation
+    panel.follow_up(
+        {"text": "A claim", "markdown": "**A claim**"},
+        False,
+        {"conversation_id": first, "message_index": 0, "role": "assistant"},
+    )
+    panel.composer.setPlainText("My follow-up")
+    panel.clear_chat()
+    assert panel.conversation != first
+    assert not panel.composer.toPlainText() and panel.quote is None
+    assert panel.store.conversation(first)["draft"] == "My follow-up"
+    panel.select_conversation(first)
+    assert panel.composer.toPlainText() == "My follow-up"
+    assert panel.quote["markdown"] == "**A claim**"
+    reopened = ChatPanel(ChatStore(library), panel.settings, lambda _path: "")
+    qtbot.addWidget(reopened)
+    assert reopened.conversation == first
+    assert reopened.composer.toPlainText() == "My follow-up"
+    assert reopened.quote["text"] == "A claim"
+
+
+def test_picker_search_and_no_leading_icons(qtbot, library, tmp_path):
+    panel = panel_for(qtbot, library, tmp_path)
+    first = panel.conversation
+    panel.store.rename_conversation(first, "Saved research")
+    panel.store.append(first, {"question": "Unique question", "answer": "Evidence"})
+    panel.clear_chat()
+    panel.open_history()
+    picker = panel.picker
+    picker.search.setText("Unique question")
+    assert picker.list.count() == 1
+    assert picker.list.item(0).icon().isNull()
+    picker.choose(picker.list.item(0))
+    assert panel.conversation == first
+
+
+def test_title_model_and_manual_title_race(qtbot, library, tmp_path, monkeypatch):
+    panel = panel_for(qtbot, library, tmp_path)
+    title_connection = Connection(name="Titles", model="default.title.model")
+    panel.store.save_connection(title_connection)
+    panel.store.set_preference("title_connection", title_connection.id)
+    panel.store.set_preference("title_model", "chosen.title.model")
+    panel.refresh_connections()
+    title_started, release = Event(), Event()
+    seen = []
+
+    def title(connection, secrets, body):
+        seen.append((connection, body))
+        title_started.set()
+        assert release.wait(5)
+        return "Automatic title", {}
+
+    monkeypatch.setattr("papercraft.chat.bedrock_reply", title)
+    monkeypatch.setattr("papercraft.chat.paper_reply", lambda *_args: ("Answer", {}))
+    panel.composer.setPlainText("Question without a paper")
+    panel.send()
+    try:
+        qtbot.waitUntil(title_started.is_set)
+        panel.store.rename_conversation(panel.conversation, "User's title")
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: panel.job is None and not panel.title_jobs)
+    assert seen[0][0].model == "chosen.title.model"
+    assert panel.title_label.text() == "User's title"
+    assert panel.store.turns(panel.conversation)[0]["answer"] == "Answer"
+    assert not panel.findChildren(ConnectionSettings)
+    settings = ConnectionSettings(panel.store)
+    qtbot.addWidget(settings)
+    assert settings.title_model.text() == "chosen.title.model"
+    assert settings.title_connection.currentData() == title_connection.id
+
+
+def test_title_failure_falls_back_without_losing_answer(qtbot, library, tmp_path, monkeypatch):
+    panel = panel_for(qtbot, library, tmp_path)
+    monkeypatch.setattr("papercraft.chat.paper_reply", lambda *_args: ("Retained answer", {}))
+
+    def fail(*_args):
+        raise ChatError("Title model unavailable")
+
+    monkeypatch.setattr("papercraft.chat.bedrock_reply", fail)
+    panel.composer.setPlainText("Question becomes a fallback title")
+    panel.send()
+    qtbot.waitUntil(lambda: panel.job is None and not panel.title_jobs)
+    assert panel.title_label.text() == "Question becomes a fallback title"
+    assert panel.store.turns(panel.conversation)[0]["answer"] == "Retained answer"
+
+
+def test_submitted_question_is_durable_before_request_finishes(
+    qtbot, library, tmp_path, monkeypatch
+):
+    panel = panel_for(qtbot, library, tmp_path)
+    release = Event()
+
+    def reply(*_args):
+        assert release.wait(5)
+        return "Answer", {}
+
+    monkeypatch.setattr("papercraft.chat.paper_reply", reply)
+    panel.composer.setPlainText("Save immediately")
+    panel.send()
+    try:
+        saved = panel.store.turns(panel.conversation)
+        assert len(saved) == 1 and saved[0]["question"] == "Save immediately"
+        assert saved[0]["state"] == "pending"
+        panel.stop()
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: panel.job is None)
+    saved = panel.store.turns(panel.conversation)
+    assert len(saved) == 1 and saved[0]["state"] == "cancelled"
+    assert panel.composer.toPlainText() == "Save immediately"
+
+
+def test_selection_retains_tables_and_opens_temporary_pane(qtbot, library, tmp_path):
+    panel = panel_for(qtbot, library, tmp_path)
+    panel.store.append(
+        panel.conversation,
+        {
+            "question": "Compare",
+            "answer": "| Model | Result |\n|---|---|\n| A | 12 |",
+        },
+    )
+    panel.render()
+    content = next(c for c in panel.scroll.findChildren(ChatText) if "| Model" in c.source)
+    content.selectAll()
+    selected = content.selected_context()
+    assert "Model" in selected["text"] and "12" in selected["markdown"]
+    assert "<table" in selected["html"]
+    content.follow_up.emit(selected, True)
+    side = panel.side_pane
+    assert side.isVisible() and side.isModal() is False
+    assert side.panel.quote["conversation_id"] == panel.conversation
+    assert side.panel.quote["role"] == "assistant"
+    assert "Use as context" not in [b.text() for b in panel.findChildren(QPushButton)]
+    panel.close_side()
+
+
+def test_temporary_reply_and_draft_never_written_and_close_discards(
+    qtbot, library, tmp_path, monkeypatch
+):
+    panel = panel_for(qtbot, library, tmp_path)
+    panel.composer.setPlainText("Keep the main draft")
+    before = panel.store.conversations()
+    monkeypatch.setattr("papercraft.chat.paper_reply", lambda *_args: ("TEMP_SECRET_ANSWER", {}))
+    panel.open_side({"text": "TEMP_CONTEXT", "page": None, "title": "Origin"})
+    side = panel.side_pane
+    assert isinstance(side.panel.store, TemporaryChatStore)
+    side.panel.composer.setPlainText("TEMP_SECRET_QUESTION")
+    side.panel.send()
+    qtbot.waitUntil(lambda: side.panel.job is None)
+    assert side.panel.store.turns("temporary")[0]["answer"] == "TEMP_SECRET_ANSWER"
+    assert panel.store.conversations() == before
+    with library.connect() as db:
+        dump = "\n".join(db.iterdump())
+    assert "TEMP_SECRET" not in dump and "TEMP_CONTEXT" not in dump
+    panel.close_side()
+    assert not side.isVisible()
+    assert not side.panel.store.data
+    assert panel.composer.toPlainText() == "Keep the main draft"
+    panel.open_side({"text": "New context", "page": None, "title": "Origin"})
+    assert panel.side_pane.panel.store.turns("temporary") == []
+    panel.close_side()
+
+
+def test_closing_busy_side_chat_cancels_and_never_resurrects(qtbot, library, tmp_path, monkeypatch):
+    panel = panel_for(qtbot, library, tmp_path)
+    release = Event()
+
+    def reply(*_args):
+        assert release.wait(5)
+        return "Must disappear", {}
+
+    monkeypatch.setattr("papercraft.chat.paper_reply", reply)
+    panel.open_side({"text": "Temporary", "page": None, "title": "Origin"})
+    side = panel.side_pane
+    side.panel.composer.setPlainText("A tangent")
+    side.panel.send()
+    try:
+        panel.close_side()
+        assert side.panel.job.cancelled.is_set()
+        assert not side.isVisible()
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: side.panel.job is None)
+    assert side.panel.store.data == []
+    assert panel.store.turns(panel.conversation) == []
+
+
+def test_save_failure_retains_answer_for_retry(qtbot, library, tmp_path, monkeypatch):
+    panel = panel_for(qtbot, library, tmp_path)
+    monkeypatch.setattr("papercraft.chat.paper_reply", lambda *_args: ("Keep this answer", {}))
+    update = panel.store.update_turn
+
+    def unavailable(*_args):
+        raise sqlite3.OperationalError("disk unavailable")
+
+    monkeypatch.setattr(panel.store, "update_turn", unavailable)
+    panel.composer.setPlainText("A question")
+    panel.send()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert panel.unsaved_turn[1]["answer"] == "Keep this answer"
+    assert panel.retry_save_button.isVisible()
+    monkeypatch.setattr(panel.store, "update_turn", update)
+    panel.retry_save_button.click()
+    assert panel.store.turns(panel.conversation)[0]["answer"] == "Keep this answer"
+    assert panel.unsaved_turn is None
+    assert panel.send_button.isEnabled()

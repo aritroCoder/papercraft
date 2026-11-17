@@ -258,6 +258,9 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QWidget#sidebar QLabel {{ color: {side_ink}; }}
         QWidget#sidebar QLabel[muted="true"] {{ color: {side_muted}; }}
         QWidget#chatPanel {{ background: {chat}; border-left: 1px solid {t.line}; }}
+        QDialog#sideChatPane {{ background: {chat}; border: 1px solid {t.line};
+            border-radius: {t.radius}px; }}
+        QDialog#sideChatPane QWidget#chatPanel {{ border: none; }}
         QWidget#chatMessages {{ background: {chat}; }}
         QLabel#chatTitle {{ font: 25px "{family}"; color: {t.ink}; }}
         QWidget#chatPanel QLabel#chatTitle {{ font: 17px "{sans}"; color: {t.ink}; }}

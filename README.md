@@ -341,8 +341,8 @@ questions are limited to 12,000 characters each. Click a response's page button
 to check the cited page in the embedded reader. Model citations can be mistaken;
 page links are navigation aids, not verification of a claim.
 
-The paper picker is inside the bottom-left corner of the message box. The open
-paper is selected by default; with no sources it shows **+**. Click it to open an
+The paper picker is inside the bottom-left corner of the message box. The first open
+paper is selected for a new reading session; with no sources it shows **+**. Click it to open an
 upward checklist, search the added folder, select any number of papers, or clear
 the selection. Selection changes apply immediately; Escape or clicking outside
 closes the picker. Arrow keys navigate, and Space or Enter toggles a paper. The
@@ -374,15 +374,33 @@ answer that encountered unavailable evidence. Paper tools can read only selected
 they cannot open arbitrary paths, URLs, or execute commands. The protocol follows
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
-Up to eight previous turns are included, bounded to 20,000 characters; previous
-full tool transcripts are not resent. **Stop** discards an active answer and prevents
-further tool/model calls; an already-submitted AWS request may still finish and
-incur charges. Manually switching papers cancels an active answer and preserves
-your draft. Citation buttons instead open the original source and page while
-keeping the conversation and its selected papers. Closing waits for active work
-with bounded network timeouts. Bedrock is called only when you send or retry a
-question. **Clear chat** deletes the active conversation's local history and resets
-its sources to the open paper. PDF passwords stay in memory and are never persisted.
+Conversations are global across papers and folders. Open **All chats** from the
+right chat sidebar to search titles, messages, and sources or resume a saved draft.
+**New chat** starts another conversation and preserves the previous one. Use the
+pencil beside the title to rename it. **Settings → AI connections → Automatic chat
+titles** controls the title connection and model; an empty model uses that
+connection's model. Titles generate in the background after the first answer.
+If naming is unavailable, the first question provides a fallback. Custom titles
+are never overwritten. Existing paper-scoped histories migrate into this list.
+
+Select content within any chat message to choose **Add to message** or **Ask in
+side chat**. Context retains its text, formatting, originating conversation and
+message, and citations. The context attachment can be removed before sending.
+A side chat opens in a floating pane to the left of the main chat, within the
+available screen. It is temporary: its messages, draft, and context stay in memory
+and never enter the saved history. Closing the pane discards them and cancels any
+active side-chat request. The main conversation and draft remain in place.
+
+Up to eight previous complete turns are included, bounded to 20,000 characters;
+previous full tool transcripts are not resent. **Stop** prevents further tool/model
+calls; an already-submitted AWS request may still finish and incur charges. The
+submitted question and stopped/failed attempt remain saved, with the draft ready
+for editing or retrying. Changing papers preserves the active chat, draft, and
+selected sources. Removing a selected source from the library stops active work
+using it. Citation buttons open the original source and page. Closing waits for
+background AI work with bounded network timeouts. Main-chat questions are saved
+before requests start, and a failed answer save exposes **Retry save**. PDF
+passwords stay in memory and are never persisted. You can also chat without papers.
 
 ### Connectors and web search
 
@@ -536,7 +554,7 @@ uv run pytest -q
 The tests generate real PDFs and exercise extraction, corrupt/scanned/encrypted
 documents, incremental updates, cancellation, persisted state, native widgets,
 all themes, embedded PDF rendering/search/selection, credential isolation,
-Bedrock request signing, chat cancellation, per-paper history, Markdown structure,
+Bedrock request signing, chat cancellation, global history and migration, temporary side chats, Markdown structure,
 LaTeX typesetting, equation copying, resource isolation, and theme changes. Bedrock tests
 use mocked HTTP/SDK responses; they do not require credentials or call AWS. They run with Qt's offscreen
 platform plugin so a display server is not needed. To smoke-test the whole app:
