@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+import time
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from uuid import uuid4
@@ -141,7 +142,91 @@ class ChatStore:
                 CREATE TABLE IF NOT EXISTS chat_sources (
                     conversation TEXT PRIMARY KEY, paths TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, manual INTEGER NOT NULL DEFAULT 0,
+                    draft TEXT NOT NULL DEFAULT '', quote TEXT, updated REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_preferences (key TEXT PRIMARY KEY, value TEXT);
             """)
+            for (key,) in db.execute("SELECT DISTINCT paper FROM chat_turns").fetchall():
+                first = db.execute(
+                    "SELECT data FROM chat_turns WHERE paper=? ORDER BY id LIMIT 1", (key,)
+                ).fetchone()
+                title = json.loads(first[0]).get("question", "Recovered conversation")[:80]
+                db.execute(
+                    "INSERT OR IGNORE INTO conversations(id,title,updated) VALUES (?,?,?)",
+                    (key, title, time.time()),
+                )
+                if not key.startswith("library:") and library.get(key):
+                    db.execute(
+                        "INSERT OR IGNORE INTO chat_sources VALUES (?,?)", (key, json.dumps([key]))
+                    )
+            for turn_id, data in db.execute("SELECT id,data FROM chat_turns").fetchall():
+                turn = json.loads(data)
+                if turn.get("state") == "pending":
+                    turn.update(
+                        state="interrupted",
+                        error="Interrupted before completion. Retry your question.",
+                    )
+                    db.execute(
+                        "UPDATE chat_turns SET data=? WHERE id=?", (json.dumps(turn), turn_id)
+                    )
+
+    def conversations(self, query=""):
+        with self.library.connect() as db:
+            rows = db.execute(
+                "SELECT id,title,manual,draft,quote,updated FROM conversations "
+                "WHERE title LIKE ? OR draft LIKE ? OR id IN "
+                "(SELECT paper FROM chat_turns WHERE data LIKE ?) ORDER BY updated DESC",
+                tuple([f"%{query}%"] * 3),
+            ).fetchall()
+        return [
+            dict(zip(("id", "title", "manual", "draft", "quote", "updated"), row, strict=True))
+            for row in rows
+        ]
+
+    def create_conversation(self):
+        key = uuid4().hex
+        with self.library.connect() as db:
+            db.execute(
+                "INSERT INTO conversations(id,title,updated) VALUES (?,?,?)",
+                (key, "Untitled chat", time.time()),
+            )
+        return key
+
+    def conversation(self, key):
+        return next((c for c in self.conversations() if c["id"] == key), None)
+
+    def save_draft(self, key, text, quote):
+        with self.library.connect() as db:
+            db.execute(
+                "UPDATE conversations SET draft=?,quote=?,updated=? WHERE id=?",
+                (text, json.dumps(quote), time.time(), key),
+            )
+
+    def rename_conversation(self, key, title, manual=True):
+        title = " ".join(title.split())[:120]
+        if not title:
+            return
+        with self.library.connect() as db:
+            db.execute(
+                "UPDATE conversations SET title=?,manual=?,updated=? WHERE id=? "
+                + ("" if manual else "AND manual=0"),
+                (title, int(manual), time.time(), key),
+            )
+
+    def preference(self, key, default=""):
+        with self.library.connect() as db:
+            row = db.execute("SELECT value FROM chat_preferences WHERE key=?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_preference(self, key, value):
+        with self.library.connect() as db:
+            db.execute("INSERT OR REPLACE INTO chat_preferences VALUES (?,?)", (key, value))
+
+    def update_turn(self, turn_id, turn):
+        with self.library.connect() as db:
+            db.execute("UPDATE chat_turns SET data=? WHERE id=?", (json.dumps(turn), turn_id))
 
     def connections(self):
         with self.library.connect() as db:
@@ -201,7 +286,11 @@ class ChatStore:
 
     def append(self, paper, turn):
         with self.library.connect() as db:
-            db.execute("INSERT INTO chat_turns(paper,data) VALUES (?,?)", (paper, json.dumps(turn)))
+            cursor = db.execute(
+                "INSERT INTO chat_turns(paper,data) VALUES (?,?)", (paper, json.dumps(turn))
+            )
+            db.execute("UPDATE conversations SET updated=? WHERE id=?", (time.time(), paper))
+            return cursor.lastrowid
 
     def sources(self, conversation):
         with self.library.connect() as db:
@@ -313,6 +402,8 @@ def request_body(connection, question, passages, quote, history):
     prior = []
     size = 0
     for turn in reversed(history[-8:]):
+        if not turn.get("answer"):
+            continue
         user = turn["question"]
         if turn.get("quote"):
             user += "\nQuoted source: " + json.dumps(turn["quote"], ensure_ascii=False)

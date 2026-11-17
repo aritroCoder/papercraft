@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 from mdit_py_plugins.footnote import footnote_plugin
-from PySide6.QtCore import QEvent, QMimeData, QSizeF, Qt, QTimer
+from PySide6.QtCore import QEvent, QMimeData, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QDesktopServices,
     QFontDatabase,
@@ -22,7 +22,7 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QSizePolicy, QTextBrowser
+from PySide6.QtWidgets import QApplication, QFrame, QMenu, QScrollArea, QSizePolicy, QTextBrowser
 
 from papercraft.math_rendering import Formula, MathRenderError, render_math
 
@@ -147,6 +147,41 @@ class MathObjects(QPyTextObject):
 
 class ChatText(QTextBrowser):
     """Selectable rich text. Copy converts embedded formula objects back to LaTeX."""
+
+    follow_up = Signal(dict, bool)
+
+    def selected_context(self):
+        mime = self.createMimeDataFromSelection()
+        fragment = self.textCursor().selection()
+        return {
+            "text": mime.text(),
+            "html": fragment.toHtml(),
+            "markdown": (
+                mime.text()
+                if "\ufffc" in self.textCursor().selectedText()
+                else fragment.toMarkdown()
+            ),
+        }
+
+    def selection_menu(self, position):
+        if not self.textCursor().hasSelection() or not getattr(self, "follow_up_enabled", False):
+            return
+        context = self.selected_context()
+        menu = QMenu(self)
+        menu.addAction("Add to message", lambda: self.follow_up.emit(context, False))
+        menu.addAction("Ask in side chat", lambda: self.follow_up.emit(context, True))
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(position)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.selection_menu(event.globalPosition().toPoint())
+
+    def keyReleaseEvent(self, event):
+        super().keyReleaseEvent(event)
+        if event.key() == Qt.Key.Key_Shift:
+            self.selection_menu(self.mapToGlobal(self.cursorRect().bottomRight()))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -343,6 +378,10 @@ class ChatText(QTextBrowser):
         menu.addSeparator()
         action = menu.addAction("Copy Markdown")
         action.triggered.connect(lambda: QApplication.clipboard().setText(self.source))
+        if self.textCursor().hasSelection():
+            context = self.selected_context()
+            menu.addAction("Add to message", lambda: self.follow_up.emit(context, False))
+            menu.addAction("Ask in side chat", lambda: self.follow_up.emit(context, True))
         menu.exec(event.globalPos())
         menu.deleteLater()
 

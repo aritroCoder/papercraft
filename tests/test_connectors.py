@@ -277,7 +277,7 @@ def test_chat_with_no_papers_receives_enabled_connector(qtbot, store, tmp_path, 
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     panel = ChatPanel(store, settings, lambda _: "")
     qtbot.addWidget(panel)
-    assert not panel.send_button.isEnabled()
+    assert panel.send_button.isEnabled()
     store.connectors.save(Connector(enabled=True, session_only=True), "secret")
     panel.refresh_connections()
     assert panel.send_button.isEnabled()
@@ -297,7 +297,7 @@ def test_chat_with_no_papers_receives_enabled_connector(qtbot, store, tmp_path, 
     assert "secret" not in json.dumps(store.turns(panel.conversation))
     store.connectors.save(replace(store.connectors.get(), enabled=False))
     panel.refresh_connections()
-    assert not panel.send_button.isEnabled()
+    assert panel.send_button.isEnabled()
 
 
 def test_disabling_after_tool_exposure_prevents_network_call(store, monkeypatch):

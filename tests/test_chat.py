@@ -48,7 +48,7 @@ def test_chat_send_quote_citation_and_history(qtbot, library, tmp_path, make_pdf
     assert source["selected_quote"]["paper_id"].startswith("paper_")
     assert source["selected_papers"]["total"] == 1
     assert "paper_passages" not in source
-    first = window.current.path
+    first = window.chat.conversation
     turns = window.chat_store.turns(first)
     assert len(turns) == 1
     assert turns[0]["model"] == "test.model"
@@ -56,7 +56,8 @@ def test_chat_send_quote_citation_and_history(qtbot, library, tmp_path, make_pdf
     window.open_citation(0)
     assert window.stack.currentWidget() is window.reader
     window.paper_list.setCurrentRow(1)
-    assert not window.chat_store.turns(window.current.path)
+    assert window.chat.conversation == first
+    assert len(window.chat_store.turns(first)) == 1
     window.paper_list.setCurrentRow(0)
     assert len(window.chat_store.turns(first)) == 1
     for theme in THEMES:
@@ -64,7 +65,7 @@ def test_chat_send_quote_citation_and_history(qtbot, library, tmp_path, make_pdf
         assert window.chat.isVisible()
 
 
-def test_switch_papers_cancels_response_and_preserves_draft(
+def test_switch_papers_preserves_running_global_conversation(
     qtbot, library, tmp_path, make_pdf, monkeypatch
 ):
     window = window_with_papers(qtbot, library, tmp_path, make_pdf)
@@ -76,17 +77,18 @@ def test_switch_papers_cancels_response_and_preserves_draft(
         return "Wrong paper answer", {}
 
     monkeypatch.setattr("papercraft.chat.paper_reply", reply)
-    first = window.current.path
+    first = window.chat.conversation
     window.chat.composer.setPlainText("My first draft")
     window.chat.send()
     qtbot.waitUntil(started.is_set)
     window.paper_list.setCurrentRow(1)
     release.set()
     qtbot.waitUntil(lambda: window.chat.job is None)
-    assert not window.chat_store.turns(first)
-    assert not window.chat_store.turns(window.current.path)
+    assert len(window.chat_store.turns(first)) == 1
+    assert window.chat_store.turns(first)[0]["answer"] == "Wrong paper answer"
+    assert window.chat.conversation == first
     window.paper_list.setCurrentRow(0)
-    assert window.chat.composer.toPlainText() == "My first draft"
+    assert not window.chat.composer.toPlainText()
 
 
 @pytest.mark.parametrize("submit", ["enter", "button"])
@@ -114,7 +116,7 @@ def test_send_clears_composer_before_response(
         release.set()
         qtbot.waitUntil(lambda: window.chat.job is None)
     assert not window.chat.composer.toPlainText()
-    assert window.chat_store.turns(window.current.path)[0]["question"] == "Explain the paper"
+    assert window.chat_store.turns(window.chat.conversation)[0]["question"] == "Explain the paper"
 
 
 def test_selection_includes_reference_and_tools_without_preloading_text(
@@ -122,7 +124,7 @@ def test_selection_includes_reference_and_tools_without_preloading_text(
 ):
     window = window_with_papers(qtbot, library, tmp_path, make_pdf)
     window.chat_store.append(
-        window.current.path,
+        window.chat.conversation,
         {"question": "old", "answer": "oldanswer", "quote": {"text": "oldquote", "page": 2}},
     )
     captured = []
@@ -230,7 +232,7 @@ def test_error_keeps_quote_and_question_for_retry(qtbot, library, tmp_path, make
     assert window.chat.quote["text"] == "Keep my selection"
     assert window.chat.composer.toPlainText() == "Keep my question"
     assert window.chat.send_button.isEnabled()
-    assert not window.chat_store.turns(window.current.path)
+    assert window.chat_store.turns(window.chat.conversation)[0]["state"] == "error"
 
 
 def test_catalog_loading_does_not_save_an_unfinished_connection(qtbot, library, monkeypatch):
@@ -264,7 +266,7 @@ def test_model_markdown_and_math_render_and_copy(qtbot, library, tmp_path, make_
     qtbot.waitUntil(lambda: window.chat.job is None)
     rendered = next(w for w in window.chat.findChildren(ChatText) if w.source == answer)
     assert len(rendered.equations) == 2 and not rendered.math_errors
-    assert window.chat_store.turns(window.current.path)[0]["answer"] == answer
+    assert window.chat_store.turns(window.chat.conversation)[0]["answer"] == answer
     copy = rendered.parentWidget().findChild(QPushButton, "copyMessage")
     copy.click()
     assert QApplication.clipboard().text() == answer
@@ -311,10 +313,11 @@ def test_refresh_losing_filtered_paper_clears_chat_and_reader(
         assert not window.notes_button.isEnabled()
         assert not window.notes_panel.isVisible()
         assert not window.notes_edit.toPlainText()
-        assert not window.chat.send_button.isEnabled()
+        assert window.chat.send_button.isEnabled() is not busy
         assert window.chat.composer.isEnabled() is not busy
-        assert window.chat.quote is None
-        assert window.chat.drafts[removed][0] == "Keep my draft"
+        if not busy:
+            assert window.chat.quote is None
+            assert window.chat.composer.toPlainText() == "Keep my draft"
         assert library.get(removed).notes == "Preserve the removed paper's pending notes"
         if busy:
             assert window.chat.job.cancelled.is_set()
@@ -326,7 +329,7 @@ def test_refresh_losing_filtered_paper_clears_chat_and_reader(
     window.search.clear()
     assert window.current.path == remaining and window.chat.paper.path == remaining
     assert window.read_button.isEnabled() and window.chat.send_button.isEnabled()
-    assert not window.chat.composer.toPlainText()
+    assert window.chat.composer.toPlainText() == "Keep my draft"
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.3])
@@ -384,7 +387,7 @@ def test_composer_dropup_selection_and_persistence(qtbot, library, tmp_path, mak
     picker.select_all()
     assert picker.isVisible() and len(panel.source_paths) == 2
     assert panel.source_button.text() == "2 papers"
-    assert set(panel.store.sources(first)) == panel.source_paths
+    assert set(panel.store.sources(panel.conversation)) == panel.source_paths
     picker.search.setText("B different")
     assert picker.list.count() == 1
     qtbot.keyClick(picker.search, Qt.Key.Key_Escape)
@@ -397,16 +400,16 @@ def test_composer_dropup_selection_and_persistence(qtbot, library, tmp_path, mak
     window.set_theme("Still")
     assert len(panel.source_paths) == 2 and panel.composer.toPlainText() == "Keep my draft"
     window.paper_list.setCurrentRow(1)
-    assert panel.source_paths == {window.current.path}
+    assert len(panel.source_paths) == 2
     window.paper_list.setCurrentRow(0)
     assert len(panel.source_paths) == 2
     panel.set_paper(None)
-    assert panel.source_button.text() == "+" and not panel.source_paths
+    assert len(panel.source_paths) == 2
     panel.source_button.click()
     picker.select_all()
     assert panel.send_button.isEnabled()
     picker.clear_sources()
-    assert panel.source_button.text() == "+" and not panel.send_button.isEnabled()
+    assert panel.source_button.text() == "+" and panel.send_button.isEnabled()
     assert not panel.findChildren(QFrame, "sourceBar")
     picker.close_picker()
 

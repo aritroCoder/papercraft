@@ -1497,6 +1497,11 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def closeEvent(self, event):
+        if self.chat.stop_side_requests() or self.chat.stop_title_requests():
+            self.closing = True
+            self.statusBar().showMessage("Stopping the temporary side chat…")
+            event.ignore()
+            return
         if self.explore.job:
             self.closing = True
             self.explore.cancel()

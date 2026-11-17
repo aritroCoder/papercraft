@@ -202,7 +202,7 @@ def test_chat_waits_for_background_ocr(qtbot, library, scanned_pdf, tmp_path, mo
         qtbot.waitUntil(lambda: window.chat.job is None)
         result = captured[1]["messages"][-1]["content"][0]["toolResult"]["content"][0]["json"]
         assert result["text"] == "Recovered research evidence about memory and retrieval."
-        assert window.chat_store.turns(str(scanned_pdf))[0]["sources"][0]["pages"] == [1]
+        assert window.chat_store.turns(window.chat.conversation)[0]["sources"][0]["pages"] == [1]
     finally:
         release.set()
         qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
@@ -239,7 +239,7 @@ def test_switch_or_close_cancels_ocr(
         qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
         if action == "switch":
             assert window.current.path.endswith("z.pdf")
-            assert window.chat.drafts[str(scanned_pdf)][0] == "Keep my draft"
+            assert window.chat.composer.toPlainText() == "Keep my draft"
             assert "Cancelled" not in window.chat.status.text()
         else:
             qtbot.waitUntil(lambda: not window.isVisible())

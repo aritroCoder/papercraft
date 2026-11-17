@@ -277,6 +277,22 @@ class ConnectionSettings(QWidget):
         self.close_button.clicked.connect(self.accept)
         buttons.addWidget(self.close_button)
         layout.addLayout(buttons)
+        naming = QFrame(objectName="quoteCard")
+        naming_form = QFormLayout(naming)
+        naming_form.addRow(plain_label("Automatic chat titles"))
+        self.title_connection = QComboBox()
+        self.title_connection.setAccessibleName("Chat title connection")
+        self.title_model = QLineEdit(store.preference("title_model"))
+        self.title_model.setPlaceholderText("Use the connection's model, or enter a model ID")
+        self.title_model.setAccessibleName("Chat title model")
+        naming_form.addRow("Connection for chat titles", self.title_connection)
+        naming_form.addRow("Chat title model", self.title_model)
+        naming_form.addRow(
+            plain_label("New saved chats are named automatically. Custom titles are kept.")
+        )
+        layout.addWidget(naming)
+        self.title_connection.currentIndexChanged.connect(self.save_title_preferences)
+        self.title_model.editingFinished.connect(self.save_title_preferences)
         self.form = form
         self.refresh()
         self.build_appearance()
@@ -352,6 +368,15 @@ class ConnectionSettings(QWidget):
 
     def refresh(self, selected=""):
         self.rows = self.store.connections()
+        self.title_connection.blockSignals(True)
+        self.title_connection.clear()
+        self.title_connection.addItem("Use the response connection", "")
+        for connection in self.rows:
+            self.title_connection.addItem(connection.name, connection.id)
+        self.title_connection.setCurrentIndex(
+            max(0, self.title_connection.findData(self.store.preference("title_connection")))
+        )
+        self.title_connection.blockSignals(False)
         self.connections.blockSignals(True)
         self.connections.clear()
         for connection in self.rows:
@@ -360,6 +385,10 @@ class ConnectionSettings(QWidget):
         self.connections.setCurrentRow(index if self.rows else -1)
         self.connections.blockSignals(False)
         self.load(self.rows[index] if self.rows else Connection())
+
+    def save_title_preferences(self):
+        self.store.set_preference("title_connection", self.title_connection.currentData() or "")
+        self.store.set_preference("title_model", self.title_model.text().strip())
 
     def select_connection(self, index):
         if 0 <= index < len(self.rows):

@@ -347,7 +347,22 @@ def paper_request_body(connection, question, tools, quote, history):
     # Preserve bounded history but never preload full documents or old tool transcripts.
     body = request_body(connection, question, [], None, history)
     wire_quote = (
-        {key: quote[key] for key in ("paper_id", "title", "page", "text") if key in quote}
+        {
+            key: quote[key]
+            for key in (
+                "paper_id",
+                "title",
+                "page",
+                "text",
+                "html",
+                "markdown",
+                "conversation_id",
+                "message_index",
+                "role",
+                "sources",
+            )
+            if key in quote
+        }
         if quote
         else None
     )

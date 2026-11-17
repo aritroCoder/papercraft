@@ -34,14 +34,15 @@ def test_citations_wrap_and_messages_reflow_at_sidebar_width(qtbot, qapp, librar
             answer += (
                 "\n\n$$" + "+".join(rf"\frac{{x_{{{i}}}}}{{y_{{{i}}}}}" for i in range(20)) + "$$"
             )
-        store.clear(path)
+        store.clear(panel.conversation)
         store.append(
-            path,
+            panel.conversation,
             {
                 "question": "Summarize the main contribution.",
                 "answer": answer,
                 "connection": "My Bedrock connection",
                 "pages": list(range(2, 10)),
+                "legacy_path": path,
             },
         )
         panel.set_paper(Paper(path, title="A research paper"))

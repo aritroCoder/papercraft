@@ -1,5 +1,42 @@
 # Papercraft design previews
 
+## Global conversations and rich follow-ups
+
+[global-chats.html](global-chats.html) is an interactive proposal with five states:
+**Conversation**, **All chats**, **Rich follow-up**, **Side chat**, and
+**AI connections**. The controls above the application switch mockup states;
+the actual chat selector is available only inside the right sidebar.
+
+Try searching titles, messages, or sources; opening a conversation; renaming it
+with the pencil; and starting a new chat. Select part of a message or table to
+attach it to the next message or start a side chat. Quotes retain
+formatting, their originating conversation/message, and sample citations.
+The context card can be inspected, collapsed, or removed before sending.
+
+The side chat floats over the paper to the left of the main chat. It is temporary:
+its messages, draft, and selected context exist only in memory, never in browser
+storage or the global history. Closing it discards the conversation. The main
+chat and its draft stay in place. On narrow screens, the floating pane stacks
+above the main chat. New saved conversations get sample automatic titles;
+custom titles are preserved. Only AI connections exposes the chat-title
+connection/model selectors. Chat history rows have no leading icons.
+
+This mockup stores **demo state only** in browser storage when available, under
+`papercraft-global-chat-design-v1`. Responses, automatic naming, connections, and
+save indicators are simulated. No AI requests are sent from the mockup and application data is untouched.
+The native Qt app now implements this workflow. Model choices here are illustrative.
+The mockup adapts to the host theme and collapses the paper view on small screens.
+
+The intended implementation must persist all main chats, drafts,
+messages, partial responses, context attachments, and citations
+independently of the selected paper or library. Starting a new chat, changing
+papers, closing the sidebar, or restarting the app must preserve that history.
+Temporary side chats must never be persisted or included in history.
+Existing paper-scoped conversations should be retained when migrating. A local
+save failure must be reported with a retry action, never labeled “Saved.”
+Automatic title generation should use the dedicated configured connection/model,
+fall back to the first message on failure, and never overwrite a manual title.
+
 ## Paper sources in the composer
 
 [paper-sources.html](paper-sources.html) preserves the initial interactive exploration
