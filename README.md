@@ -352,8 +352,7 @@ reference until the passage is removed. Source choices are saved per conversatio
 The model selector sits beside the source control inside the composer, which grows
 from a compact initial height as the question gets longer.
 
-There is no context-mode setting. The model receives references rather than full
-papers and can use three tools:
+The model receives references to the selected papers and can use these tools:
 
 - **list_papers:** all selected-source metadata. The initial prompt includes the first
   20 references; the tool can discover all remaining references at once.
@@ -361,17 +360,24 @@ papers and can use three tools:
   returning all matching pages ranked by relevance.
 - **read_paper:** the complete text of a requested PDF page. PDF text extraction
   and OCR have no page-count or character cap.
+- **search_research:** find publications by topic, keywords, title, or author, or
+  look up a DOI or OpenAlex ID. Results include bibliographic details, available
+  abstract excerpts, and links the assistant can cite. The tool works with an
+  empty paper selection and requires no separate connector or API key. It sends
+  the search query to scholarly metadata providers and shares Explore's cache,
+  pacing, and fallback across providers. Each search returns up to five results
+  by default, or up to ten when requested.
 
-There are no app-imposed tool-call or result-size limits. Independent calls in each
-model response run concurrently, with shared per-paper text preparation. Native
+Local paper tools return all matching evidence. Independent calls in each model
+response run concurrently, with shared per-paper text preparation. Native
 PDFium/OCR access remains serialized for thread safety. **Settings → AI connections
 → Advanced settings → Max iterations** controls the number of model requests per
 answer (default **20**), including a final request to answer using available evidence.
 The model provider's context window still applies. Tool activity shows each call's
 search, reading/OCR progress, completion, and errors; expand it after an answer to inspect the calls. Failed
 reads are returned to the model explicitly. **Retry question** retries a completed
-answer that encountered unavailable evidence. Paper tools can read only selected sources;
-they cannot open arbitrary paths, URLs, or execute commands. The protocol follows
+answer that encountered unavailable evidence. Local PDF tools can read only selected
+sources. The protocol follows
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
 Conversations are global across papers and folders. Open **All chats** from the

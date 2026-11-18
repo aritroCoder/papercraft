@@ -2,6 +2,7 @@ import copy
 import json
 from threading import Barrier, Event
 
+import httpx
 import pytest
 
 from papercraft import paper_tools
@@ -9,6 +10,7 @@ from papercraft.ai import ChatError, Connection
 from papercraft.library import Paper
 from papercraft.ocr import PaperText
 from papercraft.paper_tools import PaperTools, paper_id, paper_reply, paper_request_body
+from papercraft.references import MetadataResolver
 
 
 def tool(name, args, identifier="call1"):
@@ -58,7 +60,12 @@ def test_initial_request_only_has_paginated_metadata_and_explicit_quote(library,
     assert source["selected_papers"]["next_offset"] == 20
     assert "/private/" not in raw and "paper_passages" not in raw
     assert len(raw) < 15_000
-    assert len(body["toolConfig"]["tools"]) == 3
+    assert {tool["toolSpec"]["name"] for tool in body["toolConfig"]["tools"]} == {
+        "list_papers",
+        "read_paper",
+        "search_papers",
+        "search_research",
+    }
     page = payload(tools.call(tool("list_papers", {"offset": 20})))
     assert page["papers"][0]["title"] == "Title 20"
     assert page["next_offset"] is None
@@ -87,6 +94,10 @@ def test_full_pages_and_repeated_reads_have_no_size_or_call_cap(library, sources
         ("read_paper", {"paper_id": "selected", "page": 1, "path": "/etc/passwd"}),
         ("search_papers", {"paper_ids": [], "query": "memory"}),
         ("search_papers", {"paper_ids": ["selected"], "query": ""}),
+        ("search_research", {"query": "  "}),
+        ("search_research", {"query": "x" * 501}),
+        ("search_research", {"query": "retrieval", "limit": True}),
+        ("search_research", {"query": "retrieval", "limit": 11}),
         ("run_shell", {"command": "anything"}),
         ("read_paper", "not an object"),
     ],
@@ -168,6 +179,83 @@ def test_converse_loop_pairs_tools_preserves_reasoning_and_accumulates_usage(
     for call_id in ("list", "search", "call1"):
         assert [e["state"] for e in progress if e["id"] == call_id] == ["running", "done"]
     assert 2 in tools.references()[0]["pages"]
+
+
+def test_research_search_in_chat_without_pdfs_falls_back_and_returns_citable_works(
+    library, monkeypatch
+):
+    hosts = []
+
+    def metadata(request):
+        host = request.url.host
+        hosts.append(host)
+        if host == "api.crossref.org":
+            return httpx.Response(429, headers={"Retry-After": "3600"})
+        if host == "api.datacite.org":
+            return httpx.Response(200, json={"data": []})
+        if host == "api.openalex.org":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "https://openalex.org/W1",
+                            "doi": "https://doi.org/10.1234/retrieval",
+                            "title": "Retrieval with evidence",
+                            "authorships": [{"author": {"display_name": "Maya Chen"}}],
+                            "publication_year": 2024,
+                            "abstract_inverted_index": {"Verified": [0], "evidence": [1]},
+                        },
+                        {"id": "https://openalex.org/W2", "title": "Retrieval methods"},
+                    ]
+                },
+            )
+        assert host == "api.semanticscholar.org"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"externalIds": {"DOI": "10.1234/retrieval"}, "title": "Duplicate"},
+                    {"externalIds": {"DOI": "10.1234/another"}, "title": "Retrieval review"},
+                ]
+            },
+        )
+
+    def resolver(store, cancel):
+        client = httpx.Client(transport=httpx.MockTransport(metadata))
+        return MetadataResolver(store, cancel, client=client, interval=0)
+
+    def converse(_connection, _secrets, _operation, body):
+        assert "search_research" in {t["toolSpec"]["name"] for t in body["toolConfig"]["tools"]}
+        if len(body["messages"]) == 1:
+            content = [{"toolUse": tool("search_research", {"query": "retrieval", "limit": 3})}]
+        else:
+            result = payload(body["messages"][-1]["content"][0])
+            assert [r["url"] for r in result["results"]] == [
+                "https://doi.org/10.1234/retrieval",
+                "https://openalex.org/W2",
+                "https://doi.org/10.1234/another",
+            ]
+            assert result["results"][0]["authors"] == "Maya Chen"
+            assert result["results"][0]["year"] == "2024"
+            assert result["results"][0]["abstract_excerpt"] == "Verified evidence"
+            assert "Crossref" in result["errors"][0]["error"]
+            content = [
+                {"text": "Try [Retrieval with evidence](https://doi.org/10.1234/retrieval)."}
+            ]
+        return {"output": {"message": {"content": content}}}
+
+    monkeypatch.setattr(paper_tools, "MetadataResolver", resolver)
+    monkeypatch.setattr(paper_tools, "aws_call", converse)
+    tools = PaperTools(library, [], Event())
+    connection = Connection(model="test.model")
+    body = paper_request_body(connection, "Find research on retrieval", tools, None, [])
+    answer, _ = paper_reply(connection, {}, body, tools)
+    assert "https://doi.org/10.1234/retrieval" in answer
+    assert hosts.count("api.crossref.org") == 1
+    assert tools.events[0]["state"] == "partial"
+    assert "3 research results" in tools.events[0]["detail"]
+    assert not tools.citations
 
 
 def test_cancel_after_model_response_prevents_tools_and_next_request(library, sources, monkeypatch):
