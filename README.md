@@ -375,7 +375,9 @@ they cannot open arbitrary paths, URLs, or execute commands. The protocol follow
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
 Conversations are global across papers and folders. Open **All chats** from the
-right chat sidebar to search titles, messages, and sources or resume a saved draft.
+right chat sidebar to browse conversations grouped by last message activity, search
+titles, messages, and sources, or resume a saved draft. Select a chat to open it in
+the same sidebar.
 **New chat** starts another conversation and preserves the previous one. Use the
 pencil beside the title to rename it. **Settings → AI connections → Automatic chat
 titles** controls the title connection and model; an empty model uses that
