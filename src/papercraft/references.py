@@ -712,6 +712,56 @@ class MetadataResolver:
             self.record_error(provider, error)
             return []
 
+    def search_works(self, query: str, limit: int) -> list[ReferencePaper]:
+        """Find relevant works, or resolve an exact DOI or OpenAlex ID."""
+        check_cancel(self.cancel)
+        identity = openalex_id(query)
+        if not identity:
+            try:
+                identity = normalize_doi(query)
+            except DiscoveryError:
+                pass
+        if identity:
+            item = self.work(identity)
+            if not item:
+                return []
+            try:
+                return [parse_work(item)]
+            except (
+                DiscoveryError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                IndexError,
+            ) as error:
+                raise DiscoveryError("The paper's metadata could not be read.") from error
+
+        results = {}
+        for provider in self.scheduler.rank(PROVIDERS):
+            check_cancel(self.cancel)
+            for item in self.provider_search(provider, query):
+                try:
+                    if not item or not item.get("title"):
+                        continue
+                    paper = parse_work(item)
+                except (
+                    DiscoveryError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    AttributeError,
+                    IndexError,
+                ):
+                    continue
+                if paper.title:
+                    results.setdefault(paper.id, paper)
+                if len(results) == limit:
+                    return list(results.values())
+        if not results:
+            self.incomplete_lookup()
+        return list(results.values())
+
     def search_match(
         self, title="", authors="", year="", citation="", reference=None, frontmatter=""
     ):

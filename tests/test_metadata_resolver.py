@@ -260,6 +260,25 @@ def test_rate_limit_fails_over_immediately_and_honors_entire_retry_after(library
         client.close()
 
 
+def test_research_search_resolves_exact_identifiers(library):
+    def handle(request):
+        assert not request.url.params
+        if request.url.host == "api.crossref.org":
+            assert request.url.path == "/works/" + DOI
+            return httpx.Response(200, json={"message": publisher()})
+        assert request.url.host == "api.openalex.org" and request.url.path == "/works/W2"
+        return httpx.Response(200, json={"id": "https://openalex.org/W2", "title": TITLE})
+
+    client = resolver(library, handle)
+    try:
+        (paper,) = client.search_works("https://doi.org/" + DOI, 5)
+        assert (paper.doi, paper.title, paper.abstract) == (DOI, TITLE, "Publisher abstract")
+        (paper,) = client.search_works("https://openalex.org/W2", 5)
+        assert (paper.openalex_id, paper.title) == ("W2", TITLE)
+    finally:
+        client.close()
+
+
 def test_cooldown_recovers_in_same_resolver_and_failures_are_not_negative_cached(library):
     busy = True
 
