@@ -16,13 +16,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedLayout,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from papercraft.ai import ChatError, Job, bedrock_reply
-from papercraft.conversations import ConversationPicker, TemporaryChatStore
+from papercraft.conversations import ConversationHistory, TemporaryChatStore
 from papercraft.icons import icon
 from papercraft.ocr import TextPreparation
 from papercraft.paper_tools import PaperTools, paper_id, paper_reply, paper_request_body
@@ -111,16 +112,35 @@ class ChatPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumWidth(300)
         self.setMaximumWidth(560)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 22, 18, 16)
-        layout.setSpacing(14)
-        row = QHBoxLayout()
-        self.history_button = QPushButton("All chats", objectName="quietButton")
+        self.pages = QStackedLayout(self)
+        self.pages.setContentsMargins(0, 0, 0, 0)
+        self.thread = QWidget()
+        self.pages.addWidget(self.thread)
+        thread_layout = QVBoxLayout(self.thread)
+        thread_layout.setContentsMargins(0, 0, 0, 0)
+        thread_layout.setSpacing(0)
+        self.history = None
+        if not self.temporary:
+            self.history = ConversationHistory(store, self)
+            self.history.selected.connect(self.select_conversation)
+            self.history.new_requested.connect(self.clear_chat)
+            self.history.back_requested.connect(self.return_to_thread)
+            self.history.close_requested.connect(self.close_requested)
+            self.pages.addWidget(self.history)
+        header = QFrame(objectName="chatThreadHeader")
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(18, 15, 14, 13)
+        header_layout.setSpacing(8)
+        navigation = QHBoxLayout()
+        self.history_button = QPushButton("All chats", objectName="chatHistoryBack")
         self.history_button.clicked.connect(self.open_history)
         self.history_button.setVisible(not self.temporary)
-        layout.addWidget(self.history_button, 0, Qt.AlignmentFlag.AlignLeft)
+        navigation.addWidget(self.history_button)
+        navigation.addStretch()
+        row = QHBoxLayout()
         title = self.title_label = plain_label("Side chat" if self.temporary else "Untitled chat")
         title.setObjectName("chatTitle")
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(title, 1)
         self.rename_button = QPushButton(objectName="iconButton")
         self.rename_button.setFixedSize(28, 28)
@@ -128,20 +148,11 @@ class ChatPanel(QWidget):
         self.rename_button.clicked.connect(self.rename_chat)
         self.rename_button.setVisible(not self.temporary)
         row.addWidget(self.rename_button)
-        self.clear_button = QPushButton(objectName="iconButton")
-        self.clear_button.setFixedSize(28, 28)
-        self.clear_button.setAccessibleName("New conversation")
-        self.clear_button.setToolTip("New chat")
-        self.clear_button.clicked.connect(self.clear_chat)
-        self.clear_button.setVisible(not self.temporary)
-        row.addWidget(self.clear_button)
         close = QPushButton(objectName="iconButton")
         self.close_button = close
         close.setFixedSize(28, 28)
         close.setAccessibleName("Close chat")
         close.clicked.connect(self.close_requested)
-        row.addWidget(close)
-        layout.addLayout(row)
         self.paper_label = plain_label("Choose a paper to start a conversation.")
         self.paper_label.setObjectName("chatPaper")
         self.paper_label.hide()
@@ -155,9 +166,19 @@ class ChatPanel(QWidget):
         self.settings_button.setAccessibleName("AI connections")
         self.settings_button.setToolTip("AI connections")
         self.settings_button.clicked.connect(self.settings_requested)
-        # Connection settings stay in the header; the model lives in the composer.
-        row.insertWidget(row.count() - 1, self.settings_button)
         self.settings_button.setVisible(not self.temporary)
+        if self.temporary:
+            row.addWidget(close)
+        else:
+            navigation.addWidget(self.settings_button)
+            navigation.addWidget(close)
+        header_layout.addLayout(navigation)
+        header_layout.addLayout(row)
+        thread_layout.addWidget(header)
+        layout = QVBoxLayout()
+        layout.setContentsMargins(18, 6, 18, 16)
+        layout.setSpacing(14)
+        thread_layout.addLayout(layout, 1)
         self.source_button = SourceButton()
         self.source_picker = SourcePicker(self.source_button, self)
         self.source_button.clicked.connect(self.open_sources)
@@ -247,24 +268,28 @@ class ChatPanel(QWidget):
         self.show_quote()
 
     def open_history(self):
-        if self.temporary:
+        if not self.history or self.job or self.unsaved_turn:
             return
         self.close_side()
-        self.picker = ConversationPicker(self.store, self)
-        self.picker.selected.connect(self.select_conversation)
-        self.picker.new_requested.connect(self.clear_chat)
-        self.picker.move(self.history_button.mapToGlobal(QPoint(0, self.history_button.height())))
-        self.picker.show()
-        self.picker.search.setFocus()
+        self.source_picker.hide()
+        self.pages.setCurrentWidget(self.history)
+        self.history.open(self.conversation)
+
+    def return_to_thread(self):
+        self.pages.setCurrentWidget(self.thread)
+        self.history_button.setFocus()
 
     def select_conversation(self, key):
-        if self.job or not self.store.conversation(key):
+        if self.temporary or self.job or self.unsaved_turn or not self.store.conversation(key):
             return
-        self.persist_draft()
-        self.close_side()
-        self.conversation = key
-        self.restore_conversation()
-        self.render()
+        if key != self.conversation:
+            self.persist_draft()
+            self.close_side()
+            self.conversation = key
+            self.restore_conversation()
+            self.render()
+        self.pages.setCurrentWidget(self.thread)
+        self.composer.setFocus()
 
     def rename_chat(self):
         title, accepted = QInputDialog.getText(
@@ -328,13 +353,13 @@ class ChatPanel(QWidget):
 
     def hideEvent(self, event):
         self.close_side()
+        self.pages.setCurrentWidget(self.thread)
         super().hideEvent(event)
 
     def set_theme(self, theme):
         self.theme = theme
         for button, name in (
             (self.close_button, "close"),
-            (self.clear_button, "plus"),
             (self.settings_button, "settings"),
             (self.rename_button, "pen"),
         ):
@@ -343,7 +368,10 @@ class ChatPanel(QWidget):
         self.send_button.setIcon(icon("send_up", theme.paper))
         self.send_button.setIconSize(QSize(15, 15))
         self.source_picker.set_theme(theme)
-        self.history_button.setIcon(icon("chevron_down", theme.muted))
+        self.history_button.setIcon(icon("left", theme.accent))
+        self.history_button.setIconSize(QSize(15, 15))
+        if self.history:
+            self.history.set_theme(theme)
         if self.side_pane:
             self.side_pane.panel.set_theme(theme)
         self.model_changed()
@@ -474,6 +502,7 @@ class ChatPanel(QWidget):
     def attach_quote(self, text, page):
         if not self.paper:
             return
+        self.pages.setCurrentWidget(self.thread)
         if len(text) > 12_000:
             self.status.setText("Select a shorter passage (up to 12,000 characters).")
             return
@@ -765,7 +794,6 @@ class ChatPanel(QWidget):
         self.source_button.setEnabled(not busy)
         self.settings_button.setEnabled(not busy)
         self.history_button.setEnabled(not busy)
-        self.clear_button.setEnabled(not busy)
         self.quote_card.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.send_button.setVisible(not busy)
@@ -932,7 +960,7 @@ class ChatPanel(QWidget):
         self.render()
 
     def clear_chat(self):
-        if self.job or self.temporary:
+        if self.job or self.unsaved_turn or self.temporary:
             return
         self.persist_draft()
         self.close_side()
@@ -940,6 +968,7 @@ class ChatPanel(QWidget):
         self.restore_conversation()
         self.render()
         self.status.clear()
+        self.pages.setCurrentWidget(self.thread)
         self.composer.setFocus()
 
     def start_title_job(self, key, question, config):
@@ -980,6 +1009,8 @@ class ChatPanel(QWidget):
                     self.store.rename_conversation(key, title.strip('"'), manual=False)
                     if self.conversation == key:
                         self.title_label.setText(self.store.conversation(key)["title"])
+                    if self.history and self.pages.currentWidget() is self.history:
+                        self.history.refresh()
                 except sqlite3.Error:
                     pass  # The first-message fallback is already durably saved.
         else:

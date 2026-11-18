@@ -258,12 +258,31 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QWidget#sidebar QLabel {{ color: {side_ink}; }}
         QWidget#sidebar QLabel[muted="true"] {{ color: {side_muted}; }}
         QWidget#chatPanel {{ background: {chat}; border-left: 1px solid {t.line}; }}
+        QFrame#chatHistoryHeader, QFrame#chatThreadHeader {{
+            background: {chat}; border: none; border-bottom: 1px solid {t.line}; }}
+        QLabel#chatHistoryTitle {{ font-size: 23px; font-weight: 600; }}
+        QPushButton#chatHistoryNew {{ background: {t.accent}; color: white;
+            border-color: {t.accent}; border-radius: 7px; padding: 7px 10px;
+            font-size: 12px; font-weight: 600; }}
+        QPushButton#chatHistoryNew:hover, QPushButton#chatHistoryNew:focus {{
+            border-color: {t.ink}; }}
+        QPushButton#chatHistoryBack {{ color: {t.accent}; text-align: left;
+            padding: 4px; border: 1px solid transparent; border-radius: 5px;
+            font-size: 13px; font-weight: 600; }}
+        QPushButton#chatHistoryBack:hover {{ background: {soft}; }}
+        QPushButton#chatHistoryBack:focus {{ border-color: {t.accent}; }}
+        QPushButton#chatHistoryBack:disabled {{ color: {t.muted}; }}
+        QLineEdit#chatHistorySearch {{ background: {t.paper}; padding: 7px 10px;
+            border-radius: 7px; }}
+        QListWidget#chatHistoryList {{ padding: 0 8px 8px; }}
         QDialog#sideChatPane {{ background: {chat}; border: 1px solid {t.line};
             border-radius: {t.radius}px; }}
         QDialog#sideChatPane QWidget#chatPanel {{ border: none; }}
         QWidget#chatMessages {{ background: {chat}; }}
         QLabel#chatTitle {{ font: 25px "{family}"; color: {t.ink}; }}
-        QWidget#chatPanel QLabel#chatTitle {{ font: 17px "{sans}"; color: {t.ink}; }}
+        QWidget#chatPanel QLabel#chatTitle {{
+            font: 600 21px "{sans}"; color: {t.ink}; }}
+        QDialog#sideChatPane QLabel#chatTitle {{ font-size: 17px; }}
         QLabel#chatPaper {{ color: {t.muted}; font-size: 12px; }}
         QLabel#chatPrompt {{ font: 19px "{family}"; padding: 10px 0; }}
         QLabel#chatStatus {{ color: {t.muted}; font-size: 11px; }}

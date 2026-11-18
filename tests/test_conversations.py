@@ -1,12 +1,12 @@
 import sqlite3
 from threading import Event
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QDate, QDateTime, QLocale, QSettings, Qt, QTime
 from PySide6.QtWidgets import QPushButton
 
 from papercraft.ai import ChatError, ChatStore, Connection
 from papercraft.chat import ChatPanel
-from papercraft.conversations import TemporaryChatStore
+from papercraft.conversations import ACTIVE_CHAT, CHAT_ID, PREVIEW, TIMESTAMP, TemporaryChatStore
 from papercraft.rich_text import ChatText
 from papercraft.settings import ConnectionSettings
 
@@ -62,19 +62,71 @@ def test_new_chat_and_restart_preserve_draft_and_rich_context(qtbot, library, tm
     assert reopened.quote["text"] == "A claim"
 
 
-def test_picker_search_and_no_leading_icons(qtbot, library, tmp_path):
+def test_history_replaces_thread_and_keeps_a_saved_draft(qtbot, library, tmp_path):
     panel = panel_for(qtbot, library, tmp_path)
     first = panel.conversation
     panel.store.rename_conversation(first, "Saved research")
+    panel.store.append(first, {"question": "First question", "answer": "Prior evidence"})
     panel.store.append(first, {"question": "Unique question", "answer": "Evidence"})
+    panel.composer.setPlainText("Saved draft")
     panel.clear_chat()
-    panel.open_history()
-    picker = panel.picker
-    picker.search.setText("Unique question")
-    assert picker.list.count() == 1
-    assert picker.list.item(0).icon().isNull()
-    picker.choose(picker.list.item(0))
+    panel.history_button.click()
+    history = panel.history
+    assert history.isVisible() and not history.isWindow()
+    assert history.geometry() == panel.thread.geometry()
+    assert not panel.composer.isVisible()
+    history.search.setText("Prior evidence")
+    assert history.list.count() == 2  # Date heading and one match.
+    row = history.list.item(1)
+    assert row.icon().isNull()
+    assert row.data(PREVIEW) == "Unique question"
+    qtbot.keyClick(history.search, Qt.Key.Key_Down)
+    qtbot.keyClick(history.list, Qt.Key.Key_Return)
     assert panel.conversation == first
+    assert not history.isVisible() and panel.composer.isVisible()
+    assert panel.composer.toPlainText() == "Saved draft"
+    panel.history_button.click()
+    qtbot.keyClick(history.search, Qt.Key.Key_Escape)
+    assert panel.conversation == first and panel.composer.isVisible()
+    panel.history_button.click()
+    history.new_button.click()
+    assert panel.conversation != first and panel.composer.isVisible()
+    assert not panel.composer.toPlainText()
+
+
+def test_history_groups_last_message_activity_in_local_time(qtbot, library, tmp_path, monkeypatch):
+    panel = panel_for(qtbot, library, tmp_path)
+    store = panel.store
+    today = QDate.currentDate()
+    clock = QTime(10, 42)
+    now = QDateTime(today, clock).toSecsSinceEpoch()
+    yesterday = QDateTime(today.addDays(-1), clock).toSecsSinceEpoch()
+    earlier_date = today.addYears(-1)
+    earlier = QDateTime(earlier_date, clock).toSecsSinceEpoch()
+
+    with monkeypatch.context() as patch:
+        patch.setattr("papercraft.ai.time.time", lambda: earlier)
+        old = store.create_conversation()
+        store.append(old, {"question": "Earlier question"})
+        patch.setattr("papercraft.ai.time.time", lambda: yesterday)
+        recent = store.create_conversation()
+        turn_id = store.append(recent, {"question": "Yesterday’s question"})
+        patch.setattr("papercraft.ai.time.time", lambda: now)
+        store.rename_conversation(old, "Renamed today")
+        store.save_draft(old, "Drafted today", None)
+        store.update_turn(turn_id, {"question": "Yesterday’s question", "tools": []})
+        store.append(panel.conversation, {"question": "Today’s question"})
+        panel.history_button.click()
+        rows = [panel.history.list.item(i) for i in range(panel.history.list.count())]
+        assert [row.text() for row in rows[::2]] == ["TODAY", "YESTERDAY", "EARLIER"]
+        assert [row.data(CHAT_ID) for row in rows[1::2]] == [panel.conversation, recent, old]
+        assert rows[1].data(ACTIVE_CHAT)
+        assert rows[3].data(TIMESTAMP) == QLocale().toString(clock, QLocale.FormatType.ShortFormat)
+        assert rows[5].data(TIMESTAMP) == QLocale().toString(earlier_date, "MMM d, yyyy")
+        store.update_turn(turn_id, {"question": "Yesterday’s question", "answer": "New answer"})
+
+    assert store.conversation(recent)["updated"] == now
+    assert store.conversation(old)["updated"] == earlier
 
 
 def test_title_model_and_manual_title_race(qtbot, library, tmp_path, monkeypatch):

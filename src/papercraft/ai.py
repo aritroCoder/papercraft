@@ -172,18 +172,22 @@ class ChatStore:
                         "UPDATE chat_turns SET data=? WHERE id=?", (json.dumps(turn), turn_id)
                     )
 
-    def conversations(self, query=""):
+    def conversations(self, query="", *, include_preview=False):
+        preview = (
+            ", (SELECT json_extract(data, '$.question') FROM chat_turns "
+            "WHERE paper=conversations.id ORDER BY id DESC LIMIT 1) AS last_question"
+            if include_preview
+            else ""
+        )
         with self.library.connect() as db:
             rows = db.execute(
-                "SELECT id,title,manual,draft,quote,updated FROM conversations "
+                f"SELECT id,title,manual,draft,quote,updated{preview} FROM conversations "
                 "WHERE title LIKE ? OR draft LIKE ? OR id IN "
-                "(SELECT paper FROM chat_turns WHERE data LIKE ?) ORDER BY updated DESC",
-                tuple([f"%{query}%"] * 3),
+                "(SELECT paper FROM chat_turns WHERE data LIKE ?) "
+                "ORDER BY updated DESC, rowid DESC",
+                (f"%{query}%",) * 3,
             ).fetchall()
-        return [
-            dict(zip(("id", "title", "manual", "draft", "quote", "updated"), row, strict=True))
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
 
     def create_conversation(self):
         key = uuid4().hex
@@ -195,13 +199,15 @@ class ChatStore:
         return key
 
     def conversation(self, key):
-        return next((c for c in self.conversations() if c["id"] == key), None)
+        with self.library.connect() as db:
+            row = db.execute("SELECT * FROM conversations WHERE id=?", (key,)).fetchone()
+        return dict(row) if row else None
 
     def save_draft(self, key, text, quote):
         with self.library.connect() as db:
             db.execute(
-                "UPDATE conversations SET draft=?,quote=?,updated=? WHERE id=?",
-                (text, json.dumps(quote), time.time(), key),
+                "UPDATE conversations SET draft=?,quote=? WHERE id=?",
+                (text, json.dumps(quote), key),
             )
 
     def rename_conversation(self, key, title, manual=True):
@@ -210,9 +216,9 @@ class ChatStore:
             return
         with self.library.connect() as db:
             db.execute(
-                "UPDATE conversations SET title=?,manual=?,updated=? WHERE id=? "
+                "UPDATE conversations SET title=?,manual=? WHERE id=? "
                 + ("" if manual else "AND manual=0"),
-                (title, int(manual), time.time(), key),
+                (title, int(manual), key),
             )
 
     def preference(self, key, default=""):
@@ -227,6 +233,12 @@ class ChatStore:
     def update_turn(self, turn_id, turn):
         with self.library.connect() as db:
             db.execute("UPDATE chat_turns SET data=? WHERE id=?", (json.dumps(turn), turn_id))
+            if turn.get("answer"):
+                db.execute(
+                    "UPDATE conversations SET updated=? "
+                    "WHERE id=(SELECT paper FROM chat_turns WHERE id=?)",
+                    (time.time(), turn_id),
+                )
 
     def connections(self):
         with self.library.connect() as db:
