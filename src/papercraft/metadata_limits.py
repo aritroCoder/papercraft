@@ -19,6 +19,7 @@ class Health:
     active: int = 0
     next_request: float = 0
     blocked_until: float = 0
+    rate_limited_until: float = 0
     failures: int = 0
     latency: float = 0.2
 
@@ -122,8 +123,22 @@ class ProviderScheduler:
                     delay = max(delay, (date - datetime.now(UTC)).total_seconds())
                 except (TypeError, ValueError, OverflowError):
                     pass
-            state.blocked_until = time.monotonic() + max(0, delay)
+            state.blocked_until = max(state.blocked_until, time.monotonic() + max(0, delay))
+            if response is not None and response.status_code == 429:
+                state.rate_limited_until = state.blocked_until
             self.condition.notify_all()
+
+    def next_rate_limit_expiry(self):
+        with self.condition:
+            now = time.monotonic()
+            return min(
+                (
+                    state.rate_limited_until
+                    for state in self.health.values()
+                    if state.rate_limited_until > now
+                ),
+                default=0,
+            )
 
     def success(self, provider):
         with self.condition:

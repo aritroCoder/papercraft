@@ -39,21 +39,25 @@ def publication_year(paper):
     return int(paper.year) if paper.year.isdecimal() and int(paper.year) > 0 else None
 
 
-def matches(paper, count, options):
-    query = options.query.strip().casefold()
-    if (
-        query
-        and query
-        not in " ".join(
+def matches_query(paper, query):
+    return (
+        query.strip().casefold()
+        in " ".join(
             (
                 paper.title,
                 paper.authors,
                 paper.year,
                 paper.venue,
                 paper.doi,
+                paper.openalex_id,
+                paper.citation,
             )
         ).casefold()
-    ):
+    )
+
+
+def matches(paper, count, options):
+    if not matches_query(paper, options.query):
         return False
     year = publication_year(paper)
     if options.year_min or options.year_max:
