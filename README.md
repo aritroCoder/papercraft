@@ -347,10 +347,12 @@ questions are limited to 12,000 characters each. Click a response's page button
 to check the cited page in the embedded reader. Model citations can be mistaken;
 page links are navigation aids, not verification of a claim.
 
-The paper picker is inside the bottom-left corner of the message box. The first open
-paper is selected for a new reading session; with no sources it shows **+**. Click it to open an
-upward checklist, search the added folder, select any number of papers, or clear
-the selection. Selection changes apply immediately; Escape or clicking outside
+Chat can search and read papers in the active library folder with any selection,
+including an empty selection. Use the paper picker at the bottom left of the message
+box to tell the model which papers to focus on. The first open paper is selected for
+a new reading session, and the picker shows **+** when the selection is empty. Click
+it to search the folder, select papers, or clear the selection. Selection changes
+apply immediately. Escape or clicking outside
 closes the picker. Arrow keys navigate, and Space or Enter toggles a paper. The
 compact menu uses one-line titles with full metadata in tooltips; passage-bound
 sources show a lock and a **Passage** label. Attached passages retain their paper
@@ -358,11 +360,12 @@ reference until the passage is removed. Source choices are saved per conversatio
 The model selector sits beside the source control inside the composer, which grows
 from a compact initial height as the question gets longer.
 
-The model receives references to the selected papers and can use these tools:
+The initial request includes the local library's paper count and a separate list
+of up to 20 selected paper references. The model can use these tools on demand:
 
-- **list_papers:** all selected-source metadata. The initial prompt includes the first
-  20 references; the tool can discover all remaining references at once.
-- **search_papers:** local word matching across any number of selected papers,
+- **list_papers:** browse local papers or find them by title, author, year, DOI,
+  or abstract keywords. Results are paginated, with a scope for selected papers.
+- **search_papers:** local word matching across any number of identified PDFs,
   returning all matching pages ranked by relevance.
 - **read_paper:** the complete text of a requested PDF page. PDF text extraction
   and OCR have no page-count or character cap.
@@ -382,8 +385,7 @@ answer (default **20**), including a final request to answer using available evi
 The model provider's context window still applies. Tool activity shows each call's
 search, reading/OCR progress, completion, and errors; expand it after an answer to inspect the calls. Failed
 reads are returned to the model explicitly. **Retry question** retries a completed
-answer that encountered unavailable evidence. Local PDF tools can read only selected
-sources. The protocol follows
+answer that encountered unavailable evidence. The protocol follows
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
 Conversations are global across papers and folders. Open **All chats** from the
@@ -410,8 +412,8 @@ previous full tool transcripts are not resent. **Stop** prevents further tool/mo
 calls; an already-submitted AWS request may still finish and incur charges. The
 submitted question and stopped/failed attempt remain saved, with the draft ready
 for editing or retrying. Changing papers preserves the active chat, draft, and
-selected sources. Removing a selected source from the library stops active work
-using it. Citation buttons open the original source and page. Closing waits for
+selected sources. Removing a paper from the active library stops the current
+answer. Citation buttons open the original source and page. Closing waits for
 background AI work with bounded network timeouts. Main-chat questions are saved
 before requests start, and a failed answer save exposes **Retry save**. PDF
 passwords stay in memory and are never persisted. You can also chat without papers.
@@ -423,8 +425,8 @@ Enter a Tavily API key, enable web search, and save. The key uses the same OS
 credential store as AI connections, under a separate connector entry; alternatively,
 choose session-only storage. **Remove key** deletes the saved key and disables search.
 
-When enabled, the assistant receives a **web_search** tool for information beyond
-selected papers. It also works with no papers selected. Disabled connectors are
+When enabled, the assistant receives a **web_search** tool for external
+information. Disabled connectors are
 omitted from the model's tools, and disabling Tavily prevents subsequent searches.
 Only model-generated search queries are submitted to Tavily; paper files and API
 keys are not included in model context. Search results provide titles, URLs, and

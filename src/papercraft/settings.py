@@ -183,7 +183,7 @@ class ConnectionSettings(QWidget):
         )
         form.addRow(
             plain_label(
-                "Selected papers are available through reading tools. Choose a model with "
+                "Local library papers are available through reading tools. Choose a model with "
                 "Bedrock Converse tool-use support."
             )
         )

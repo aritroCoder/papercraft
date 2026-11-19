@@ -320,7 +320,7 @@ class ChatPanel(QWidget):
         self.close_side()
         pane = self.side_pane = SideChat(self)
         panel = pane.panel
-        panel.available_papers = list(self.available_papers)
+        panel.set_library(self.root, self.available_papers)
         panel.paper = self.paper
         panel.set_sources(set(self.source_paths) | {s["path"] for s in context.get("sources", [])})
         panel.quote = context
@@ -431,8 +431,10 @@ class ChatPanel(QWidget):
                 self.show_quote()
                 self.persist_draft()
             self.store.save_sources(self.conversation, self.source_paths)
-            if self.job:
-                self.stop()
+        if removed and self.job:
+            self.stop()
+        if self.side_pane:
+            self.side_pane.panel.set_library(root, papers)
         self.source_button.set_sources(self.selected_papers())
         self.update_controls()
 
@@ -741,9 +743,11 @@ class ChatPanel(QWidget):
     def retry_turn(self, turn):
         if self.job:
             return
-        paths = {source["path"] for source in turn.get("sources", [])}
-        available = {p.path for p in self.available_papers}
-        if paths - available:
+        paths = turn.get("selected_source_paths")
+        if paths is None:
+            paths = [source["path"] for source in turn.get("sources", [])]
+        available = {p.path for p in self.available_papers + self.selected_papers()}
+        if set(paths) - available:
             self.status.setText("A source is unavailable. Refresh the library before retrying.")
             return
         self.quote = turn.get("quote")
@@ -821,9 +825,14 @@ class ChatPanel(QWidget):
             return
         key = self.conversation
         quote = dict(self.quote) if self.quote else None
-        papers = self.selected_papers()
+        selected = self.selected_papers()
+        library_papers = tuple(self.available_papers)
         history = [t for t in self.store.turns(key) if t.get("answer")]
-        passwords = {p.path: self.password_provider(p.path) for p in papers}
+        passwords = {
+            p.path: password
+            for p in (*library_papers, *selected)
+            if (password := self.password_provider(p.path))
+        }
         web_search = self.store.connectors.search if self.store.connectors.get().enabled else None
         pending = {
             "question": question,
@@ -832,6 +841,7 @@ class ChatPanel(QWidget):
             "model": connection.model,
             "tools": [],
             "state": "pending",
+            "selected_source_paths": [p.path for p in selected],
             "legacy_path": self.paper.path if self.paper else "",
         }
         self.pending_title_config = self.title_config(connection)
@@ -839,11 +849,12 @@ class ChatPanel(QWidget):
         def run(cancelled):
             tools = PaperTools(
                 self.store.library,
-                papers,
+                selected,
                 cancelled,
                 passwords,
                 job.signals.progress.emit,
                 web_search,
+                library_papers=library_papers,
             )
             if quote and quote.get("page") and quote.get("paper_id"):
                 tools.citations.add((quote["paper_id"], quote["page"]))
@@ -862,7 +873,7 @@ class ChatPanel(QWidget):
                 "state": "complete",
                 "answer": answer,
                 "tools": tools.events,
-                "context": f"{len(papers)} sources · {len(tools.events)} tool calls",
+                "context": f"{len(selected)} selected papers · {len(tools.events)} tool calls",
                 "sources": tools.references(),
                 "usage": usage,
             }
