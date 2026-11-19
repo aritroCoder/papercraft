@@ -1,3 +1,4 @@
+import copy
 import json
 from threading import Event
 
@@ -7,6 +8,7 @@ from PySide6.QtGui import QTextCursor
 
 from papercraft.ai import ChatStore, Connection
 from papercraft.indexing import index_folder
+from papercraft.paper_tools import paper_id
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
 from papercraft.themes import THEMES
@@ -63,6 +65,65 @@ def test_chat_send_quote_citation_and_history(qtbot, library, tmp_path, make_pdf
     for theme in THEMES:
         window.set_theme(theme)
         assert window.chat.isVisible()
+
+
+@pytest.mark.parametrize("select_focus", [False, True])
+def test_chat_reads_local_library_with_or_without_focus(
+    qtbot, library, tmp_path, make_pdf, monkeypatch, select_focus
+):
+    window = window_with_papers(qtbot, library, tmp_path, make_pdf)
+    chat = window.chat
+    focus, target = window.all_papers
+    chat.set_sources({focus.path} if select_focus else set())
+    identifier = paper_id(target.path)
+    responses = []
+
+    def converse(_connection, _secrets, _operation, body):
+        step = len(responses)
+        responses.append(copy.deepcopy(body))
+        if step == 0:
+            content = [
+                {
+                    "toolUse": {
+                        "toolUseId": "find",
+                        "name": "list_papers",
+                        "input": {"query": "different"},
+                    }
+                }
+            ]
+        elif step == 1:
+            content = [
+                {
+                    "toolUse": {
+                        "toolUseId": "read",
+                        "name": "read_paper",
+                        "input": {"paper_id": identifier, "page": 1},
+                    }
+                }
+            ]
+        else:
+            content = [{"text": f"The paper discusses retrieval [{identifier} p. 1]."}]
+        return {"output": {"message": {"role": "assistant", "content": content}}}
+
+    monkeypatch.setattr("papercraft.paper_tools.aws_call", converse)
+    chat.composer.setPlainText("What does the different paper say?")
+    chat.send()
+    qtbot.waitUntil(lambda: chat.job is None)
+
+    source_text = responses[0]["messages"][-1]["content"][0]["text"]
+    context = json.loads(source_text.split("\n", 1)[1])
+    assert context["local_library"] == {"total": 2}
+    assert [p["paper_id"] for p in context["selected_papers"]["papers"]] == (
+        [paper_id(focus.path)] if select_focus else []
+    )
+    assert target.title not in source_text
+    found = responses[1]["messages"][-1]["content"][0]["toolResult"]["content"][0]["json"]
+    assert [(p["paper_id"], p["selected"]) for p in found["papers"]] == [(identifier, False)]
+    read = responses[2]["messages"][-1]["content"][0]["toolResult"]["content"][0]["json"]
+    assert target.title in read["text"]
+    turn = chat.store.turns(chat.conversation)[0]
+    assert turn["selected_source_paths"] == ([focus.path] if select_focus else [])
+    assert [s["pages"] for s in turn["sources"] if s["paper_id"] == identifier] == [[1]]
 
 
 def test_switch_papers_preserves_running_global_conversation(
@@ -542,9 +603,10 @@ def test_tool_error_is_visible_and_question_can_be_retried(
     assert turn["sources"][0]["pages"] == []
 
 
-def test_retry_question_retains_original_sources(qtbot, library, tmp_path, make_pdf, monkeypatch):
-    from papercraft.paper_tools import paper_id
-
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retry_question_retains_original_sources(
+    qtbot, library, tmp_path, make_pdf, monkeypatch, legacy
+):
     window = window_with_papers(qtbot, library, tmp_path, make_pdf)
     panel = window.chat
     papers = window.all_papers
@@ -557,16 +619,19 @@ def test_retry_question_retains_original_sources(qtbot, library, tmp_path, make_
             for p in papers
         ],
     }
+    if not legacy:
+        turn["selected_source_paths"] = [papers[1].path]
     seen = []
 
     def reply(_connection, _secrets, _body, tools):
-        seen.append(set(tools.papers))
+        seen.append(set(tools.selected_papers))
+        assert set(tools.papers) == {paper_id(p.path) for p in papers}
         return "Retried", {}
 
     monkeypatch.setattr("papercraft.chat.paper_reply", reply)
     panel.retry_turn(turn)
     qtbot.waitUntil(lambda: panel.job is None)
-    assert seen == [{paper_id(p.path) for p in papers}]
+    assert seen == [{paper_id(p.path) for p in (papers if legacy else papers[1:])}]
     assert panel.store.turns(panel.conversation)[0]["question"] == turn["question"]
 
 

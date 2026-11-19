@@ -30,7 +30,6 @@ class SourceButton(QPushButton):
         self.setObjectName("sourcePickerButton")
         self.setFixedHeight(26)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setAccessibleName("Add papers")
         self.set_sources([])
 
     def set_sources(self, papers):
@@ -42,9 +41,12 @@ class SourceButton(QPushButton):
             min(132, self.fontMetrics().horizontalAdvance(self.label) + 28) if papers else 26
         )
         self.setToolTip(
-            "Choose papers" + ("\n" + "\n".join(p.title for p in papers) if papers else "")
+            "Choose papers to focus on. Chat can search the local library."
+            + ("\n" + "\n".join(p.title for p in papers) if papers else "")
         )
-        self.setAccessibleName("Choose papers: " + self.label if papers else "Add papers")
+        self.setAccessibleName(
+            "Choose focus papers: " + self.label if papers else "Choose focus papers"
+        )
         self.style().unpolish(self)
         self.style().polish(self)
         self.update_text()

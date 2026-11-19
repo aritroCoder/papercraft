@@ -43,7 +43,7 @@ def sources(library, tmp_path, monkeypatch):
 
 def test_initial_request_only_has_paginated_metadata_and_explicit_quote(library, monkeypatch):
     papers = [Paper(f"/private/papers/{i}.pdf", f"Title {i}") for i in range(1000)]
-    tools = PaperTools(library, papers, Event())
+    tools = PaperTools(library, papers[:25], Event(), library_papers=papers)
     monkeypatch.setattr(paper_tools, "prepare_text", lambda *_: pytest.fail("Eager text read"))
     quote = {
         "text": "User selected words",
@@ -55,7 +55,8 @@ def test_initial_request_only_has_paginated_metadata_and_explicit_quote(library,
     raw = json.dumps(body)
     source = json.loads(body["messages"][0]["content"][0]["text"].split("\n", 1)[1])
     assert source["selected_quote"] == quote
-    assert source["selected_papers"]["total"] == 1000
+    assert source["local_library"] == {"total": 1000}
+    assert source["selected_papers"]["total"] == 25
     assert len(source["selected_papers"]["papers"]) == 20
     assert source["selected_papers"]["next_offset"] == 20
     assert "/private/" not in raw and "paper_passages" not in raw
@@ -66,10 +67,15 @@ def test_initial_request_only_has_paginated_metadata_and_explicit_quote(library,
         "search_papers",
         "search_research",
     }
-    page = payload(tools.call(tool("list_papers", {"offset": 20})))
-    assert page["papers"][0]["title"] == "Title 20"
-    assert page["next_offset"] is None
-    assert len(page["papers"]) == 980
+    selected = payload(tools.call(tool("list_papers", {"offset": 20, "scope": "selected"})))
+    assert selected["papers"][0]["title"] == "Title 20"
+    assert selected["next_offset"] is None
+    assert len(selected["papers"]) == 5
+    page = payload(tools.call(tool("list_papers", {"offset": 50})))
+    assert page["papers"][0]["title"] == "Title 50"
+    assert page["next_offset"] == 100
+    assert len(page["papers"]) == 50
+    assert not page["papers"][0]["selected"]
 
 
 def test_full_pages_and_repeated_reads_have_no_size_or_call_cap(library, sources):
@@ -94,6 +100,8 @@ def test_full_pages_and_repeated_reads_have_no_size_or_call_cap(library, sources
         ("read_paper", {"paper_id": "selected", "page": 1, "path": "/etc/passwd"}),
         ("search_papers", {"paper_ids": [], "query": "memory"}),
         ("search_papers", {"paper_ids": ["selected"], "query": ""}),
+        ("list_papers", {"scope": "other"}),
+        ("list_papers", {"query": "  "}),
         ("search_research", {"query": "  "}),
         ("search_research", {"query": "x" * 501}),
         ("search_research", {"query": "retrieval", "limit": True}),
