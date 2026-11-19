@@ -1502,7 +1502,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Stopping the temporary side chat…")
             event.ignore()
             return
-        if self.explore.job:
+        if self.explore.job or self.explore.detail_job:
             self.closing = True
             self.explore.cancel()
             self.cancel_enrichment()

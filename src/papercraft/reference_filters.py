@@ -77,9 +77,13 @@ def matches(paper, count, options):
 
 
 def ordered_papers(papers, counts, sort):
-    # Stable title/identity ties, with missing metadata last in either direction.
-    papers = sorted(papers, key=lambda p: (p.title.casefold(), p.id))
     field, direction = sort.rsplit("_", 1)
+    # Preserve bibliography order for ties in the incoming count.
+    papers = (
+        list(papers)
+        if field == "incoming"
+        else sorted(papers, key=lambda paper: (paper.title.casefold(), paper.id))
+    )
 
     def value(paper):
         if field == "incoming":

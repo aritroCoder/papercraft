@@ -54,6 +54,7 @@ class MapStore:
                 "depth": graph.depth,
                 "complete": graph.complete,
                 "truncated": graph.truncated,
+                "interactive": graph.interactive,
             },
         }
         now = time.time()
@@ -68,6 +69,35 @@ class MapStore:
                 (folder_key(root), key, json.dumps(payload), now, now, int(graph.complete)),
             )
             return db.execute("SELECT changes()").fetchone()[0] > 0
+
+    def legacy_maps(self, root, papers):
+        from papercraft.references import ReferenceGraph, ReferencePaper
+
+        fingerprint = library_fingerprint(papers)
+        with self.library.connect() as db:
+            rows = db.execute(
+                "SELECT payload FROM reference_maps WHERE root=? ORDER BY saved",
+                (folder_key(root),),
+            ).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+                graph = payload["graph"]
+                if (
+                    payload["version"] != 1
+                    or payload["fingerprint"] != fingerprint
+                    or graph.get("interactive")
+                ):
+                    continue
+                nodes = {key: ReferencePaper(**value) for key, value in graph["nodes"].items()}
+                edges = {
+                    (source, target)
+                    for source, target in graph["edges"]
+                    if source in nodes and target in nodes
+                }
+                yield ReferenceGraph(nodes=nodes, edges=edges)
+            except (ValueError, TypeError, KeyError):
+                continue
 
     def load(self, root, seeds=None, depth=None):
         from papercraft.references import ReferenceGraph, ReferencePaper
@@ -116,6 +146,7 @@ class MapStore:
                     data["depth"],
                     data["complete"],
                     data["truncated"],
+                    interactive=data.get("interactive", False),
                 )
                 saved = SavedMap(graph, set(payload["seeds"]), payload["fingerprint"], row["saved"])
                 with self.library.connect() as db:

@@ -10,7 +10,7 @@ import re
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from queue import Empty, SimpleQueue
 from threading import Event, Lock, local
@@ -58,6 +58,10 @@ class LookupIncomplete(DiscoveryError):
     pass
 
 
+class LookupTimedOut(LookupIncomplete):
+    pass
+
+
 class ProviderError(DiscoveryError):
     """A provider failure that another independent source may recover from."""
 
@@ -99,6 +103,9 @@ class ReferencePaper:
     preview_url: str = ""
     landing_url: str = ""
     venue: str = ""
+    citation: str = ""
+    lookup_status: str = ""
+    references_status: str = ""
 
 
 @dataclass
@@ -110,6 +117,8 @@ class ReferenceGraph:
     depth: int = 1
     complete: bool = False
     truncated: bool = False
+    aliases: dict[str, str] = field(default_factory=dict, compare=False)
+    interactive: bool = field(default=False, compare=False)
 
     def snapshot(self):
         return ReferenceGraph(
@@ -120,6 +129,8 @@ class ReferenceGraph:
             self.depth,
             self.complete,
             self.truncated,
+            dict(self.aliases),
+            self.interactive,
         )
 
     def parents(self, identity):
@@ -274,15 +285,39 @@ class MetadataResolver:
         key = self.cache_key(path, params, provider) + (
             json.dumps(body, sort_keys=True) if body else ""
         )
-        with self.scheduler.single_flight(self.flight_key(key), lambda: check_cancel(self.cancel)):
+        with self.scheduler.single_flight(self.flight_key(key), self.check_lookup):
             return self._request(path, params, provider, body=body)
 
     def flight_key(self, key):
         scope = id(self) if self.refresh_cache else str(self.store.library.path)
         return scope, key
 
+    @contextmanager
+    def explore_lookup(self, field, deadline):
+        self._local.explore_field = field
+        self._local.deadline = deadline
+        try:
+            yield
+        finally:
+            self._local.explore_field = ""
+            self._local.deadline = None
+
+    def check_lookup(self):
+        check_cancel(self.cancel)
+        deadline = getattr(self._local, "deadline", None)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise LookupTimedOut("Lookup timed out. Select the paper to retry.")
+
+    def lookup_order(self):
+        if getattr(self._local, "explore_field", "") == "references":
+            graph_sources = ("openalex", "crossref", "semantic_scholar", "europe_pmc")
+            return self.scheduler.rank(graph_sources) + self.scheduler.rank(
+                name for name in PROVIDERS if name not in graph_sources
+            )
+        return self.scheduler.rank(PROVIDERS)
+
     def provider_slot(self, provider):
-        return self.scheduler.slot(provider, lambda: check_cancel(self.cancel))
+        return self.scheduler.slot(provider, self.check_lookup)
 
     def provider_interval(self, provider):
         return self.scheduler.intervals[provider]
@@ -291,7 +326,7 @@ class MetadataResolver:
         self.scheduler.limits(provider, response)
 
     def _request(self, path, params=None, provider="crossref", *, body=None):
-        check_cancel(self.cancel)
+        self.check_lookup()
         base_url, name, *_ = PROVIDERS[provider]
         if provider == "crossref":
             base_url = self.base_url
@@ -311,10 +346,16 @@ class MetadataResolver:
                         )
                     self.network_requests += 1
                 self.last_request = time.monotonic()
+                deadline = getattr(self._local, "deadline", None)
+                options = {}
+                if deadline is not None:
+                    options["timeout"] = max(0.05, min(1.5, deadline - time.monotonic()))
                 if body is None:
-                    response = self.client.get(base_url + path, params=params)
+                    response = self.client.get(base_url + path, params=params, **options)
                 else:
-                    response = self.client.post(base_url + path, params=params, json=body)
+                    response = self.client.post(
+                        base_url + path, params=params, json=body, **options
+                    )
                 self.provider_limits(provider, response)
                 check_cancel(self.cancel)
                 if response.status_code in {429, 500, 502, 503, 504}:
@@ -338,7 +379,13 @@ class MetadataResolver:
         except ProviderUnavailable as error:
             raise ProviderError(str(error)) from error
         except (httpx.HTTPError, ValueError, KeyError, ParseError) as error:
-            self.scheduler.fail(provider)
+            # Short interactive timeouts should not put a healthy provider on
+            # cooldown for background metadata work. HTTP 429 still does.
+            if not (
+                isinstance(error, httpx.TimeoutException)
+                and getattr(self._local, "deadline", None) is not None
+            ):
+                self.scheduler.fail(provider)
             raise ProviderError(
                 f"Could not read {name} metadata; using other metadata sources."
             ) from error
@@ -447,7 +494,58 @@ class MetadataResolver:
             merged["_registry"] = " + ".join(sources)
         return merged
 
+    def enrich_explore(self, item, field):
+        """Complete only what the current Explore action needs."""
+        doi = item.get("DOI")
+        if not doi or field == "identity" or item.get(field):
+            return self.remember_work(item)
+        checked = set(item.get("_providers_checked", []))
+        source = item.get("_registry", "Crossref").split(" + ")
+        providers = (
+            ("openalex", "crossref", "semantic_scholar", "europe_pmc", "datacite", "pubmed")
+            if field == "reference"
+            else (
+                "openalex",
+                "crossref",
+                "semantic_scholar",
+                "europe_pmc",
+                "datacite",
+                "pubmed",
+                "arxiv",
+            )
+        )
+        if field == "reference" and item.get("_references_checked"):
+            return item
+        if field == "abstract":
+            checked = set()  # A graph lookup may have skipped abstract sources.
+        try:
+            for provider in self.scheduler.rank(providers):
+                if provider in checked or (
+                    PROVIDERS[provider][1] in source and provider != "europe_pmc"
+                ):
+                    continue
+                extra = self.provider_work(provider, doi)
+                if provider not in self.provider_errors:
+                    checked.add(provider)
+                if extra:
+                    item = self.merge_work(item, extra)
+                if item.get(field):
+                    break
+            else:
+                if field == "reference" and not self.provider_errors:
+                    item = {**item, "_references_checked": True}
+        except LookupTimedOut:
+            if not item.get(field):
+                item = {**item, "_lookup_timed_out": True}
+        if field == "reference":
+            item = {**item, "_providers_checked": sorted(checked)}
+        saved = self.remember_work({k: v for k, v in item.items() if k != "_lookup_timed_out"})
+        return {**saved, "_lookup_timed_out": True} if item.get("_lookup_timed_out") else saved
+
     def enrich(self, item):
+        field = getattr(self._local, "explore_field", "")
+        if field:
+            return self.enrich_explore(item, "reference" if field == "references" else field)
         doi = item.get("DOI", "")
         if not doi or self.complete(item):
             return self.remember_work(item)
@@ -494,14 +592,14 @@ class MetadataResolver:
             return None
         doi = normalize_doi(doi)
         key = "resolve:" + doi
-        with self.scheduler.single_flight(self.flight_key(key), lambda: check_cancel(self.cancel)):
+        with self.scheduler.single_flight(self.flight_key(key), self.check_lookup):
             if doi in self.missing_works:
                 return None
             cached = self.cached_work(doi)
             if cached:
                 return self.enrich(cached)
             checked = []
-            for provider in self.scheduler.rank(PROVIDERS):
+            for provider in self.lookup_order():
                 if provider == "arxiv" and not doi.startswith("10.48550/arxiv."):
                     continue
                 item = self.provider_work(provider, doi)
@@ -549,6 +647,18 @@ class MetadataResolver:
                 self.remember_work(extra)
                 yield from urls(extra)
 
+    def cached_graph_work(self, identity):
+        """Return already-known metadata without starting a provider lookup."""
+        if not identity:
+            return None
+        if identifier := openalex_id(identity):
+            record = self.cached(self.cache_key("/works/" + identifier, provider="openalex"))
+            return openalex_work(record) if record and record.get("id") else None
+        try:
+            return self.cached_work(identity)
+        except DiscoveryError:
+            return None
+
     def cached_work(self, doi):
         """Read prefetched titles without starting or waiting for another request."""
         doi = normalize_doi(doi)
@@ -573,8 +683,9 @@ class MetadataResolver:
                     set(previous.get("_providers_checked", []))
                     | set(item.get("_providers_checked", []))
                 )
-                if item.get("_openalex_checked"):
-                    merged["_openalex_checked"] = True
+                for flag in ("_openalex_checked", "_references_checked"):
+                    if previous.get(flag) or item.get(flag):
+                        merged[flag] = True
                 item = merged
             self.cache(key, item)
         return item
@@ -626,8 +737,15 @@ class MetadataResolver:
         # Omitted records still use the existing individual/provider fallbacks.
         def needs_provider(doi, provider):
             item = self.cached_work(doi)
+            field = getattr(self._local, "explore_field", "")
             return not item or (
-                not self.complete(item)
+                not (
+                    item.get("title")
+                    if field == "identity"
+                    else item.get("reference")
+                    if field == "references"
+                    else self.complete(item)
+                )
                 and provider not in item.get("_providers_checked", [])
                 and PROVIDERS[provider][1] not in item.get("_registry", "").split(" + ")
             )
@@ -738,7 +856,7 @@ class MetadataResolver:
                 raise DiscoveryError("The paper's metadata could not be read.") from error
 
         results = {}
-        for provider in self.scheduler.rank(PROVIDERS):
+        for provider in self.lookup_order():
             check_cancel(self.cancel)
             for item in self.provider_search(provider, query):
                 try:
@@ -809,7 +927,7 @@ class MetadataResolver:
             return matches
 
         matches = {}
-        for provider in self.scheduler.rank(PROVIDERS):
+        for provider in self.lookup_order():
             try:
                 matches = collect(self.provider_search(provider, query, title))
             except (ValueError, KeyError, TypeError, AttributeError) as error:
@@ -835,7 +953,7 @@ class MetadataResolver:
         evidence = pdf_evidence(paper.path, self.cancel)
         local_abstract = paper.abstract
         ocr_error = None
-        if evidence.needs_ocr and text is None:
+        if evidence.needs_ocr and text is None and not getattr(self._local, "explore_field", ""):
             from papercraft.ai import ChatError
             from papercraft.ocr import prepare_text
 
