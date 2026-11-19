@@ -6,6 +6,7 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QRegion
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QApplication,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -24,10 +25,18 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.icons import icon
-from papercraft.reference_filters import ColumnOptions, incoming_counts, matches, ordered_papers
+from papercraft.reference_filters import (
+    ColumnOptions,
+    incoming_counts,
+    matches,
+    matches_query,
+    ordered_papers,
+)
 from papercraft.references import ReferenceGraph
 from papercraft.themes import THEMES
 from papercraft.widgets import ComboBox
+
+PAGE_SIZE = 30
 
 
 class PaperCard(QAbstractButton):
@@ -134,6 +143,8 @@ class LevelColumn(QFrame):
     def __init__(self, level, papers, counts, theme, board):
         super().__init__()
         self.level, self.papers, self.counts, self.board = level, papers, counts, board
+        self.paged = len(papers) > PAGE_SIZE
+        self.page = 0
         self.setObjectName("referenceColumn")
         self.setFixedWidth(256)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
@@ -189,6 +200,15 @@ class LevelColumn(QFrame):
         self.build_filters()
         controls.addWidget(self.filter_button)
         header_layout.addLayout(controls)
+        if self.paged:
+            search = QLineEdit()
+            search.setPlaceholderText(f"Search all {len(papers)} papers…")
+            search.setAccessibleName(f"Search all papers in {caption.lower()}")
+            search.setClearButtonEnabled(True)
+            search.textChanged.connect(self.query.setText)
+            self.query.textChanged.connect(search.setText)
+            self.column_search = search
+            header_layout.addWidget(search)
         layout.addWidget(self.header)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -204,20 +224,9 @@ class LevelColumn(QFrame):
         content.setSpacing(12)
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.cards = {}
-        for paper in papers:
-            count = counts[paper.id]
-            card = PaperCard(paper, level, count if count > 1 else 0, theme)
-            card.incoming_count = count
-            card.setAccessibleDescription(
-                f"{count} incoming references from earlier columns. "
-                "Select to inspect this paper and show its incoming citations."
-            )
-            card.setToolTip(card.toolTip() + f"\n{count} incoming references from earlier columns")
-            card.clicked.connect(
-                lambda checked=False, identity=paper.id: board.paper_selected.emit(identity)
-            )
-            content.addWidget(card)
-            self.cards[paper.id] = card
+        if not self.paged:
+            for paper in papers:
+                content.addWidget(self.make_card(paper))
         self.empty = QLabel()
         self.empty.setObjectName("exploreMuted")
         self.empty.setWordWrap(True)
@@ -225,6 +234,17 @@ class LevelColumn(QFrame):
         content.addStretch(1)
         self.scroll.setWidget(body)
         layout.addWidget(self.scroll, 1)
+        if self.paged:
+            self.page_controls = QWidget()
+            navigation = QHBoxLayout(self.page_controls)
+            navigation.setContentsMargins(10, 6, 10, 6)
+            self.previous_page = QPushButton("Previous")
+            self.next_page = QPushButton("Show more")
+            self.previous_page.clicked.connect(lambda: self.render_page(self.page - 1))
+            self.next_page.clicked.connect(lambda: self.render_page(self.page + 1))
+            navigation.addWidget(self.previous_page)
+            navigation.addWidget(self.next_page)
+            layout.addWidget(self.page_controls)
         self.scroll.verticalScrollBar().valueChanged.connect(board.update_links)
         self.restore_options(board.column_options.get(level, ColumnOptions()))
         self.sort.currentIndexChanged.connect(self.apply_options)
@@ -233,6 +253,61 @@ class LevelColumn(QFrame):
             control.valueChanged.connect(self.apply_options)
         self.venue.currentIndexChanged.connect(self.apply_options)
         self.availability.currentIndexChanged.connect(self.apply_options)
+
+    def make_card(self, paper):
+        count = self.counts[paper.id]
+        card = PaperCard(paper, self.level, count if count > 1 else 0, self.board.theme)
+        card.incoming_count = count
+        card.setAccessibleDescription(
+            f"{count} incoming references from earlier columns. "
+            "Select to inspect this paper and show its incoming citations."
+        )
+        card.setToolTip(card.toolTip() + f"\n{count} incoming references from earlier columns")
+        card.setChecked(paper.id == self.board.selected)
+        card.set_match(matches_query(paper, self.board.query))
+        card.clicked.connect(
+            lambda checked=False, identity=paper.id: self.board.paper_selected.emit(identity)
+        )
+        self.cards[paper.id] = card
+        return card
+
+    def render_page(self, page, *, scroll_to_top=True):
+        total = len(self.results)
+        self.page = max(0, min(page, (total - 1) // PAGE_SIZE))
+        first = self.page * PAGE_SIZE
+        last = min(first + PAGE_SIZE, total)
+        for identity, card in self.cards.items():
+            self.board.nodes.pop(identity, None)
+            self.content.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        self.cards.clear()
+        for index, paper in enumerate(self.results[first:last]):
+            self.content.insertWidget(index, self.make_card(paper))
+        self.board.nodes.update(self.cards)
+        self.previous_page.setEnabled(first > 0)
+        self.next_page.setEnabled(last < total)
+        self.page_controls.setVisible(total > PAGE_SIZE)
+        self.empty.setVisible(total == 0)
+        shown = f"{first + 1}–{last}" if total else "0"
+        count = f"{shown} of {total}" + (
+            f" / {len(self.papers)}" if total != len(self.papers) else ""
+        )
+        self.heading.setText(f"{self.caption} · {count}")
+        if scroll_to_top:
+            self.scroll.verticalScrollBar().setValue(0)
+        QTimer.singleShot(0, self.board, self.board.update_links)
+
+    def reveal(self, identity):
+        if self.paged:
+            for index, paper in enumerate(self.results):
+                if paper.id == identity:
+                    page = index // PAGE_SIZE
+                    if page != self.page:
+                        self.render_page(page)
+                        self.content.activate()
+                    break
+        return self.cards.get(identity)
 
     def build_filters(self):
         panel = QWidget()
@@ -325,6 +400,10 @@ class LevelColumn(QFrame):
             else:
                 control.setValue(value)
             control.blockSignals(False)
+        if self.paged:
+            self.column_search.blockSignals(True)
+            self.column_search.setText(options.query)
+            self.column_search.blockSignals(False)
         self.apply_options()
 
     def apply_options(self, *_args):
@@ -340,25 +419,36 @@ class LevelColumn(QFrame):
         )
         self.board.column_options[self.level] = options
         self.ordered_papers = ordered_papers(self.papers, self.counts, options.sort)
-        visible = 0
-        for index, paper in enumerate(self.ordered_papers):
-            card = self.cards[paper.id]
-            self.content.removeWidget(card)
-            self.content.insertWidget(index, card)
-            show = matches(paper, self.counts[paper.id], options)
-            card.setVisible(show)
-            visible += show
-        count = f"{visible} / {len(self.papers)}" if options.filter_count else str(len(self.papers))
-        self.heading.setText(f"{self.caption} · {count}")
+        self.results = [
+            paper
+            for paper in self.ordered_papers
+            if matches(paper, self.counts[paper.id], options)
+            and (not self.paged or matches_query(paper, self.board.query))
+        ]
         self.filter_button.setText(
             f"Filter ({options.filter_count})" if options.filter_count else "Filter"
         )
         self.empty.setText(
-            "No papers match these filters. Clear filters to see all papers."
+            "No papers match your search or filters."
             if self.papers
             else "No papers at this level yet."
         )
-        self.empty.setVisible(visible == 0)
+        if self.paged:
+            self.render_page(0)
+            return
+        visible = {paper.id for paper in self.results}
+        for index, paper in enumerate(self.ordered_papers):
+            card = self.cards[paper.id]
+            self.content.removeWidget(card)
+            self.content.insertWidget(index, card)
+            card.setVisible(paper.id in visible)
+        count = (
+            f"{len(visible)} / {len(self.papers)}"
+            if options.filter_count
+            else str(len(self.papers))
+        )
+        self.heading.setText(f"{self.caption} · {count}")
+        self.empty.setVisible(not visible)
         self.scroll.verticalScrollBar().setValue(0)
         self.board.update_links()
         QTimer.singleShot(0, self.board, self.board.update_links)
@@ -408,6 +498,8 @@ class ReferenceView(QWidget):
         self.theme = THEMES["Fieldnotes"]
         self.nodes, self.columns, self.links = {}, {}, []
         self.column_options = {}
+        self.query = ""
+        self.parents_by_target = {}
         self.selected = self.connection_selection = ""
         self.generation = 0
         self._rendered_nodes, self._rendered_levels, self._rendered_edges = {}, {}, set()
@@ -454,6 +546,16 @@ class ReferenceView(QWidget):
         positions = {
             level: col.scroll.verticalScrollBar().value() for level, col in self.columns.items()
         }
+        pages = {level: col.page for level, col in self.columns.items()}
+        focused = QApplication.focusWidget()
+        search_focus = next(
+            (
+                (level, focused.cursorPosition())
+                for level, col in self.columns.items()
+                if col.paged and focused is col.column_search
+            ),
+            None,
+        )
         horizontal = self.scroll.horizontalScrollBar().value()
         self.generation += 1
         generation = self.generation
@@ -469,11 +571,19 @@ class ReferenceView(QWidget):
                 item.widget().deleteLater()
         self.nodes, self.columns, self.links = {}, {}, []
         counts = incoming_counts(graph)
+        self.parents_by_target = {}
+        for source, target in graph.edges:
+            self.parents_by_target.setdefault(target, []).append(source)
+        by_level = {}
+        for paper in graph.nodes.values():
+            by_level.setdefault(graph.levels[paper.id], []).append(paper)
         for level in range(graph.depth + 1) if graph.nodes else ():
-            papers = [p for p in graph.nodes.values() if graph.levels[p.id] == level]
+            papers = by_level.get(level, [])
             column = LevelColumn(level, papers, counts, self.theme, self)
             self.row.addWidget(column)
             self.columns[level] = column
+            if column.paged and not fit and pages.get(level, 0):
+                column.render_page(pages[level])
             self.nodes.update(column.cards)
         if not self.columns:
             message = QLabel("Choose seed papers in the sidebar to begin.")
@@ -483,6 +593,12 @@ class ReferenceView(QWidget):
         if self.connection_selection != selected or selected not in graph.nodes:
             self.connection_selection = ""
         self.highlight(selected, reveal_connections=False)
+        if search_focus:
+            level, cursor = search_focus
+            column = self.columns.get(level)
+            if column and column.paged:
+                column.column_search.setFocus()
+                column.column_search.setCursorPosition(cursor)
 
         def restore_positions():
             if generation != self.generation:
@@ -493,6 +609,17 @@ class ReferenceView(QWidget):
             self.update_links()
 
         QTimer.singleShot(0, self, restore_positions)
+
+    def set_query(self, query):
+        if query == self.query:
+            return
+        self.query = query
+        for column in self.columns.values():
+            if column.paged:
+                column.apply_options()
+            else:
+                for card in column.cards.values():
+                    card.set_match(matches_query(card.paper, query))
 
     def reset_column_options(self):
         self.column_options.clear()
@@ -510,10 +637,9 @@ class ReferenceView(QWidget):
         self.update_links()
 
     def reveal(self, identity):
-        card = self.nodes.get(identity)
-        if card is None or card.isHidden():
+        column = self.columns.get(self.graph.levels.get(identity))
+        if column is None or (card := column.reveal(identity)) is None or card.isHidden():
             return
-        column = self.columns[self.graph.levels[identity]]
         column.scroll.ensureWidgetVisible(card, 0, 12)
         self.scroll.ensureWidgetVisible(column, 12, 0)
         self.update_links()
@@ -526,11 +652,16 @@ class ReferenceView(QWidget):
         )
 
     def anchor_rect(self, identity):
-        card = self.nodes[identity]
+        card = self.nodes.get(identity)
+        if card is None:
+            return None
         rect = self.card_rect(card)
         if rect is None:
             return None
-        viewport = self.columns[self.graph.levels[identity]].scroll.viewport()
+        column = self.columns.get(self.graph.levels[identity])
+        if column is None:
+            return None
+        viewport = column.scroll.viewport()
         clip = QRectF(
             viewport.rect().translated(self.overlay.mapFromGlobal(viewport.mapToGlobal(QPoint())))
         )
@@ -560,8 +691,9 @@ class ReferenceView(QWidget):
         if end is None:
             self.overlay.update()
             return
-        for source, target in sorted(self.graph.edges):
-            if target != selected or source == target:
+        target = selected
+        for source in sorted(self.parents_by_target.get(target, ())):
+            if source == target:
                 continue
             start = self.anchor_rect(source)
             if start is None:

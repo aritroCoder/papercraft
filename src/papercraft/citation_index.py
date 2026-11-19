@@ -30,7 +30,7 @@ def reference_identity(ref):
 
 
 def pdf_identity(paper):
-    return f"pdf:{paper.size}:{paper.mtime_ns}:{paper.path}"
+    return f"pdf:v2:{paper.size}:{paper.mtime_ns}:{paper.path}"
 
 
 def merge_references(first, second):
@@ -61,12 +61,26 @@ class CitationIndex:
             """)
 
     def bibliography(self, identity):
+        return self.bibliographies([identity]).get(identity, ([], None))
+
+    def bibliographies(self, identities):
+        return {
+            row["identity"]: (json.loads(row["payload"]), row["checked"])
+            for row in self._records("citation_bibliographies", identities)
+        }
+
+    def _records(self, table, identities):
+        identities = list(dict.fromkeys(identities))
+        if not identities:
+            return
         with self.library.connect() as db:
-            row = db.execute(
-                "SELECT payload, checked FROM citation_bibliographies WHERE identity=?",
-                (identity,),
-            ).fetchone()
-        return (json.loads(row["payload"]), row["checked"]) if row else ([], None)
+            for offset in range(0, len(identities), 500):
+                batch = identities[offset : offset + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                # Table names come only from the two citation-index readers.
+                yield from db.execute(
+                    f"SELECT * FROM {table} WHERE identity IN ({placeholders})", batch
+                )
 
     def save_bibliography(self, identity, references, *, checked=False):
         with self.library.connect() as db:
@@ -86,18 +100,15 @@ class CitationIndex:
                 ),
             )
 
-    def paper(self, identity):
+    def papers(self, identities):
         from papercraft.references import ReferencePaper
 
-        with self.library.connect() as db:
-            row = db.execute(
-                "SELECT payload FROM citation_papers WHERE identity=?", (identity,)
-            ).fetchone()
-        if row:
+        result = {}
+        for row in self._records("citation_papers", identities):
             payload = json.loads(row["payload"])
             payload["local_paths"] = tuple(payload["local_paths"])
-            return ReferencePaper(**payload)
-        return None
+            result[row["identity"]] = ReferencePaper(**payload)
+        return result
 
     def save_paper(self, paper, alias=None):
         payload = asdict(paper)

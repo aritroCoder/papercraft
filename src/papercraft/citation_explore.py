@@ -8,6 +8,7 @@ from time import monotonic, time
 from papercraft.citation_index import pdf_identity, reference_identity
 from papercraft.doi_matching import bibliographic_match
 from papercraft.pdf_bibliography import read_bibliography
+from papercraft.reference_filters import incoming_counts, ordered_papers
 from papercraft.references import (
     Cancelled,
     DiscoveryError,
@@ -17,12 +18,12 @@ from papercraft.references import (
     check_cancel,
     parse_work,
     reference_stub,
+    reference_title_missing,
 )
 
 LOOKUP_SECONDS = 4.0
 REFRESH_SECONDS = 7 * 24 * 3600
-MAX_PAPERS = 200
-MAX_REFERENCES = 50
+LOOKUP_BATCH = 30
 MATCH_BATCH = 8
 
 
@@ -103,6 +104,14 @@ class CitationExplorer:
         self.graph.nodes[target] = replace(
             paper,
             id=target,
+            title=next(
+                (
+                    node.title
+                    for node in (paper, old, existing)
+                    if node and not reference_title_missing(node)
+                ),
+                paper.title,
+            ),
             local_paths=tuple(
                 dict.fromkeys((*old.local_paths, *(existing.local_paths if existing else ())))
             ),
@@ -153,80 +162,64 @@ class CitationExplorer:
             ):
                 yield child
 
-    def add_references(self, identity, refs, limit):
+    def add_references(self, identity, refs):
         identity = self.canonical(identity)
         level = self.graph.levels[identity]
-        if level >= self.graph.depth:
+        if not refs or level >= self.graph.depth:
             return
         pdf_order = []
-        for position, ref in enumerate(refs[:MAX_REFERENCES]):
-            key = reference_identity(ref)
-            if key.startswith("entry:"):
-                # Manual links from saved maps used the parent and bibliography position.
-                old_id = reference_stub(ref, identity, position).id
-                manual = self.client.store.reference_doi(key) or self.client.store.reference_doi(
-                    old_id
-                )
-                if manual:
-                    ref = {**ref, "DOI": manual}
+        keys = [reference_identity(ref) for ref in refs]
+        cached_papers = self.index.papers(keys)
+        legacy = {
+            key: reference_stub(ref, identity, position).id
+            for position, (key, ref) in enumerate(zip(keys, refs, strict=True))
+            if key.startswith("entry:")
+        }
+        manual_links = self.client.store.reference_dois((*legacy, *legacy.values()))
+        for key, ref in zip(keys, refs, strict=True):
             if key.startswith("local:"):
                 continue  # Old map-local nodes cannot identify a paper outside that map.
-            entry = reference_identity(ref)
-            cached_work = self.cached_reference(ref)
-            cached = self.index.paper(key) or (parse_work(cached_work) if cached_work else None)
-            if cached:
-                target = self.canonical(cached.id)
-            else:
-                target = self.canonical(entry)
+            manual = manual_links.get(key) or manual_links.get(legacy.get(key))
+            if manual:
+                ref = {**ref, "DOI": manual}
+            entry = reference_identity(ref) if manual else key
+            cached = cached_papers.get(key)
+            target = self.canonical(cached.id if cached and not manual else entry)
             if target == identity:
                 continue
-            if (identity, target) not in self.graph.edges and sum(
-                parent == identity for parent, _ in self.graph.edges
-            ) >= MAX_REFERENCES:
-                self.graph.truncated = True
-                continue
-            if target not in self.graph.nodes:
-                if len(self.graph.nodes) >= limit:
-                    self.graph.truncated = True
-                    continue
-                stub = reference_stub(ref, identity, 0)
-                self.graph.nodes[target] = replace(
-                    cached or stub,
-                    id=target,
-                    openalex_id=(cached.openalex_id if cached else "")
-                    or ref.get("_openalex_id", ""),
-                    citation=ref.get("unstructured", "")
-                    if ref.get("_pdf")
-                    else (cached.citation if cached else ""),
-                    lookup_status="Listed in PDF" if ref.get("_pdf") and not cached else "",
-                    detail="",
-                )
-                self.graph.levels[target] = level + 1
-            else:
-                self.graph.levels[target] = min(self.graph.levels[target], level + 1)
-                existing = self.graph.nodes[target]
-                citation = ref.get("unstructured", "") if ref.get("_pdf") else ""
-                if citation and not existing.citation:
-                    self.graph.nodes[target] = replace(
-                        existing,
-                        citation=citation,
-                        title=citation
-                        if existing.title in {existing.doi, "Unresolved reference"}
-                        else existing.title,
-                        lookup_status=existing.lookup_status
-                        or ("Listed in PDF" if not existing.source else ""),
-                    )
+            stub = reference_stub(ref, identity, 0)
+            previous = self.graph.nodes.get(target)
+            paper = previous or cached or stub
+            # Keep a confirmed title. Prefer a structured or PDF label over an identifier.
+            title = paper.title
+            if reference_title_missing(paper) or (
+                not paper.source and title == paper.citation and ref.get("article-title")
+            ):
+                title = stub.title
+            self.graph.nodes[target] = replace(
+                paper,
+                id=target,
+                title=title,
+                doi=paper.doi or stub.doi,
+                openalex_id=paper.openalex_id or stub.openalex_id,
+                authors=paper.authors or stub.authors,
+                year=paper.year or stub.year,
+                venue=paper.venue or stub.venue,
+                citation=paper.citation or stub.citation,
+                lookup_status=paper.lookup_status
+                or ("Listed in PDF" if ref.get("_pdf") and not paper.source else ""),
+                detail=previous.detail if previous else "",
+            )
+            self.graph.levels[target] = min(self.graph.levels.get(target, level + 1), level + 1)
             if key != target:
                 self.graph.aliases[key] = target
-            self.references[target] = {**self.references.get(target, {}), **ref}
+            self.references[target] = {
+                **self.references.get(target, {}),
+                **{field: value for field, value in ref.items() if value},
+            }
             self.graph.edges.add((identity, target))
             if ref.get("_pdf"):
                 pdf_order.append(target)
-            if cached_work:
-                aliases = list(self.reference_aliases(identity, cached_work))
-                if len(aliases) == 1:
-                    self.index.save_paper(self.graph.nodes[target], aliases[0])
-                    self.replace_node(aliases[0], self.graph.nodes[target])
         ordered = list(dict.fromkeys(self.canonical(key) for key in pdf_order))
         if len(ordered) > 1:
             # Replace only these siblings' positions, leaving the other cards in place.
@@ -237,13 +230,11 @@ class CitationExplorer:
                 (key := next(reordered) if identity in positions else identity): nodes[key]
                 for identity in nodes
             }
-        if len(refs) > MAX_REFERENCES:
-            self.graph.truncated = True
 
     def cached_reference(self, ref):
         return self.client.cached_graph_work(ref.get("DOI") or ref.get("_openalex_id"))
 
-    def apply_work(self, identity, item, limit):
+    def apply_work(self, identity, item, *, follow=True):
         work = parse_work(item)
         identity = self.canonical(identity)
         target = self.replace_node(identity, work)
@@ -263,12 +254,14 @@ class CitationExplorer:
         refs = item.get("reference") or []
         if refs or item.get("_references_checked"):
             self.index.save_bibliography(target, refs, checked=True)
-        known, _checked = self.index.bibliography(target)
-        self.add_references(target, known, limit)
+        known = []
+        if follow:
+            known, _checked = self.index.bibliography(target)
+            self.add_references(target, known)
         status = ""
         if item.get("_lookup_timed_out"):
             status = "Lookup timed out"
-        elif item.get("_references_checked") and not known:
+        elif follow and item.get("_references_checked") and not known:
             status = "No references found"
         elif (
             self.graph.levels[target] < self.graph.depth
@@ -295,8 +288,6 @@ class CitationExplorer:
     def build(self, papers, depth, *, refresh=False):
         papers = list(papers)
         self.graph.depth = depth
-        self.graph.truncated = len(papers) > MAX_PAPERS
-        papers = papers[:MAX_PAPERS]
         for paper in papers:
             key = "local:" + paper.path
             doi = self.client.store.linked_doi(paper) or paper.doi
@@ -311,27 +302,28 @@ class CitationExplorer:
                 references_status="Checking references…",
             )
             self.graph.levels[key] = 0
-        limit = len(papers) + (MAX_PAPERS - len(papers) + depth - 1) // depth
         try:
             tasks = []
             for paper in papers:
                 key = "local:" + paper.path
                 refs, checked = self.index.bibliography(pdf_identity(paper))
-                self.add_references(key, refs, limit)
+                self.add_references(key, refs)
                 work = None
                 known = []
                 doi = self.graph.nodes[key].doi
                 if doi:
                     known, _ = self.index.bibliography("doi:" + doi)
-                    self.add_references(key, known, limit)
+                    self.add_references(key, known)
                     work = self.client.cached_graph_work(doi)
                     if work:
-                        self.apply_work(key, work, limit)
+                        self.apply_work(key, work)
                 if not checked:
-                    tasks.append(((key, "pdf"), lambda limit, p=paper: self.local_seed(p, limit)))
+                    tasks.append(
+                        ((key, "pdf"), lambda deadline, p=paper: self.local_seed(p, deadline))
+                    )
                 if refresh or not (refs or known or (work and work.get("reference"))):
                     tasks.append(
-                        ((key, "online"), lambda limit, p=paper: self.remote_seed(p, limit))
+                        ((key, "online"), lambda deadline, p=paper: self.remote_seed(p, deadline))
                     )
             message = "Reading PDF bibliographies and checking online references…"
             self.publish(message, force=True)
@@ -339,9 +331,9 @@ class CitationExplorer:
                 key = self.canonical(key)
                 before = len(self.graph.edges)
                 if result and kind == "pdf":
-                    self.add_references(key, result, limit)
+                    self.add_references(key, result)
                 elif result:
-                    key = self.apply_work(key, result, limit)
+                    key = self.apply_work(key, result)
                 elif kind == "online":
                     status = error or "Online match not found"
                     self.graph.nodes[key] = replace(
@@ -362,10 +354,7 @@ class CitationExplorer:
                     for identity in self.graph.nodes
                     if self.graph.levels[identity] == level
                 ]
-                limit = len(self.graph.nodes) + (
-                    MAX_PAPERS - len(self.graph.nodes) + max(1, depth - level) - 1
-                ) // max(1, depth - level)
-                self.expand_level(ids, limit, follow=level < depth, refresh=refresh)
+                self.expand_level(ids, follow=level < depth, refresh=refresh)
         except Cancelled:
             self.graph.warn("Discovery cancelled. Discovered references were kept.")
         return self.finish()
@@ -381,24 +370,31 @@ class CitationExplorer:
             ref = self.references.get(node.id, work_reference(node))
             return self.client.resolve_reference(ref, node.id)
 
-    def expand_level(self, identities, limit, *, follow, refresh=False):
+    def expand_level(self, identities, *, follow, refresh=False):
         if not identities:
             return
         pending = []
-        for identity in identities:
-            node = self.graph.nodes[identity]
+        counts = incoming_counts(self.graph)
+        ranked = ordered_papers(
+            (self.graph.nodes[identity] for identity in identities), counts, "incoming_desc"
+        )
+        bibliographies = self.index.bibliographies(identities) if follow else {}
+        for node in ranked:
+            check_cancel(self.cancel)
+            identity = node.id
             if not follow and node.source and (node.doi or node.openalex_id):
                 continue
             if follow:
-                refs, checked = self.index.bibliography(identity)
-                self.add_references(identity, refs, limit)
+                refs, checked = bibliographies.get(identity, ([], None))
+                self.add_references(identity, refs)
                 if checked and not refresh and time() - checked < REFRESH_SECONDS:
                     if not refs:
                         self.graph.nodes[identity] = replace(
                             self.graph.nodes[identity], references_status="No references found"
                         )
                     continue
-            pending.append(identity)
+            if len(pending) < LOOKUP_BATCH:
+                pending.append(identity)
         if not pending:
             self.publish(f"{len(self.graph.edges)} reference links found", force=True)
             return
@@ -417,24 +413,14 @@ class CitationExplorer:
             ref = self.references.get(identity, work_reference(node))
             item = self.cached_reference(ref)
             if item:
-                # The last column gets titles only. Its edges are fetched on expansion.
-                if follow:
-                    identity = self.apply_work(identity, item, limit)
-                    node = self.graph.nodes[identity]
-                else:
-                    self.replace_node(identity, parse_work(item))
+                identity = self.apply_work(identity, item, follow=follow)
+                if not follow and item.get("title"):
                     continue
-            known, checked = self.index.bibliography(identity)
-            if follow:
-                self.add_references(identity, known, limit)
-            if (
-                follow
-                and (known or checked)
-                and not refresh
-                and checked
-                and time() - checked < REFRESH_SECONDS
-            ):
-                continue
+                node = self.graph.nodes[identity]
+                if follow and not refresh:
+                    _, checked = self.index.bibliography(identity)
+                    if checked and time() - checked < REFRESH_SECONDS:
+                        continue
             if not node.doi and not node.openalex_id:
                 if unmatched >= MATCH_BATCH:
                     continue
@@ -454,17 +440,17 @@ class CitationExplorer:
             )
         self.publish(message, force=True)
         for identity, item, error in self.run_jobs(tasks, message):
-            self.apply_lookup(identity, item, error, limit)
+            self.apply_lookup(identity, item, error, follow=follow)
             self.publish(f"{len(self.graph.edges)} reference links found · matching papers…")
 
     def prefetch(self, refs, deadline, follow):
         with self.client.explore_lookup("references" if follow else "identity", deadline):
             self.client.prefetch_references(refs)
 
-    def apply_lookup(self, identity, item, error, limit):
+    def apply_lookup(self, identity, item, error, *, follow=True):
         identity = self.canonical(identity)
         if item:
-            self.apply_work(identity, item, limit)
+            self.apply_work(identity, item, follow=follow)
         else:
             node = self.graph.nodes[identity]
             if node.doi or node.openalex_id:
@@ -476,7 +462,7 @@ class CitationExplorer:
             else:
                 self.graph.nodes[identity] = replace(
                     node,
-                    lookup_status=error or "Match uncertain",
+                    lookup_status=error or "No online match found",
                     references_status=error if node.references_status else "",
                     needs_doi=not error,
                 )
@@ -488,23 +474,35 @@ class CitationExplorer:
             self.graph.depth += 1
         refs, checked = self.index.bibliography(identity)
         node = graph.nodes[identity]
-        if node.local_paths and (paper := self.client.store.library.get(node.local_paths[0])):
-            refs, checked = (
-                self.index.bibliography(pdf_identity(paper)) if not refs else (refs, checked)
-            )
         try:
-            self.add_references(identity, refs, MAX_PAPERS)
+            if node.local_paths and (paper := self.client.store.library.get(node.local_paths[0])):
+                pdf_refs, pdf_checked = self.index.bibliography(pdf_identity(paper))
+                if not pdf_checked:
+                    for _, result, _ in self.run_jobs(
+                        [(identity, lambda deadline: self.local_seed(paper, deadline))],
+                        "Reading the selected PDF bibliography…",
+                    ):
+                        pdf_refs = result or pdf_refs
+                self.add_references(identity, pdf_refs)
+                checked = checked or (time() if pdf_refs else pdf_checked)
+            self.add_references(identity, refs)
             message = "Fetching references for the selected paper…"
             self.publish(message, force=True)
             if not checked or time() - checked >= REFRESH_SECONDS:
-                node = graph.nodes[identity]
+                node = self.graph.nodes[identity]
                 self.graph.nodes[identity] = replace(node, references_status="Checking references…")
                 self.publish(message, force=True)
                 for key, item, error in self.run_jobs(
                     [(identity, lambda deadline: self.fetch(node, deadline, "references"))], message
                 ):
-                    self.apply_lookup(key, item, error, MAX_PAPERS)
-            elif not refs:
+                    self.apply_lookup(key, item, error)
+                    if item:
+                        target = self.canonical(key)
+                        self.expand_level(
+                            [child for parent, child in self.graph.edges if parent == target],
+                            follow=False,
+                        )
+            elif not any(parent == identity for parent, _ in self.graph.edges):
                 self.graph.nodes[identity] = replace(
                     self.graph.nodes[identity], references_status="No references found"
                 )
@@ -522,8 +520,8 @@ class CitationExplorer:
         if not item:
             return (
                 None,
-                "Match uncertain"
-                if node.citation and not node.doi
+                "No online match found"
+                if node.citation and not (node.doi or node.openalex_id)
                 else "Paper details unavailable",
             )
         paper = parse_work(item)
@@ -559,8 +557,4 @@ class CitationExplorer:
             or "unavailable" in p.references_status.lower()
             for p in self.graph.nodes.values()
         )
-        if self.graph.truncated:
-            self.graph.warn(
-                "Map limit reached. Showing up to 200 papers and 50 references per paper."
-            )
         return self.graph

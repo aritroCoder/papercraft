@@ -13,7 +13,8 @@ END = re.compile(
     r"(?im)^[ \t]*(?:appendix|supplementary (?:material|information)|acknowledg(?:e)?ments)"
     r"(?:[ \t]+[A-Z0-9]+)?[ \t]*$"
 )
-NUMBER = re.compile(r"(?m)^[ \t]*(?:\[(\d{1,3})\]|(\d{1,3})[.)])\s+")
+NUMBER = re.compile(r"(?m)^[ \t]*(?:\[(\d{1,4})\]|(\d{1,4})[.)])\s+")
+QUOTED_TITLE = re.compile(r'(?:^|[ ,.;])(?:"([^"]{8,})"|“([^”]{8,})”)')
 YEAR = re.compile(r"\b(?:18|19|20)\d{2}(?=[a-z]?\b)", re.I)
 AUTHOR_YEAR = re.compile(
     r"(?m)^(?=[^\n]{0,180}\b(?:18|19|20)\d{2}\b)[^\W\d_][^\n]{0,80}?"
@@ -64,12 +65,14 @@ def bibliography_entries(text):
         if len(text.split()) < 4 or (not numbered and not year and not dois) or len(entry) > 4000:
             continue
         reference = {"unstructured": text, "_pdf": True}
+        if quoted := QUOTED_TITLE.search(text):
+            reference["article-title"] = (quoted[1] or quoted[2]).strip()
         if len(dois) == 1:
             reference["DOI"] = dois[0]
         if year:
             reference["year"] = year[0]
         result.append(reference)
-    return result[:200]
+    return result
 
 
 def read_bibliography(path, stopped):
@@ -84,7 +87,7 @@ def read_bibliography(path, stopped):
             if reader.is_encrypted and not reader.decrypt(""):
                 return []
             count = len(reader.pages)
-            for index in range(count - 1, max(-1, count - 17), -1):
+            for index in range(count - 1, max(-1, count - 65), -1):
                 if stopped():
                     return []
                 page = reader.pages[index]

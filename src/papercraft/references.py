@@ -192,12 +192,23 @@ class ReferenceStore:
             )
 
     def reference_doi(self, identity):
+        return self.reference_dois([identity]).get(identity, "")
+
+    def reference_dois(self, identities):
+        identities = list(dict.fromkeys(identities))
+        if not identities:
+            return {}
         with self.library.connect() as db:
-            row = db.execute(
-                "SELECT doi FROM reference_overrides WHERE entry=?",
-                (identity,),
-            ).fetchone()
-        return row["doi"] if row else ""
+            result = {}
+            for offset in range(0, len(identities), 500):
+                batch = identities[offset : offset + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                rows = db.execute(
+                    f"SELECT entry, doi FROM reference_overrides WHERE entry IN ({placeholders})",
+                    batch,
+                )
+                result.update((row["entry"], row["doi"]) for row in rows)
+        return result
 
     def link_reference(self, identity, doi):
         with self.library.connect() as db:
@@ -1170,6 +1181,16 @@ def parse_work(item: dict) -> ReferencePaper:
     )
 
 
+def reference_title_missing(paper):
+    return paper.title in {
+        "",
+        paper.doi,
+        paper.openalex_id,
+        "Unresolved reference",
+        "Reference details unavailable",
+    }
+
+
 def reference_stub(item, parent, index):
     doi = ""
     if item.get("DOI"):
@@ -1185,15 +1206,30 @@ def reference_stub(item, parent, index):
             f"{parent}:{index}:{json.dumps(item, sort_keys=True)}".encode()
         ).hexdigest()[:24]
     )
-    title = item.get("article-title") or item.get("unstructured") or doi or "Unresolved reference"
+    identifier = openalex_id(item.get("_openalex_id"))
+    authors = plain(item.get("author") or "")
+    year = str(item.get("year") or "")
+    venue = plain(item.get("journal-title") or item.get("conference-name") or "")[:1000]
+    citation = plain(item.get("unstructured") or "")
+    structured_label = " · ".join(filter(None, (authors, year, venue)))
+    title = (
+        plain(item.get("article-title") or "")
+        or citation
+        or structured_label
+        or doi
+        or identifier
+        or "Reference details unavailable"
+    )
     return ReferencePaper(
         identity,
-        plain(title)[:1000],
-        plain(item.get("author") or ""),
-        str(item.get("year") or ""),
+        title[:1000],
+        authors,
+        year,
         doi=doi,
-        detail="" if doi else "Looking for a DOI automatically…",
-        venue=plain(item.get("journal-title") or item.get("conference-name") or "")[:1000],
+        detail="" if doi or identifier else "Looking for a DOI automatically…",
+        venue=venue,
+        citation=citation,
+        openalex_id=identifier,
     )
 
 

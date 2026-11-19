@@ -171,3 +171,69 @@ def test_paced_providers_time_out_without_discarding_pdf_relationships(library, 
     assert graph.parents("doi:" + CHILD) == ["local:" + papers[0].path]
     assert graph.nodes["doi:" + CHILD].lookup_status == "Lookup timed out"
     assert not graph.nodes["doi:" + CHILD].needs_doi
+
+
+def test_large_pdf_bibliography_is_searchable_offline_and_restores_from_disk(
+    qtbot, library, tmp_path
+):
+    folder = tmp_path / "long-bibliography"
+    folder.mkdir()
+    path = folder / "seed.pdf"
+    pdf = Canvas(str(path))
+    pdf.setTitle(TITLE)
+    pdf.drawString(40, 760, TITLE)
+    pdf.showPage()
+    for first in range(1, 237, 45):
+        text = pdf.beginText(40, 760)
+        if first == 1:
+            text.textLine("References")
+        for i in range(first, min(first + 45, 237)):
+            title = "The last cited study" if i == 236 else f"Study number {i:03}"
+            text.textLine(f'[{i}] Lee, K. 2025. "{title}". Journal of Examples.')
+        pdf.drawText(text)
+        pdf.showPage()
+    pdf.save()
+    index_folder(library, folder)
+    papers = library.papers(str(folder))
+
+    def offline(request):
+        raise httpx.ConnectError("Offline", request=request)
+
+    panel = ExplorePanel(library)
+    qtbot.addWidget(panel)
+    panel.client_factory = lambda store, cancel: resolver(store, cancel, offline)
+    panel.set_library(str(folder), papers)
+    panel.depth.setCurrentIndex(0)
+    panel.show()
+    panel.build_button.click()
+    qtbot.waitUntil(lambda: panel.job is None, timeout=15000)
+    assert len(panel.graph.edges) == 236
+    assert not panel.graph.truncated
+    assert panel.view.columns[1].heading.text() == "DIRECT REFERENCES · 1–30 of 236"
+    column = panel.view.columns[1]
+    assert len(column.cards) == 30
+    column.next_page.click()
+    assert column.heading.text() == "DIRECT REFERENCES · 31–60 of 236"
+    assert len(column.cards) == 30
+    panel.search.setText("last cited study")
+    (card,) = column.cards.values()
+    card.click()
+    assert panel.paper_title.text() == "The last cited study"
+    assert "[236]" not in panel.citation_text.text()  # The numbering is a list marker.
+    assert (
+        'Lee, K. 2025. "The last cited study". Journal of Examples.' in panel.citation_text.text()
+    )
+    qtbot.waitUntil(lambda: panel.detail_job is None, timeout=5000)
+    restored = panel.store.maps.load(str(folder), panel.seeds, 1)
+    assert restored is not None and len(restored.graph.edges) == 236
+
+
+def test_reference_labels_use_bibliography_or_identifier_when_metadata_is_incomplete():
+    from papercraft.references import reference_stub
+
+    citation = "Lee, K. 2025. A useful paper. Journal of Examples."
+    stub = reference_stub({"unstructured": citation}, "seed", 0)
+    assert stub.title == stub.citation == citation
+    assert reference_stub({"_openalex_id": "W123"}, "seed", 0).title == "W123"
+    structured = {"author": "Lee, K.", "year": "2025", "journal-title": "Journal of Examples"}
+    assert reference_stub(structured, "seed", 0).title == "Lee, K. · 2025 · Journal of Examples"

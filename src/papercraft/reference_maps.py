@@ -65,7 +65,8 @@ class MapStore:
                 ON CONFLICT(root,configuration) DO UPDATE SET
                     payload=excluded.payload,saved=excluded.saved,used=excluded.used,
                     complete=excluded.complete
-                WHERE excluded.complete OR NOT reference_maps.complete""",
+                WHERE excluded.complete OR NOT reference_maps.complete
+                    OR json_extract(reference_maps.payload, '$.graph.truncated') = 1""",
                 (folder_key(root), key, json.dumps(payload), now, now, int(graph.complete)),
             )
             return db.execute("SELECT changes()").fetchone()[0] > 0
@@ -121,7 +122,7 @@ class MapStore:
                 if payload["version"] != 1:
                     continue
                 data = payload["graph"]
-                if not 1 <= data["depth"] <= 4 or len(data["nodes"]) > 200:
+                if not 1 <= data["depth"] <= 4:
                     continue
                 nodes = {}
                 for key, value in data["nodes"].items():
@@ -142,7 +143,12 @@ class MapStore:
                     nodes,
                     edges,
                     levels,
-                    data["warnings"],
+                    [
+                        "Rebuild this saved map to include references beyond its old limits."
+                        if warning.startswith("Map limit reached.")
+                        else warning
+                        for warning in data["warnings"]
+                    ],
                     data["depth"],
                     data["complete"],
                     data["truncated"],

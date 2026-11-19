@@ -1,6 +1,7 @@
 """Native Shared roots workspace: citation graph, paper preview, and folder imports."""
 
 from datetime import datetime
+from math import ceil
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -24,8 +25,10 @@ from papercraft.citation_explore import CitationExplorer
 from papercraft.citation_index import CitationIndex
 from papercraft.enrichment import save_discovered_metadata
 from papercraft.icons import icon
+from papercraft.metadata_limits import SHARED_SCHEDULER
 from papercraft.paper_import import import_seed
 from papercraft.paper_preview import PaperPreview
+from papercraft.reference_filters import incoming_counts, matches_query
 from papercraft.reference_maps import library_fingerprint
 from papercraft.reference_view import ReferenceView
 from papercraft.references import (
@@ -37,6 +40,7 @@ from papercraft.references import (
     ReferenceStore,
     build_graph,
     normalize_doi,
+    reference_title_missing,
 )
 from papercraft.rich_text import ChatText
 from papercraft.themes import THEMES
@@ -111,6 +115,8 @@ class ExplorePanel(QWidget):
         self.activity_timer = QTimer(self)
         self.activity_timer.setInterval(1000)
         self.activity_timer.timeout.connect(self.update_activity)
+        self.cooldown_timer = QTimer(self, interval=1000)
+        self.cooldown_timer.timeout.connect(self.update_cooldown)
         self.dismissed_notices = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
@@ -169,6 +175,9 @@ class ExplorePanel(QWidget):
         activity_layout.addWidget(self.activity_progress)
         self.activity.hide()
         layout.addWidget(self.activity)
+        self.cooldown = text_label("", "exploreMuted")
+        self.cooldown.hide()
+        layout.addWidget(self.cooldown)
         self.notice_banner = QWidget(objectName="exploreNoticeBanner")
         notice_row = QHBoxLayout(self.notice_banner)
         notice_row.setContentsMargins(10, 8, 8, 8)
@@ -260,6 +269,19 @@ class ExplorePanel(QWidget):
         self.activity_label.setText(self.status)
         elapsed = int(monotonic() - self.started_at) if self.started_at is not None else 0
         self.elapsed_label.setText(f"{elapsed // 60}:{elapsed % 60:02d} elapsed")
+        self.update_cooldown()
+
+    def update_cooldown(self):
+        seconds = max(0, ceil(SHARED_SCHEDULER.next_rate_limit_expiry() - monotonic()))
+        self.cooldown.setVisible(bool(seconds))
+        if seconds:
+            self.cooldown.setText(
+                f"Some metadata sources are rate limited · next source available in {seconds}s"
+            )
+            if not self.cooldown_timer.isActive():
+                self.cooldown_timer.start()
+        else:
+            self.cooldown_timer.stop()
 
     def show_notice(self, text, *, force=False):
         if force:
@@ -371,7 +393,7 @@ class ExplorePanel(QWidget):
     def build_map(self, *, rebuild=False, fresh=False):
         if self.job or self.indexing or not self.seeds:
             return
-        if not rebuild and self.restore_map():
+        if not rebuild and self.restore_map() and not self.graph.truncated:
             return
         papers = [p for p in self.papers if p.path in self.seeds]
         depth = self.depth.currentIndex() + 1
@@ -470,6 +492,7 @@ class ExplorePanel(QWidget):
                 if key != identity:
                     self.detail_lookup.pop(identity, None)
                 self.update_details()
+                self.update_cooldown()
             self.idle.emit()
 
         task.signals.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
@@ -608,8 +631,15 @@ class ExplorePanel(QWidget):
                     else None
                 ),
             )
-        shared = sum(len(graph.parents(identity)) > 1 for identity in graph.nodes)
-        self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
+        shared = sum(count > 1 for count in incoming_counts(graph).values())
+        if graph.interactive:
+            references = [paper for paper in graph.nodes.values() if graph.levels[paper.id]]
+            matched = sum(bool(paper.source) for paper in references)
+            self.summary.setText(
+                f"{len(references)} references · {matched} matched online · {shared} shared"
+            )
+        else:
+            self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
         self.show_notice("\n".join(graph.warnings))
         self.filter_papers()
         self.update_details()
@@ -617,12 +647,8 @@ class ExplorePanel(QWidget):
 
     def filter_papers(self):
         query = self.search.text().casefold().strip()
-        matches = 0
-        for identity, paper in self.graph.nodes.items():
-            match = query in f"{paper.title} {paper.authors} {paper.year} {paper.venue}".casefold()
-            if identity in self.view.nodes:
-                self.view.nodes[identity].set_match(match)
-            matches += int(match)
+        self.view.set_query(query)
+        matches = sum(matches_query(paper, query) for paper in self.graph.nodes.values())
         self.search.setToolTip(
             f"{matches} matching papers" if query else "Find a paper in this map"
         )
@@ -711,7 +737,8 @@ class ExplorePanel(QWidget):
         )
         detail, status = self.detail_lookup.get(paper.id, (None, ""))
         if detail:
-            self.paper_title.setText(detail.title)
+            if not reference_title_missing(detail):
+                self.paper_title.setText(detail.title)
             self.metadata.setText(
                 "\n".join(
                     filter(
@@ -742,7 +769,7 @@ class ExplorePanel(QWidget):
                 "Lookup timed out",
                 "Metadata lookup unavailable",
                 "Paper details unavailable",
-                "Match uncertain",
+                "No online match found",
             }
         )
         if self.abstract.text() != abstract:
@@ -759,7 +786,7 @@ class ExplorePanel(QWidget):
             "\n".join(filter(None, [paper.lookup_status, paper.references_status, paper.detail]))
         )
         if paper.citation:
-            self.citation_text.setText("Citation from the PDF\n" + paper.citation)
+            self.citation_text.setText("Bibliography entry\n" + paper.citation)
         self.add_button.setText("In your folder" if paper.local_paths else "Add as seed")
         self.preview_button.setText("Preview in Reading" if paper.local_paths else "Preview")
         self.import_hint.setText(
