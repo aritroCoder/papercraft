@@ -423,3 +423,204 @@ def test_freehand_highlighter_clips_and_saves(qtbot, make_pdf, tmp_path):
     assert [n for p in restored.paths[0] for n in p] == pytest.approx(
         [n for p in mark.paths[0] for n in p], abs=1e-5
     )
+
+
+def test_tablet_captures_dots_and_interrupted_strokes_without_duplicate_mouse(
+    qtbot, make_pdf, tmp_path
+):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QPointingDevice, QTabletEvent
+    from PySide6.QtWidgets import QApplication
+
+    reader, _ = open_reader(qtbot, make_pdf, tmp_path)
+    view = reader.view
+    view.set_tool("pen")
+    viewport = view.viewport()
+    rect, scale = view.viewport_page(0)
+    device = QPointingDevice(
+        "test pen",
+        42,
+        QPointingDevice.DeviceType.Stylus,
+        QPointingDevice.PointerType.Pen,
+        QPointingDevice.Capability.Position | QPointingDevice.Capability.Pressure,
+        1,
+        1,
+    )
+    left = Qt.MouseButton.LeftButton
+    no_button = Qt.MouseButton.NoButton
+
+    def send(kind, x, y, button, buttons):
+        pos = rect.topLeft() + QPointF(x, y) * scale
+        event = QTabletEvent(
+            kind,
+            device,
+            pos,
+            viewport.mapToGlobal(pos),
+            float(bool(buttons)),
+            0,
+            0,
+            0,
+            0,
+            0,
+            Qt.KeyboardModifier.NoModifier,
+            button,
+            buttons,
+        )
+        QApplication.sendEvent(viewport, event)
+        assert event.isAccepted()
+        return pos
+
+    dot = send(QEvent.Type.TabletPress, 80.25, 88.75, left, left)
+    qtbot.mouseClick(viewport, left, pos=dot.toPoint())
+    send(QEvent.Type.TabletRelease, 80.25, 88.75, left, no_button)
+    assert len(view.annotations) == 1
+    assert len(view.annotations[0].paths[0]) == 1
+    assert view.annotations[0].paths[0][0] == pytest.approx((80.25, 88.75))
+
+    send(QEvent.Type.TabletPress, 95, 90, left, left)
+    send(QEvent.Type.TabletMove, 97, 95, no_button, left)
+    QApplication.sendEvent(view, QEvent(QEvent.Type.FocusOut))
+    send(QEvent.Type.TabletRelease, 97, 95, left, no_button)
+    assert len(view.annotations) == 2
+    assert view.annotations[1].paths[0][-1] == pytest.approx((97, 95))
+    assert view.stroke is None
+
+
+@pytest.mark.parametrize("corner", ["topLeft", "topRight", "bottomLeft", "bottomRight"])
+def test_corner_grace_area_preserves_ink_and_joins_undo_and_recovery(
+    corner, qtbot, make_pdf, tmp_path, monkeypatch
+):
+    reader, path = open_reader(qtbot, make_pdf, tmp_path)
+    view = reader.view
+    view.set_tool("pen")
+    view.setZoomMode(view.ZoomMode.FitInView)
+    snapshot = reader.annotation_document
+    original_box = snapshot.geometries[0].crop
+    qtbot.waitUntil(lambda: view.viewport_page(0) is not None)
+    rect, scale = view.viewport_page(0)
+    edge = getattr(rect, corner)()
+    x_sign = -1 if "Left" in corner else 1
+    y_sign = -1 if corner.startswith("top") else 1
+    outward = QPointF(x_sign, y_sign)
+    start = (edge - outward * 6).toPoint()
+    outside = (edge + outward * 12).toPoint()
+    assert view.viewport().rect().contains(outside)
+    viewport = view.viewport()
+    qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=start)
+    assert not view.page_boxes
+    view.undo()
+    qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseMove(viewport, outside)
+    assert view.stroke is not None
+    assert view.viewport_page(0)[0] == rect
+    qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=outside)
+
+    marks, boxes = list(view.annotations), dict(view.page_boxes)
+    box = boxes[0]
+    assert (box[2] - box[0]) > (original_box[2] - original_box[0])
+    assert (box[3] - box[1]) > (original_box[3] - original_box[1])
+    assert snapshot.geometries[0].pdf(marks[0].paths[0][-1]) == pytest.approx(
+        snapshot.geometries[0].pdf(
+            ((outside.x() - rect.x()) / scale, (outside.y() - rect.y()) / scale)
+        )
+    )
+    view.undo()
+    assert not view.annotations and not view.page_boxes and not view.dirty
+    view.redo()
+    assert view.annotations == marks and view.page_boxes == boxes and view.dirty
+    reader.save_recovery()
+    assert reader.drafts.load_state(snapshot) == (marks, boxes)
+    reader.close_document(force=True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    assert reader.open(str(path))
+    assert view.annotations == marks and view.page_boxes == boxes
+    with qtbot.waitSignal(reader.save_finished):
+        reader.save_annotations()
+    assert not view.dirty
+    saved = AnnotationDocument.load(path)
+    assert saved.geometries[0].crop == pytest.approx(box)
+    assert saved.geometries[1:] == snapshot.geometries[1:]
+    assert saved.geometries[0].pdf(saved.marks[0].paths[0][-1]) == pytest.approx(
+        snapshot.geometries[0].pdf(marks[0].paths[0][-1])
+    )
+    with qtbot.waitSignal(reader.save_finished):
+        reader.save_annotations()
+    assert AnnotationDocument.load(path).geometries == saved.geometries
+
+
+def test_expanding_rotated_pdf_keeps_previously_cropped_content_hidden(tmp_path):
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "cropped.pdf"
+    canvas = Canvas(str(path), pagesize=(200, 200))
+    canvas.setFillColorRGB(1, 0, 0)
+    canvas.rect(0, 0, 60, 200, fill=1, stroke=0)
+    canvas.setFillColorRGB(0, 0, 0)
+    canvas.drawString(80, 100, "Original selectable text")
+    canvas.save()
+    writer = PdfWriter(clone_from=path)
+    writer.pages[0].cropbox = RectangleObject((60, 30, 180, 170))
+    writer.pages[0].rotate(90)
+    writer.add_uri(0, "https://example.com/", (80, 90, 120, 110))
+    writer.write(path)
+    document = AnnotationDocument.load(path)
+    bounds = {0: (-20, 30, 180, 170)}
+    mark = Annotation.create(0, "ink", "#3569ce", paths=(((50, -15), (90, -20)),))
+    output = document.save([mark], page_boxes=bounds)
+    page = PdfReader(path).pages[0]
+    assert tuple(page.cropbox) == bounds[0]
+    assert tuple(page.mediabox) == (-20, 0, 200, 200)
+    assert "Original selectable text" in page.extract_text()
+    assert tuple(page["/Annots"][0].get_object()["/Rect"]) == (80, 90, 120, 110)
+    with pdfium.PdfDocument(output) as pdf:
+        image = pdf[0].render(draw_annots=False).to_pil()
+        assert image.getpixel((50, 20)) == (255, 255, 255)
+    assert rendered_difference(output) is not None
+
+
+def test_undo_page_growth_during_save_recovers_original_bounds(
+    qtbot, make_pdf, tmp_path, monkeypatch
+):
+    import threading
+
+    reader, path = open_reader(qtbot, make_pdf, tmp_path)
+    view = reader.view
+    snapshot = reader.annotation_document
+    original = snapshot.geometries[0].crop
+    x1, y1, x2, y2 = original
+    boxes = {0: (x1 - 40, y1, x2, y2)}
+    mark = Annotation.create(0, "ink", "#3569ce", paths=(((-20, 80), (-15, 85)),))
+    view.commit_annotations([mark], boxes)
+    started, proceed = threading.Event(), threading.Event()
+    save = snapshot.save
+
+    def delayed(*args):
+        started.set()
+        assert proceed.wait(5)
+        return save(*args)
+
+    monkeypatch.setattr(snapshot, "save", delayed)
+    reader.save_annotations()
+    qtbot.waitUntil(started.is_set)
+    view.undo()
+    with qtbot.waitSignal(reader.save_finished):
+        proceed.set()
+    assert view.dirty
+    assert reader.annotation_document.geometries[0].crop == boxes[0]
+    assert reader.drafts.load_state(reader.annotation_document) == ([], {0: original})
+
+    copy = tmp_path / "copy.pdf"
+    with qtbot.waitSignal(reader.save_finished):
+        reader.save_annotations(target=copy)
+    page = PdfReader(copy).pages[0]
+    assert tuple(page.cropbox) == original
+    assert tuple(page.mediabox) == original
+    assert view.dirty
+    assert AnnotationDocument.load(path).marks
+    with qtbot.waitSignal(reader.save_finished):
+        reader.save_annotations()
+    assert not view.dirty
+    assert AnnotationDocument.load(path).geometries == snapshot.geometries
+    assert reader.open(str(path))
+    assert not view.annotations and not view.dirty

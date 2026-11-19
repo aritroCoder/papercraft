@@ -1,5 +1,6 @@
 """Native PDF viewer with document search, navigation, zoom, and password handling."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from papercraft.annotation_controls import AnnotationToolbar
-from papercraft.annotations import AnnotationDocument, DraftStore
+from papercraft.annotations import AnnotationDocument, DraftStore, rebase_marks
 from papercraft.icons import icon
 from papercraft.pdf_selection import SelectablePdfView
 from papercraft.widgets import ComboBox as QComboBox
@@ -45,20 +46,21 @@ class SaveSignals(QObject):
 
 
 class AnnotationSave(QRunnable):
-    def __init__(self, document, marks, target):
+    def __init__(self, document, marks, target, page_boxes):
         super().__init__()
         self.document, self.marks, self.target = document, list(marks), target
+        self.page_boxes = dict(page_boxes)
         self.signals = SaveSignals()
 
     def run(self):
         try:
-            output = self.document.save(self.marks, self.target)
+            output = self.document.save(self.marks, self.target, self.page_boxes)
             updated = (
                 AnnotationDocument(self.target, output)
                 if (self.target == self.document.path)
                 else None
             )
-            self.signals.finished.emit((updated, self.marks, self.target), "")
+            self.signals.finished.emit((updated, self.target), "")
         except Exception as error:
             self.signals.finished.emit(None, str(error))
 
@@ -77,6 +79,9 @@ class Reader(QWidget):
         self.path = ""
         self.start_page = 0
         self.annotation_document = None
+        self.preview_source = None
+        self.rendered_boxes = {}
+        self.reloading_layout = False
         self.buffer = None
         self.job = None
         self.save_error = ""
@@ -259,6 +264,9 @@ class Reader(QWidget):
                 break
         self.document.setPassword(password)
         snapshot = self.annotation_document
+        self.preview_source = snapshot
+        # Keep one coordinate origin for strokes and undo history across saves.
+        self.view.page_geometries = snapshot.geometries if snapshot else ()
         self.view.editable = bool(snapshot and not snapshot.read_only and not self.read_only)
         self.annotation_toolbar.set_editable(self.view.editable)
         self.loading_annotations = True
@@ -292,13 +300,17 @@ class Reader(QWidget):
         self.view.clear_selection()
         self.view.editable = False
         self.annotation_document = None
+        self.preview_source = None
+        self.rendered_boxes = {}
+        self.view.page_geometries = ()
+        self.view.page_offsets = {}
         self.view.set_annotations([])
         self.annotation_toolbar.set_editable(False)
         self.annotation_status.clear()
         self.path = ""
         self.document.close()
         self.document.setPassword("")
-        self.view._layout_key = None
+        self.view.invalidate_layout()
         if self.buffer:
             self.buffer.close()
             self.buffer.deleteLater()
@@ -307,6 +319,10 @@ class Reader(QWidget):
 
     def annotations_changed(self):
         if not self.annotation_document or self.loading_annotations:
+            return
+        if self.rendered_boxes != self.view.page_boxes and not self.refresh_page_layout():
+            if self.view.dirty:
+                self.recovery_timer.start()
             return
         if self.view.dirty:
             self.annotation_status.setText("Unsaved changes")
@@ -322,11 +338,68 @@ class Reader(QWidget):
                         "Saved to PDF · Could not remove old recovery draft"
                     )
 
+    def refresh_page_layout(self):
+        view = self.view
+        try:
+            data = self.preview_source.preview(view.page_boxes)
+        except (ValueError, OSError) as error:
+            self.annotation_status.setText(f"Page preview could not be resized: {error}")
+            return False
+        page = view.pageNavigator().currentPage()
+        zoom = view.zoomFactor()
+        previous = view.viewport_page(page)
+        previous_offset = view.page_offset(page)
+        search = self.search.text()
+        view.clear_selection()
+        self.reloading_layout = True
+        try:
+            self.document.close()
+            self.buffer.close()
+            self.buffer.setData(data)
+            self.buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+            view.page_offsets = {
+                index: QPointF(*geometry.display(replace(geometry, crop=box).pdf((0, 0))))
+                for index, box in view.page_boxes.items()
+                for geometry in (view.page_geometries[index],)
+            }
+            self.document.load(self.buffer)
+            self.rendered_boxes = view.page_boxes
+            view.pageNavigator().jump(page, QPointF(), zoom)
+            current = view.viewport_page(page)
+            if previous and current:
+                old_rect, old_scale = previous
+                new_rect, new_scale = current
+                # Keep the document point near the viewport center in place as
+                # the fit zoom and the page's top-left position change.
+                center = QPointF(view.viewport().rect().center())
+                anchor = previous_offset + (center - old_rect.topLeft()) / old_scale
+                displacement = new_rect.topLeft() + (anchor - view.page_offset(page)) * new_scale
+                for bar, delta in (
+                    (view.horizontalScrollBar(), displacement.x() - center.x()),
+                    (view.verticalScrollBar(), displacement.y() - center.y()),
+                ):
+                    bar.setValue(bar.value() + round(delta))
+        finally:
+            self.reloading_layout = False
+        if search:
+            self.search_model.setSearchString("")
+            self.search_model.setSearchString(search)
+        return True
+
+    def edits_for_current_file(self):
+        geometries = self.annotation_document.geometries
+        basis = self.view.page_geometries
+        marks = rebase_marks(self.view.annotations, basis, geometries)
+        pages = self.view.page_boxes.keys() | self.view.saved_page_boxes.keys()
+        boxes = {page: self.view.page_boxes.get(page, basis[page].crop) for page in pages}
+        return marks, {page: box for page, box in boxes.items() if box != geometries[page].crop}
+
     def save_recovery(self):
         if not self.drafts or not self.annotation_document or not self.view.dirty:
             return
         try:
-            self.drafts.save(self.annotation_document, self.view.annotations)
+            marks, boxes = self.edits_for_current_file()
+            self.drafts.save(self.annotation_document, marks, boxes)
             if not self.job:
                 self.annotation_status.setText("Unsaved changes · Recovery saved locally")
         except (OSError, ValueError) as error:
@@ -336,7 +409,7 @@ class Reader(QWidget):
         if not self.drafts or not self.view.editable:
             return
         try:
-            draft = self.drafts.load(self.annotation_document)
+            draft = self.drafts.load_state(self.annotation_document)
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.annotation_status.setText(str(error))
             return
@@ -352,7 +425,7 @@ class Reader(QWidget):
             QMessageBox.StandardButton.Yes,
         )
         if answer == QMessageBox.StandardButton.Yes:
-            self.view.commit_annotations(draft)
+            self.view.commit_annotations(*draft)
         elif answer == QMessageBox.StandardButton.No:
             try:
                 self.drafts.discard(self.annotation_document)
@@ -365,6 +438,7 @@ class Reader(QWidget):
         if self.job:
             self.annotation_status.setText("Saving annotations… Wait before leaving this paper.")
             return False
+        self.view.finish_stroke()
         if not self.view.dirty:
             return True
         self.save_recovery()
@@ -386,7 +460,6 @@ class Reader(QWidget):
                 except OSError as error:
                     self.annotation_status.setText(f"Could not discard recovery draft: {error}")
                     return False
-            self.view.set_annotations(self.annotation_document.marks)
             return True
         return False
 
@@ -412,7 +485,10 @@ class Reader(QWidget):
         self.save_recovery()
         target = str(Path(target or self.path).resolve())
         self.save_error = ""
-        self.job = AnnotationSave(self.annotation_document, self.view.annotations, target)
+        self.saving_annotations = self.view.annotations
+        self.saving_page_boxes = self.view.page_boxes
+        marks, boxes = self.edits_for_current_file()
+        self.job = AnnotationSave(self.annotation_document, marks, target, boxes)
         self.job.signals.finished.connect(self.annotation_save_completed)
         self.annotation_toolbar.save.setEnabled(False)
         self.annotation_status.setText("Saving annotations…")
@@ -436,10 +512,11 @@ class Reader(QWidget):
             self.annotation_status.setText(f"Save failed: {error} · Retry Save or use Save a copy…")
             self.save_finished.emit(False)
             return
-        updated, marks, target = result
+        updated, target = result
         if updated:
             self.annotation_document = updated
-            self.view.saved_annotations = list(marks)
+            self.view.saved_annotations = self.saving_annotations
+            self.view.saved_page_boxes = self.saving_page_boxes
             self.annotations_changed()
             if self.view.dirty:
                 self.save_recovery()
@@ -451,6 +528,8 @@ class Reader(QWidget):
         self.save_finished.emit(True)
 
     def document_status(self, status):
+        if self.reloading_layout:
+            return
         ready = status == QPdfDocument.Status.Ready
         self.view.setEnabled(ready)
         self.page.setEnabled(ready)
@@ -483,7 +562,11 @@ class Reader(QWidget):
         self.page.blockSignals(False)
         self.previous.setEnabled(page > 0)
         self.next.setEnabled(page < self.document.pageCount() - 1)
-        if self.path and self.document.status() == QPdfDocument.Status.Ready:
+        if (
+            self.path
+            and not self.reloading_layout
+            and self.document.status() == QPdfDocument.Status.Ready
+        ):
             self.page_changed.emit(self.path, page)
 
     def set_zoom(self, value: str):

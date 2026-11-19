@@ -1,12 +1,59 @@
 """Text selection over Qt's native PDF renderer, in PDF point coordinates."""
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSizeF, Qt, Signal
+from dataclasses import dataclass, field
+from math import hypot
+
+from PySide6.QtCore import QEvent, QMargins, QPointF, QRectF, QSize, QSizeF, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import QApplication, QMenu
 
 from papercraft.annotations import Annotation
+
+PEN_GUTTER = 48  # Logical pixels reserved on each side in pen mode.
+EDGE_THRESHOLD = 10
+
+
+@dataclass
+class InkStroke:
+    page: int
+    device: object
+    pen: bool
+    color: str
+    width: float
+    bounds: QRectF
+    preview: QRectF
+    samples: list = field(default_factory=list)
+    points: list = field(default_factory=list)
+    path: QPainterPath = field(default_factory=QPainterPath)
+    reached_limit: bool = False
+
+    def append(self, point):
+        if not self.samples:
+            self.points.append(point)
+            self.path.moveTo(QPointF(*point))
+        elif point == self.samples[-1]:
+            return
+        elif not self.pen:
+            self.add_point(point)
+        elif len(self.samples) == 2:
+            a, b = self.samples
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ex, ey = point[0] - b[0], point[1] - b[1]
+            # Smooth shallow deviations by at most one PDF point, keeping sharp
+            # turns and both ends of the gesture where the nib put them.
+            length = hypot(dx - ex, dy - ey)
+            deviation = min(1, length / 4)
+            if length and dx * ex + dy * ey > 0.5 * hypot(dx, dy) * hypot(ex, ey):
+                b = (b[0] + (ex - dx) * deviation / length, b[1] + (ey - dy) * deviation / length)
+            self.add_point(b)
+        self.samples = [*self.samples[-1:], point]
+
+    def add_point(self, point):
+        if point != self.points[-1]:
+            self.points.append(point)
+            self.path.lineTo(QPointF(*point))
 
 
 class SelectablePdfView(QPdfView):
@@ -28,6 +75,14 @@ class SelectablePdfView(QPdfView):
         self._text_bounds = {}
         self.annotations = []
         self.saved_annotations = []
+        self.page_boxes = {}
+        self.saved_page_boxes = {}
+        self.page_geometries = ()
+        self.page_offsets = {}
+        self._marks_by_page = {}
+        self._mark_shapes = {}
+        self._page_sizes = {}
+        self.documentChanged.connect(self.watch_document)
         self.history = []
         self.future = []
         self.tool = "select"
@@ -42,22 +97,49 @@ class SelectablePdfView(QPdfView):
 
     @property
     def dirty(self):
-        return self.annotations != self.saved_annotations
+        return (
+            self.annotations != self.saved_annotations or self.page_boxes != self.saved_page_boxes
+        )
+
+    def watch_document(self, document):
+        if document:
+            document.statusChanged.connect(self.invalidate_layout)
+
+    def invalidate_layout(self):
+        self._layout_key = None
+        self._page_sizes.clear()
+
+    def update_marks(self):
+        self._marks_by_page = {}
+        self._mark_shapes = {
+            mark.id: self._mark_shapes[mark.id]
+            for mark in self.annotations
+            if mark.id in self._mark_shapes and self._mark_shapes[mark.id][0] is mark
+        }
+        for mark in self.annotations:
+            self._marks_by_page.setdefault(mark.page, []).append(mark)
+        self.annotations_changed.emit()
+        self.viewport().update()
 
     def set_annotations(self, marks):
         self.annotations = list(marks)
         self.saved_annotations = list(marks)
+        self.page_boxes = {}
+        self.saved_page_boxes = {}
         self.history.clear()
         self.future.clear()
         self.stroke = None
-        self.annotations_changed.emit()
-        self.viewport().update()
+        self.update_marks()
 
     def set_tool(self, tool):
         if not self.editable and tool != "select":
             return
         self.stroke = None
         self.clear_selection()
+        if (tool == "pen") != (self.tool == "pen"):
+            margin = PEN_GUTTER + 4 if tool == "pen" else 24
+            self.setDocumentMargins(QMargins(margin, margin, margin, margin))
+            self.setPageSpacing(2 * margin if tool == "pen" else 20)
         self.tool = tool
         self.viewport().setCursor(
             Qt.CursorShape.IBeamCursor
@@ -67,28 +149,32 @@ class SelectablePdfView(QPdfView):
         self.tool_changed.emit(tool)
         self.viewport().update()
 
-    def commit_annotations(self, marks):
-        if marks == self.annotations:
+    def commit_annotations(self, marks, page_boxes=None):
+        boxes = self.page_boxes if page_boxes is None else page_boxes
+        if marks == self.annotations and boxes == self.page_boxes:
             return
-        self.history.append(list(self.annotations))
+        self.history.append((self.annotations, self.page_boxes))
         self.annotations = list(marks)
+        self.page_boxes = boxes
         self.future.clear()
-        self.annotations_changed.emit()
-        self.viewport().update()
+        self.update_marks()
 
     def undo(self):
+        self.finish_stroke()
         if self.history:
-            self.future.append(self.annotations)
-            self.annotations = self.history.pop()
-            self.annotations_changed.emit()
-            self.viewport().update()
+            self.future.append((self.annotations, self.page_boxes))
+            self.annotations, self.page_boxes = self.history.pop()
+            self.update_marks()
 
     def redo(self):
+        self.finish_stroke()
         if self.future:
-            self.history.append(self.annotations)
-            self.annotations = self.future.pop()
-            self.annotations_changed.emit()
-            self.viewport().update()
+            self.history.append((self.annotations, self.page_boxes))
+            self.annotations, self.page_boxes = self.future.pop()
+            self.update_marks()
+
+    def page_offset(self, page):
+        return self.page_offsets.get(page, QPointF())
 
     def highlight_selection(self):
         if not self.editable:
@@ -99,11 +185,12 @@ class SelectablePdfView(QPdfView):
             )
             return
         quads = []
+        offset = self.page_offset(self.selection_page)
         for polygon in self.selection.bounds():
             rect = polygon.boundingRect()
             quads.append(
                 tuple(
-                    (p.x(), p.y())
+                    (p.x() + offset.x(), p.y() + offset.y())
                     for p in (
                         rect.topLeft(),
                         rect.topRight(),
@@ -123,26 +210,135 @@ class SelectablePdfView(QPdfView):
             self.commit_annotations([*self.annotations, mark])
         self.clear_selection()
 
+    def start_stroke(self, position, device):
+        if not self.editable:
+            return
+        if self.stroke:
+            if self.stroke.device != device:
+                return
+            # A new contact can arrive after the platform loses a release event.
+            self.finish_stroke()
+        pen = self.tool == "pen"
+        located = self.locate(position, gutter=PEN_GUTTER if pen and self.page_geometries else 0)
+        if not located:
+            return
+        page, _ = located
+        size = self.document().pagePointSize(page)
+        bounds = QRectF(QPointF(), size)
+        self.setFocus()
+        self.stroke = InkStroke(
+            page,
+            device,
+            pen,
+            self.pen_color if pen else self.highlight_color,
+            self.pen_width if pen else self.highlight_width,
+            bounds,
+            QRectF(bounds),
+        )
+        self.extend_stroke(position)
+
+    def extend_stroke(self, position):
+        stroke = self.stroke
+        if stroke.reached_limit:
+            return
+        geometry = self.viewport_page(stroke.page)
+        if not geometry:
+            self.finish_stroke()
+            return
+        rect, scale = geometry
+        point = (position - rect.topLeft()) / scale
+        bounds = stroke.bounds
+        preview = stroke.preview
+        old_preview = QRectF(preview)
+        if stroke.pen and self.page_geometries:
+            gutter = PEN_GUTTER / scale
+            threshold = EDGE_THRESHOLD / scale + stroke.width / 2
+            if point.x() <= bounds.left() + threshold:
+                preview.setLeft(bounds.left() - gutter)
+            if point.x() >= bounds.right() - threshold:
+                preview.setRight(bounds.right() + gutter)
+            if point.y() <= bounds.top() + threshold:
+                preview.setTop(bounds.top() - gutter)
+            if point.y() >= bounds.bottom() - threshold:
+                preview.setBottom(bounds.bottom() + gutter)
+        old_tail = stroke.samples
+        usable = QRectF(preview)
+        if stroke.pen:
+            # Fit the entire round nib inside the new page at its outer limits.
+            radius = stroke.width / 2
+            if preview.left() < bounds.left():
+                usable.setLeft(preview.left() + radius)
+            if preview.right() > bounds.right():
+                usable.setRight(preview.right() - radius)
+            if preview.top() < bounds.top():
+                usable.setTop(preview.top() + radius)
+            if preview.bottom() > bounds.bottom():
+                usable.setBottom(preview.bottom() - radius)
+        stroke.append(
+            (
+                max(usable.left(), min(point.x(), usable.right())),
+                max(usable.top(), min(point.y(), usable.bottom())),
+            )
+        )
+        if not stroke.pen and not rect.contains(position):
+            self.finish_stroke()
+            return
+        if preview != old_preview:
+            self.viewport().update()
+        else:
+            points = old_tail + stroke.samples
+            radius = stroke.width / 2 + 3 / scale
+            xs, ys = zip(*points, strict=True)
+            dirty = QRectF(
+                QPointF(min(xs) - radius, min(ys) - radius) * scale + rect.topLeft(),
+                QPointF(max(xs) + radius, max(ys) + radius) * scale + rect.topLeft(),
+            )
+            self.viewport().update(dirty.toAlignedRect())
+        stroke.reached_limit = stroke.pen and not preview.contains(point)
+
     def finish_stroke(self):
         if not self.stroke:
             return
-        page, points = self.stroke
-        self.stroke = None
+        stroke, self.stroke = self.stroke, None
+        stroke.add_point(stroke.samples[-1])
+        page = stroke.page
+        offset = self.page_offset(page)
+        points = tuple((x + offset.x(), y + offset.y()) for x, y in stroke.points)
+        boxes = self.page_boxes
+        if stroke.preview != stroke.bounds:
+            xs, ys = zip(*stroke.points, strict=True)
+            radius = stroke.width / 2
+            bounds, preview = stroke.bounds, stroke.preview
+            expanded = QRectF(
+                QPointF(
+                    preview.left() if min(xs) - radius < bounds.left() else bounds.left(),
+                    preview.top() if min(ys) - radius < bounds.top() else bounds.top(),
+                ),
+                QPointF(
+                    preview.right() if max(xs) + radius > bounds.right() else bounds.right(),
+                    preview.bottom() if max(ys) + radius > bounds.bottom() else bounds.bottom(),
+                ),
+            )
+            if expanded != bounds:
+                expanded.translate(offset)
+                box = self.page_geometries[page].pdf_box(expanded.getCoords())
+                boxes = {**boxes, page: box}
         mark = Annotation.create(
             page,
             "ink",
-            self.pen_color if self.tool == "pen" else self.highlight_color,
-            width=self.pen_width if self.tool == "pen" else self.highlight_width,
-            opacity=1 if self.tool == "pen" else 0.35,
-            paths=(tuple(points),),
+            stroke.color,
+            width=stroke.width,
+            opacity=1 if stroke.pen else 0.35,
+            paths=(points,),
         )
-        self.commit_annotations([*self.annotations, mark])
+        self.commit_annotations([*self.annotations, mark], boxes)
 
     def erase_at(self, position):
         located = self.locate(position)
         if not located:
             return
         page, point = located
+        point += self.page_offset(page)
         tolerance = 6 / self.viewport_page(page)[1]
         for mark in reversed(self.annotations):
             if mark.page != page:
@@ -190,10 +386,6 @@ class SelectablePdfView(QPdfView):
         key = (
             id(doc),
             doc.pageCount(),
-            tuple(
-                (doc.pagePointSize(i).width(), doc.pagePointSize(i).height())
-                for i in range(doc.pageCount())
-            ),
             viewport.width(),
             viewport.height(),
             self.zoomMode(),
@@ -204,7 +396,9 @@ class SelectablePdfView(QPdfView):
             margins.bottom(),
             self.pageSpacing(),
             self.pageMode(),
-            self.pageNavigator().currentPage(),
+            self.pageNavigator().currentPage()
+            if self.pageMode() == QPdfView.PageMode.SinglePage
+            else None,
             dpi,
         )
         if key == self._layout_key:
@@ -216,7 +410,9 @@ class SelectablePdfView(QPdfView):
         )
         sizes = {}
         for page in pages:
-            points = doc.pagePointSize(page)
+            if page not in self._page_sizes:
+                self._page_sizes[page] = doc.pagePointSize(page)
+            points = self._page_sizes[page]
             scale = self.zoomFactor()
             if self.zoomMode() == QPdfView.ZoomMode.Custom:
                 size = QSizeF(points * dpi * scale).toSize()
@@ -255,14 +451,19 @@ class SelectablePdfView(QPdfView):
             -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
         ), scale
 
-    def locate(self, position):
+    def locate(self, position, *, gutter=0):
         for page, (rect, scale) in self.page_layout().items():
             rect = rect.translated(
                 -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
             )
-            if rect.contains(position):
+            if rect.adjusted(-gutter, -gutter, gutter, gutter).contains(position):
                 return page, (position - rect.topLeft()) / scale
         return None
+
+    def draws_ink(self):
+        return self.tool == "pen" or (
+            self.tool == "highlight" and self.highlight_mode == "freehand"
+        )
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -270,15 +471,8 @@ class SelectablePdfView(QPdfView):
                 self.erase_at(event.position())
                 event.accept()
                 return
-            if self.tool == "pen" or (
-                self.tool == "highlight" and self.highlight_mode == "freehand"
-            ):
-                located = self.locate(event.position())
-                if located and self.editable:
-                    page, point = located
-                    self.stroke = (page, [(point.x(), point.y())])
-                    self.setFocus()
-                    self.viewport().update()
+            if self.draws_ink():
+                self.start_stroke(event.position(), None)
                 event.accept()
                 return
             self.clear_selection()
@@ -292,16 +486,8 @@ class SelectablePdfView(QPdfView):
 
     def mouseMoveEvent(self, event):
         if self.stroke:
-            page, points = self.stroke
-            rect, scale = self.viewport_page(page)
-            point = (event.position() - rect.topLeft()) / scale
-            size = self.document().pagePointSize(page)
-            points.append(
-                (max(0, min(point.x(), size.width())), max(0, min(point.y(), size.height())))
-            )
-            if not rect.contains(event.position()):
-                self.finish_stroke()
-            self.viewport().update()
+            if self.stroke.device is None:
+                self.extend_stroke(event.position())
             event.accept()
             return
         if self.anchor is not None and event.buttons() & Qt.MouseButton.LeftButton:
@@ -312,8 +498,9 @@ class SelectablePdfView(QPdfView):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.stroke:
-            self.mouseMoveEvent(event)
-            self.finish_stroke()
+            if self.stroke.device is None:
+                self.extend_stroke(event.position())
+                self.finish_stroke()
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton and self.anchor is not None:
@@ -382,15 +569,38 @@ class SelectablePdfView(QPdfView):
         menu.exec(event.globalPos())
 
     def viewportEvent(self, event):
-        if event.type() == QEvent.Type.UngrabMouse and self.stroke:
-            self.stroke = None
-            self.viewport().update()
+        kind = event.type()
+        if (
+            kind
+            in (
+                QEvent.Type.TabletPress,
+                QEvent.Type.TabletMove,
+                QEvent.Type.TabletRelease,
+            )
+            and self.draws_ink()
+        ):
+            device = event.pointingDevice()
+            if kind == QEvent.Type.TabletPress and event.button() == Qt.MouseButton.LeftButton:
+                self.start_stroke(event.position(), device)
+            elif self.stroke and self.stroke.device == device:
+                if kind == QEvent.Type.TabletMove:
+                    if event.buttons() & Qt.MouseButton.LeftButton:
+                        self.extend_stroke(event.position())
+                    else:
+                        self.finish_stroke()
+                elif event.button() == Qt.MouseButton.LeftButton:
+                    self.extend_stroke(event.position())
+                    self.finish_stroke()
+            # Accepting tablet events stops Qt generating duplicate mouse events.
+            event.accept()
+            return True
+        if kind == QEvent.Type.UngrabMouse and self.stroke and self.stroke.device is None:
+            self.finish_stroke()
         return super().viewportEvent(event)
 
     def event(self, event):
         if event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide) and self.stroke:
-            self.stroke = None
-            self.viewport().update()
+            self.finish_stroke()
         if (
             event.type() == QEvent.Type.ShortcutOverride
             and event.key() == Qt.Key.Key_Escape
@@ -429,64 +639,60 @@ class SelectablePdfView(QPdfView):
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self.viewport())
-        marks = list(self.annotations)
-        if self.stroke:
-            page, points = self.stroke
-            marks.append(
-                Annotation.create(
-                    page,
-                    "ink",
-                    self.pen_color if self.tool == "pen" else self.highlight_color,
-                    width=self.pen_width if self.tool == "pen" else self.highlight_width,
-                    opacity=1 if self.tool == "pen" else 0.35,
-                    paths=(tuple(points),),
-                )
-            )
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        visible = {}
-        for page, (rect, scale) in self.page_layout().items():
-            rect = rect.translated(
-                -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
-            )
-            if rect.intersects(QRectF(self.viewport().rect())):
-                visible[page] = (rect, scale)
-        for mark in marks:
-            geometry = visible.get(mark.page)
-            if not geometry:
+        stroke = self.stroke
+        dx, dy = -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+        for page, (geometry, scale) in self.page_layout().items():
+            rect = geometry.translated(dx, dy)
+            active = stroke if stroke and stroke.page == page else None
+            clip = rect
+            if active and active.preview != active.bounds:
+                clip = QRectF(
+                    rect.topLeft() + active.preview.topLeft() * scale,
+                    rect.topLeft() + active.preview.bottomRight() * scale,
+                ).united(rect)
+            if not clip.intersects(QRectF(event.rect())):
                 continue
-            rect, scale = geometry
+            if clip != rect:
+                for strip in (
+                    QRectF(clip.left(), clip.top(), clip.width(), rect.top() - clip.top()),
+                    QRectF(clip.left(), rect.bottom(), clip.width(), clip.bottom() - rect.bottom()),
+                    QRectF(clip.left(), rect.top(), rect.left() - clip.left(), rect.height()),
+                    QRectF(rect.right(), rect.top(), clip.right() - rect.right(), rect.height()),
+                ):
+                    painter.fillRect(strip, Qt.GlobalColor.white)
             painter.save()
             painter.setClipRect(rect)
             painter.translate(rect.topLeft())
             painter.scale(scale, scale)
-            color = QColor(mark.color)
-            color.setAlphaF(mark.opacity)
-            if mark.opacity < 1 or mark.kind == "highlight":
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
-            if mark.kind == "highlight":
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(color)
-                for quad in mark.quads:
-                    painter.drawPolygon(QPolygonF([QPointF(*p) for p in quad]))
-            else:
-                painter.setPen(
-                    QPen(
-                        color,
-                        mark.width,
-                        Qt.PenStyle.SolidLine,
-                        Qt.PenCapStyle.RoundCap,
-                        Qt.PenJoinStyle.RoundJoin,
-                    )
-                )
-                for points in mark.paths:
-                    path = QPainterPath(QPointF(*points[0]))
-                    for point in points[1:]:
-                        path.lineTo(QPointF(*point))
-                    if len(points) == 1:
-                        painter.drawPoint(QPointF(*points[0]))
-                    else:
-                        painter.drawPath(path)
+            offset = self.page_offset(page)
+            painter.translate(-offset)
+            dirty = QRectF(event.rect())
+            dirty = QRectF(
+                (dirty.topLeft() - rect.topLeft()) / scale + offset,
+                (dirty.bottomRight() - rect.topLeft()) / scale + offset,
+            )
+            for mark in self._marks_by_page.get(page, ()):
+                self.paint_mark(painter, mark, dirty)
             painter.restore()
+            if active:
+                painter.save()
+                painter.setClipRect(clip)
+                painter.translate(rect.topLeft())
+                painter.scale(scale, scale)
+                color = QColor(active.color)
+                if not active.pen:
+                    color.setAlphaF(0.35)
+                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+                painter.setPen(self.ink_pen(color, active.width))
+                tip = QPointF(*active.samples[-1])
+                if active.path.elementCount() > 1:
+                    painter.drawPath(active.path)
+                if tip != active.path.currentPosition():
+                    painter.drawLine(active.path.currentPosition(), tip)
+                elif active.path.elementCount() == 1:
+                    painter.drawPoint(tip)
+                painter.restore()
         if self.selected_text():
             geometry = self.viewport_page(self.selection_page)
             if geometry:
@@ -499,3 +705,43 @@ class SelectablePdfView(QPdfView):
                 for polygon in self.selection.bounds():
                     painter.drawPolygon(transform.map(polygon))
         painter.end()
+
+    def paint_mark(self, painter, mark, dirty):
+        if mark.id not in self._mark_shapes:
+            if mark.kind == "highlight":
+                shapes = [QPolygonF([QPointF(*p) for p in quad]) for quad in mark.quads]
+            else:
+                shapes = []
+                for points in mark.paths:
+                    path = QPainterPath(QPointF(*points[0]))
+                    for point in points[1:]:
+                        path.lineTo(QPointF(*point))
+                    shapes.append(path)
+            self._mark_shapes[mark.id] = (mark, [(shape, shape.boundingRect()) for shape in shapes])
+        painter.save()
+        color = QColor(mark.color)
+        color.setAlphaF(mark.opacity)
+        if mark.opacity < 1 or mark.kind == "highlight":
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+        if mark.kind == "highlight":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+        else:
+            painter.setPen(self.ink_pen(color, mark.width))
+        padding = mark.width / 2 + 1
+        for shape, bounds in self._mark_shapes[mark.id][1]:
+            if not dirty.intersects(bounds.adjusted(-padding, -padding, padding, padding)):
+                continue
+            if mark.kind == "highlight":
+                painter.drawPolygon(shape)
+            elif shape.elementCount() == 1:
+                painter.drawPoint(shape.currentPosition())
+            else:
+                painter.drawPath(shape)
+        painter.restore()
+
+    @staticmethod
+    def ink_pen(color, width):
+        return QPen(
+            color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin
+        )
