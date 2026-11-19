@@ -10,7 +10,7 @@ import json
 import math
 import os
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,10 +22,12 @@ from pypdf.generic import (
     FloatObject,
     NameObject,
     NumberObject,
+    RectangleObject,
     TextStringObject,
 )
 
 Point = tuple[float, float]
+PageBox = tuple[float, float, float, float]
 
 
 def digest(data: bytes) -> str:
@@ -50,7 +52,7 @@ class Annotation:
 
 @dataclass(frozen=True)
 class PageGeometry:
-    crop: tuple[float, float, float, float]
+    crop: PageBox
     rotation: int
 
     def display(self, point):
@@ -72,6 +74,31 @@ class PageGeometry:
             180: (right - x, bottom + y),
             270: (right - y, top - x),
         }[self.rotation]
+
+    def pdf_box(self, bounds: PageBox) -> PageBox:
+        left, top, right, bottom = bounds
+        x1, y1 = self.pdf((left, top))
+        x2, y2 = self.pdf((right, bottom))
+        return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
+def rebase_marks(marks, source, destination):
+    """Express marks in a different crop box without moving their PDF coordinates."""
+    offsets = {}
+
+    def shift(groups, dx, dy):
+        return tuple(tuple((x + dx, y + dy) for x, y in group) for group in groups)
+
+    result = []
+    for mark in marks:
+        page = mark.page
+        if page not in offsets:
+            offsets[page] = destination[page].display(source[page].pdf((0, 0)))
+        dx, dy = offsets[page]
+        if dx or dy:
+            mark = replace(mark, paths=shift(mark.paths, dx, dy), quads=shift(mark.quads, dx, dy))
+        result.append(mark)
+    return result
 
 
 class AnnotationDocument:
@@ -196,7 +223,16 @@ class AnnotationDocument:
                     if (page_index, index) not in removed
                 )
 
-    def export(self, marks):
+    def preview(self, page_boxes):
+        if not page_boxes:
+            return self.view_data
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(self.view_data)))
+        resize_pages(writer, page_boxes)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        return buffer.getvalue()
+
+    def export(self, marks, page_boxes=None):
         if self.read_only:
             raise ValueError(self.read_only)
         validate_marks([asdict(m) for m in marks], len(self.geometries))
@@ -208,6 +244,8 @@ class AnnotationDocument:
             for ident, (page, index, _) in self.originals.items()
         }
         self._strip(writer)
+        page_boxes = validate_page_boxes(page_boxes or {}, len(self.geometries))
+        resize_pages(writer, page_boxes)
         for mark in marks:
             original = self.originals.get(mark.id)
             if original and original[2] == mark:
@@ -219,7 +257,14 @@ class AnnotationDocument:
         buffer = io.BytesIO()
         writer.write(buffer)
         output = buffer.getvalue()
-        if len(PdfReader(io.BytesIO(output)).pages) != len(self.geometries):
+        pages = PdfReader(io.BytesIO(output)).pages
+        if len(pages) != len(self.geometries) or any(
+            not all(
+                math.isclose(float(actual), expected, abs_tol=1e-5)
+                for actual, expected in zip(pages[page].cropbox, box, strict=True)
+            )
+            for page, box in page_boxes.items()
+        ):
             raise ValueError("The annotated PDF failed validation.")
         return output
 
@@ -294,13 +339,13 @@ class AnnotationDocument:
         )
         return obj
 
-    def save(self, marks, target=None):
+    def save(self, marks, target=None, page_boxes=None):
         """Write only a validated snapshot; conflicts and failed writes keep the original."""
         target = Path(target or self.path).resolve()
         if target.exists() and not target.stat().st_mode & 0o222:
             raise PermissionError("This PDF is read-only. Use Save a copy…")
         expected_target = digest(target.read_bytes()) if target.exists() else None
-        output = self.export(marks)
+        output = self.export(marks, page_boxes)
         destination_mode = target.stat().st_mode & 0o777 if target.exists() else None
         fd, temporary = tempfile.mkstemp(prefix=".papercraft-", suffix=".pdf", dir=target.parent)
         try:
@@ -319,6 +364,63 @@ class AnnotationDocument:
         finally:
             Path(temporary).unlink(missing_ok=True)
         return output
+
+
+def validate_page_boxes(records, pages):
+    if not isinstance(records, dict) or len(records) > pages:
+        raise ValueError("Invalid PDF page bounds")
+    boxes = {}
+    for page, box in records.items():
+        if (
+            type(page) is not int
+            or not 0 <= page < pages
+            or not isinstance(box, (list, tuple))
+            or len(box) != 4
+            or any(type(n) not in (int, float) or not math.isfinite(n) for n in box)
+            or not (box[0] < box[2] and box[1] < box[3])
+        ):
+            raise ValueError("Invalid PDF page bounds")
+        boxes[page] = tuple(box)
+    return boxes
+
+
+def resize_pages(writer, page_boxes):
+    for index, box in page_boxes.items():
+        page = writer.pages[index]
+        left, bottom, right, top = map(float, page.cropbox)
+        if (left, bottom, right, top) == box:
+            continue
+        x1, y1, x2, y2 = box
+        if (x1 < left or y1 < bottom or x2 > right or y2 > top) and "/Contents" in page:
+            # The old crop may hide real drawing commands. Preserve that clip and
+            # leave the original (possibly compressed) content streams in place.
+            contents = page.raw_get("/Contents")
+            streams = contents.get_object()
+            if not isinstance(streams, ArrayObject):
+                streams = [contents]
+            begin = DecodedStreamObject()
+            begin.set_data(
+                f"q\n{left:.8f} {bottom:.8f} {right - left:.8f} {top - bottom:.8f} re W n\n".encode(
+                    "ascii"
+                )
+            )
+            end = DecodedStreamObject()
+            end.set_data(b"\nQ\n")
+            page[NameObject("/Contents")] = ArrayObject(
+                [writer._add_object(begin), *streams, writer._add_object(end)]
+            )
+        # Move coincident edges together and retain physical margins that
+        # extend beyond the crop on other edges.
+        ml, mb, mr, mt = map(float, page.mediabox)
+        page.mediabox = RectangleObject(
+            (
+                min(ml, x1) if ml < left else x1,
+                min(mb, y1) if mb < bottom else y1,
+                max(mr, x2) if mr > right else x2,
+                max(mt, y2) if mt > top else y2,
+            )
+        )
+        page.cropbox = RectangleObject(box)
 
 
 def numbers(values):
@@ -376,6 +478,10 @@ class DraftStore:
         return self.directory / (digest(document.path.encode()) + ".json")
 
     def load(self, document):
+        state = self.load_state(document)
+        return state[0] if state is not None else None
+
+    def load_state(self, document):
         path = self.path(document)
         if not path.exists():
             return None
@@ -386,9 +492,15 @@ class DraftStore:
             raise ValueError(
                 "A recovery draft belongs to an older PDF. It was kept but not applied."
             )
-        return validate_marks(record["marks"], len(document.geometries))
+        pages = len(document.geometries)
+        boxes = record.get("page_boxes", {})
+        if not isinstance(boxes, dict) or any(not key.isdecimal() for key in boxes):
+            raise ValueError("Invalid recovery page bounds")
+        return validate_marks(record["marks"], pages), validate_page_boxes(
+            {int(page): box for page, box in boxes.items()}, pages
+        )
 
-    def save(self, document, marks):
+    def save(self, document, marks, page_boxes=None):
         self.directory.mkdir(parents=True, exist_ok=True)
         existing = self.path(document)
         if existing.exists():
@@ -399,7 +511,7 @@ class DraftStore:
                     or previous.get("fingerprint") != document.fingerprint
                 ):
                     raise ValueError("Conflicting draft")
-                validate_marks(previous["marks"], len(document.geometries))
+                self.load_state(document)
             except (ValueError, TypeError, KeyError):
                 # Keep conflicted/corrupt recovery data when starting a new draft.
                 os.replace(existing, existing.with_suffix(".conflict-" + uuid4().hex + ".json"))
@@ -411,6 +523,7 @@ class DraftStore:
                         "version": 1,
                         "fingerprint": document.fingerprint,
                         "marks": [asdict(m) for m in marks],
+                        "page_boxes": page_boxes or {},
                     },
                     stream,
                 )
