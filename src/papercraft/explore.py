@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft.citation_explore import CitationExplorer
+from papercraft.citation_index import CitationIndex
 from papercraft.enrichment import save_discovered_metadata
 from papercraft.icons import icon
 from papercraft.paper_import import import_seed
@@ -87,6 +89,11 @@ class ExplorePanel(QWidget):
         super().__init__(parent)
         self.setObjectName("explorePanel")
         self.store = ReferenceStore(library)
+        self.citations = CitationIndex(library)
+        self.detail_job = None
+        self.detail_identity = ""
+        self.detail_lookup = {}
+        self.queued_expansion = ""
         self.theme = THEMES["Fieldnotes"]
         self.root = ""
         self.papers = []
@@ -107,6 +114,8 @@ class ExplorePanel(QWidget):
         self.dismissed_notices = set()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
+        self.detail_pool = QThreadPool(self)
+        self.detail_pool.setMaxThreadCount(1)
         self.client_factory = MetadataResolver
         self.build_ui()
 
@@ -207,6 +216,15 @@ class ExplorePanel(QWidget):
         details.addWidget(self.provenance)
         self.paper_note = text_label("", "exploreMuted")
         details.addWidget(self.paper_note)
+        self.citation_text = text_label("", "exploreMuted")
+        self.citation_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        details.addWidget(self.citation_text)
+        self.detail_retry = QPushButton("Retry details", objectName="quietButton")
+        self.detail_retry.clicked.connect(lambda: self.fetch_details(retry=True))
+        details.addWidget(self.detail_retry)
+        self.expand_button = QPushButton("Expand references", objectName="quietButton")
+        self.expand_button.clicked.connect(self.expand_selected)
+        details.addWidget(self.expand_button)
         self.preview_button = QPushButton("Preview", objectName="quietButton")
         self.preview_button.clicked.connect(self.preview_paper)
         details.addWidget(self.preview_button)
@@ -292,6 +310,10 @@ class ExplorePanel(QWidget):
         new = {(p.path, p.mtime_ns, p.size, p.title) for p in papers}
         same_root = root == self.root
         if not same_root:
+            if self.detail_job:
+                self.detail_job.cancel.set()
+            self.detail_lookup.clear()
+            self.queued_expansion = ""
             self.dismissed_notices.clear()
             self.view.reset_column_options()
         if same_root and old == new:
@@ -359,10 +381,15 @@ class ExplorePanel(QWidget):
 
         def discover(cancel, progress):
             client = self.client_factory(self.store, cancel)
-            if hasattr(client, "refresh_cache"):
-                client.refresh_cache = fresh
             try:
-                graph = build_graph(papers, depth, client, cancel, progress)
+                if isinstance(client, MetadataResolver):
+                    self.citations.import_legacy_maps(root, self.store.maps, all_papers)
+                    explorer = CitationExplorer(client, self.citations, cancel, progress)
+                    graph = explorer.build(papers, depth, refresh=fresh)
+                else:
+                    if hasattr(client, "refresh_cache"):
+                        client.refresh_cache = fresh
+                    graph = build_graph(papers, depth, client, cancel, progress)
                 for path in save_discovered_metadata(self.store.library, all_papers, graph, cancel):
                     self.metadata_changed.emit(path)
                 self.store.maps.save(root, seeds, self.store.library.papers(root), graph)
@@ -370,8 +397,84 @@ class ExplorePanel(QWidget):
             finally:
                 client.close()
 
-        self.set_status("Resolving papers · parallel lookups and batched references…")
+        self.set_status("Reading PDF bibliographies and checking online references…")
         self.start_task(discover)
+
+    def expand_selected(self):
+        identity = self.selected
+        if identity not in self.graph.nodes or self.graph.levels[identity] >= 4:
+            return
+        if self.job:
+            self.queued_expansion = identity
+            self.job.cancel.set()
+            self.set_status("Switching to the selected branch…")
+            self.update_details()
+            return
+        current, root, seeds, papers = self.graph, self.root, set(self.seeds), self.papers
+        self.build_context = (root, seeds, papers)
+        self.queued_expansion = ""
+
+        def expand(cancel, progress):
+            client = self.client_factory(self.store, cancel)
+            try:
+                explorer = CitationExplorer(client, self.citations, cancel, progress)
+                if not current.interactive:
+                    self.citations.import_map(current, papers)
+                graph = explorer.expand(current, identity)
+                self.store.maps.save(root, seeds, self.store.library.papers(root), graph)
+                return graph
+            finally:
+                client.close()
+
+        self.set_status("Fetching references for the selected paper…")
+        self.start_task(expand)
+
+    def fetch_details(self, *, retry=False):
+        paper = self.graph.nodes.get(self.selected)
+        if not paper or not (self.graph.interactive or self.saved_map) or paper.abstract:
+            return
+        if not (paper.doi or paper.openalex_id or paper.citation):
+            return
+        if paper.id in self.detail_lookup and not retry:
+            return
+        if self.detail_job:
+            self.detail_job.cancel.set()
+            self.detail_lookup.pop(self.detail_identity, None)
+        identity, root = paper.id, self.root
+
+        def lookup(cancel, progress):
+            del progress
+            client = self.client_factory(self.store, cancel)
+            try:
+                return CitationExplorer(client, self.citations, cancel, None).details(paper)
+            finally:
+                client.close()
+
+        task = ExploreTask(lookup)
+        self.detail_job = task
+        self.detail_identity = identity
+        self.detail_lookup[identity] = (None, "Fetching abstract…")
+
+        def finished(result, error):
+            if self.detail_job is not task:
+                return
+            self.detail_job = None
+            self.detail_identity = ""
+            if self.root == root and task.cancel.is_set():
+                self.detail_lookup.pop(identity, None)
+            if self.root == root and not task.cancel.is_set():
+                key = identity
+                while key in self.graph.aliases:
+                    key = self.graph.aliases[key]
+                self.detail_lookup[key] = result or (None, error or "Metadata lookup unavailable")
+                if key != identity:
+                    self.detail_lookup.pop(identity, None)
+                self.update_details()
+            self.idle.emit()
+
+        task.signals.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+        self.detail_pool.start(task)
+        self.update_details()
 
     def start_task(self, function, importing=False):
         self.importing = importing
@@ -396,7 +499,17 @@ class ExplorePanel(QWidget):
         self.importing = False
         self.activity_timer.stop()
         if isinstance(result, ReferenceGraph):
-            self.show_graph(result, fit=True)
+            if self.queued_expansion:
+                result.warnings = [
+                    notice
+                    for notice in result.warnings
+                    if not notice.endswith("cancelled. Discovered references were kept.")
+                ]
+            self.show_graph(result, fit=not result.interactive)
+            if result.interactive and self.depth.currentIndex() != result.depth - 1:
+                self.depth.blockSignals(True)
+                self.depth.setCurrentIndex(result.depth - 1)
+                self.depth.blockSignals(False)
             context = self.build_context
             saved = self.store.maps.load(context[0], context[1], result.depth) if context else None
             if saved and saved.graph.complete == result.complete:
@@ -404,7 +517,7 @@ class ExplorePanel(QWidget):
             self.set_status(
                 "Map saved · reopen this folder to restore it instantly."
                 if result.complete and not result.warnings
-                else "Partial map · see discovery notices below."
+                else "Partial map · select a paper to inspect its references or retry."
             )
         elif result is not None and importing:
             self.library_changed.emit(result.path)
@@ -416,12 +529,24 @@ class ExplorePanel(QWidget):
         self.pending_selection = ""
         self.busy_changed.emit(False)
         self.refresh_controls()
+        queued = self.queued_expansion
+        self.queued_expansion = ""
+        if queued:
+            while queued in self.graph.aliases:
+                queued = self.graph.aliases[queued]
+            if queued in self.graph.nodes:
+                self.selected = queued
+                self.expand_selected()
+                return
         self.idle.emit()
         # Import explicitly requests a new seed, so refresh its new reference neighborhood.
         if result is not None and importing and not getattr(self.window(), "closing", False):
             QTimer.singleShot(0, self, lambda: self.build_map(rebuild=True))
 
     def cancel(self):
+        self.queued_expansion = ""
+        if self.detail_job:
+            self.detail_job.cancel.set()
         if self.job:
             self.job.cancel.set()
             self.cancel_button.setEnabled(False)
@@ -442,7 +567,7 @@ class ExplorePanel(QWidget):
         self.build_button.setToolTip(
             self.status
             or (
-                "Fetch fresh metadata and replace the saved map."
+                "Refresh the saved map while keeping known references visible."
                 if self.saved_map
                 else "Build and save this folder's reference map."
             )
@@ -455,7 +580,11 @@ class ExplorePanel(QWidget):
 
     def show_graph(self, graph, fit=False):
         previous = self.graph.nodes.get(self.selected)
+        had_selection = bool(self.selected and self.selected == self.view.connection_selection)
+        selected_was_visible = bool(had_selection and self.view.anchor_rect(self.selected))
         self.graph = graph
+        while self.selected in graph.aliases:
+            self.selected = graph.aliases[self.selected]
         if self.selected not in graph.nodes:
             paths = set(previous.local_paths) if previous else set()
             self.selected = next(
@@ -466,6 +595,19 @@ class ExplorePanel(QWidget):
             self.selected = self.pending_selection
             self.pending_selection = ""
         self.view.set_graph(graph, self.selected, fit=fit)
+        if had_selection and self.selected:
+            self.view.highlight(self.selected)
+        if selected_was_visible and not fit:
+            selected = self.selected
+            QTimer.singleShot(
+                0,
+                self.view,
+                lambda: (
+                    self.view.reveal(selected)
+                    if selected == self.selected and not self.view.anchor_rect(selected)
+                    else None
+                ),
+            )
         shared = sum(len(graph.parents(identity)) > 1 for identity in graph.nodes)
         self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
         self.show_notice("\n".join(graph.warnings))
@@ -493,6 +635,8 @@ class ExplorePanel(QWidget):
         if identity:
             self.view.reveal(identity)
         self.update_details()
+        if identity:
+            self.fetch_details()
 
     def update_details(self):
         paper = self.graph.nodes.get(self.selected)
@@ -511,6 +655,28 @@ class ExplorePanel(QWidget):
             else icon("note", self.theme.accent)
         )
         self.doi_button.setEnabled(not busy)
+        self.expand_button.setVisible(
+            bool(
+                paper
+                and (self.graph.interactive or self.saved_map)
+                and self.graph.levels.get(paper.id, 0) < 4
+                and (paper.doi or paper.openalex_id or paper.citation or paper.local_paths)
+            )
+        )
+        self.expand_button.setEnabled(not self.importing and not self.indexing)
+        self.expand_button.setText(
+            "Expansion queued…"
+            if paper and paper.id == self.queued_expansion
+            else "Retry references"
+            if paper
+            and (
+                "timed out" in paper.references_status.lower()
+                or "unavailable" in paper.references_status.lower()
+            )
+            else "Expand references"
+        )
+        self.detail_retry.hide()
+        self.citation_text.clear()
         if paper is None:
             self.paper_title.setText("Select a paper")
             for widget in (
@@ -543,7 +709,42 @@ class ExplorePanel(QWidget):
                 )
             )
         )
-        abstract = paper.abstract or "No abstract available from the metadata sources."
+        detail, status = self.detail_lookup.get(paper.id, (None, ""))
+        if detail:
+            self.paper_title.setText(detail.title)
+            self.metadata.setText(
+                "\n".join(
+                    filter(
+                        None,
+                        [
+                            detail.authors or paper.authors,
+                            detail.year or paper.year,
+                            detail.venue or paper.venue,
+                            detail.doi or paper.doi,
+                            detail.source or paper.source,
+                        ],
+                    )
+                )
+            )
+        abstract = (
+            paper.abstract
+            or (detail.abstract if detail else "")
+            or status
+            or (
+                "Select this paper to fetch its abstract."
+                if self.graph.interactive and (paper.doi or paper.openalex_id or paper.citation)
+                else "No abstract available from the metadata sources."
+            )
+        )
+        self.detail_retry.setVisible(
+            status
+            in {
+                "Lookup timed out",
+                "Metadata lookup unavailable",
+                "Paper details unavailable",
+                "Match uncertain",
+            }
+        )
         if self.abstract.text() != abstract:
             self.abstract.setText(abstract)
         parents = self.graph.parents(paper.id)
@@ -554,7 +755,11 @@ class ExplorePanel(QWidget):
             if parents
             else "Seed paper from your folder."
         )
-        self.paper_note.setText(paper.detail)
+        self.paper_note.setText(
+            "\n".join(filter(None, [paper.lookup_status, paper.references_status, paper.detail]))
+        )
+        if paper.citation:
+            self.citation_text.setText("Citation from the PDF\n" + paper.citation)
         self.add_button.setText("In your folder" if paper.local_paths else "Add as seed")
         self.preview_button.setText("Preview in Reading" if paper.local_paths else "Preview")
         self.import_hint.setText(
@@ -645,7 +850,7 @@ class ExplorePanel(QWidget):
         except DiscoveryError as error:
             self.show_notice(str(error), force=True)
             return
-        self.build_map(rebuild=True)
+        self.build_map(rebuild=True, fresh=True)
 
     def set_theme(self, theme):
         self.theme = self.view.theme = theme

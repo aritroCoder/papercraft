@@ -160,10 +160,14 @@ distance from any selected seed.
    folder, seed selection, and depth. Reopening the folder restores its last saved
    map without network requests or OCR. Changing depth or seeds restores a matching
    saved map; use **Build map** to generate a configuration you have not saved yet.
-   **Rebuild map** explicitly refreshes metadata and replaces the saved map. Folder
-   changes show a notice while keeping the existing map until you rebuild.
+   An unseen seed PDF with a readable bibliography can show its citation cards
+   while online matching runs. Select a card to see its original PDF citation.
+   **Rebuild map** starts from known links, then checks for missing or updated
+   references. Folder changes show a notice before rebuilding.
 3. Click a paper card (or focus it with Tab and press Enter) to inspect its
-   abstract, metadata, and citing papers. Drag the divider beside the details
+   abstract, metadata, and citing papers. Paper details show when an abstract is
+   being fetched and offer a retry after a timeout. **Expand references** loads
+   the selected branch into the next column, up to level 4. Drag the divider beside the details
    sidebar to widen or narrow it. Sidebar and preview abstracts render inline and
    display LaTeX with the bundled offline math renderer; copying retains LaTeX,
    and wide equations can scroll horizontally. If an older saved map already lost
@@ -180,7 +184,8 @@ distance from any selected seed.
    Each column's pinned sort menu orders by year, incoming reference count, title,
    author, or conference/journal venue in either direction. **Filter** combines a
    text search, inclusive year and incoming-count ranges, venue (including unknown),
-   and local PDF availability. Incoming counts include citing papers in earlier
+   and local PDF availability. The default puts the most cited papers on this map
+   first, preserving bibliography order for ties. Incoming counts include citing papers in earlier
    columns; same-level links and cycles do not inflate them. Counts use the full
    map even when other columns are filtered. Missing years and venues sort last.
    The heading shows the visible and total paper counts; **Clear filters** resets
@@ -269,13 +274,14 @@ and are never cached as missing papers.
 Known references are prefetched through OpenAlex and Crossref batches, with
 Semantic Scholar POST batches for remaining DOI misses and incomplete records,
 in groups of up to 50.
-Missing fields in a verified record are filled from other providers in parallel
-pairs. Existing abstracts and outgoing bibliographies are retained; related works
-and incoming citations never become outgoing references. Sources that have
-already been checked are remembered with the merged result for the cache lifetime.
-A rebuild bypasses old responses and merged records. Progress redraws are throttled
-so large maps do not redraw per request.
-The first build still depends on metadata coverage, service limits, and local OCR.
+Explore checks references independently from abstracts. Cached citation links
+are shared across maps and published before new lookups. Explore scans at most
+16 pages from the end of a seed PDF for a text bibliography while checking
+online sources. If the PDF is scanned or has an unusual bibliography layout,
+online sources can still supply references. Interactive lookup phases have
+a four-second budget and leave discovered links visible when a source stalls.
+Abstracts are fetched separately when a reference is inspected. Progress
+redraws are throttled so large maps do not redraw per request.
 PDF downloads contact the public source supplied in the metadata. All network
 and import operations run off the UI thread and can be cancelled. A cancelled or
 failed discovery retains its partial map; failed imports remove partial files.

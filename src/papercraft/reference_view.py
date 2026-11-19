@@ -76,7 +76,7 @@ class PaperCard(QAbstractButton):
         painter.setPen(QColor(t.accent))
         caption = "SEED" if self.level == 0 else f"LEVEL {self.level}"
         if self.level:
-            caption += f" · {self.incoming_count} INCOMING"
+            caption += f" · CITED BY {self.incoming_count} ON MAP"
         painter.drawText(QRectF(13, 11, 174 if self.paper.needs_doi else 202, 14), caption)
         if self.paper.needs_doi:
             self.warning_icon.paint(painter, 199, 9, 18, 18)
@@ -98,8 +98,9 @@ class PaperCard(QAbstractButton):
             filter(
                 None,
                 [
-                    self.paper.year,
-                    self.paper.venue or ("Local PDF" if self.paper.local_paths else "Reference"),
+                    self.paper.lookup_status or self.paper.references_status or self.paper.year,
+                    self.paper.venue if not self.paper.lookup_status else "",
+                    "Local PDF" if self.paper.local_paths else "",
                 ],
             )
         )
