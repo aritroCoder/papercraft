@@ -25,6 +25,8 @@ LOOKUP_SECONDS = 4.0
 REFRESH_SECONDS = 7 * 24 * 3600
 LOOKUP_BATCH = 30
 MATCH_BATCH = 8
+CITING_BATCH = 50
+MAX_CITING_PAGE = 100  # OpenAlex basic pagination ends at 10,000 results.
 
 
 def work_reference(node):
@@ -55,9 +57,10 @@ class CitationExplorer:
             self.last_update = now
             self.progress(self.graph.snapshot(), message)
 
-    def run_jobs(self, tasks, status):
+    def run_jobs(self, tasks, status, *, deadline=None):
         """Apply completed work immediately. Requests and scheduler waits share a deadline."""
-        deadline = monotonic() + self.lookup_seconds
+        if deadline is None:
+            deadline = monotonic() + self.lookup_seconds
         if not tasks:
             return
         pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="citation")
@@ -116,6 +119,9 @@ class CitationExplorer:
                 dict.fromkeys((*old.local_paths, *(existing.local_paths if existing else ())))
             ),
             abstract=paper.abstract or old.abstract or (existing.abstract if existing else ""),
+            openalex_id=paper.openalex_id
+            or old.openalex_id
+            or (existing.openalex_id if existing else ""),
             citation=old.citation or (existing.citation if existing else "") or paper.citation,
             authors=paper.authors or old.authors or (existing.authors if existing else ""),
             year=paper.year or old.year or (existing.year if existing else ""),
@@ -128,8 +134,11 @@ class CitationExplorer:
         )
         if target != identity:
             self.graph.aliases[identity] = target
+            level = self.graph.levels.pop(identity)
             self.graph.levels[target] = min(
-                self.graph.levels.pop(identity), self.graph.levels.get(target, self.graph.depth)
+                level,
+                self.graph.levels.get(target, level),
+                key=lambda level: (level > 0, abs(level)),
             )
             if existing is None:
                 # Keep the matched citation in its original bibliography position.
@@ -285,9 +294,10 @@ class CitationExplorer:
             self.index.save_bibliography(pdf_identity(paper), refs, checked=True)
         return refs
 
-    def build(self, papers, depth, *, refresh=False):
+    def build(self, papers, depth, *, parent_depth=0, refresh=False):
         papers = list(papers)
         self.graph.depth = depth
+        self.graph.parent_depth = parent_depth
         for paper in papers:
             key = "local:" + paper.path
             doi = self.client.store.linked_doi(paper) or paper.doi
@@ -355,9 +365,136 @@ class CitationExplorer:
                     if self.graph.levels[identity] == level
                 ]
                 self.expand_level(ids, follow=level < depth, refresh=refresh)
+            if parent_depth:
+                self.find_citing_papers()
         except Cancelled:
             self.graph.warn("Discovery cancelled. Discovered references were kept.")
         return self.finish()
+
+    def cited_seed(self, node, deadline):
+        item = self.fetch(node, deadline, "identity") if not node.doi else None
+        doi = node.doi or (item or {}).get("DOI")
+        if doi and not (item or {}).get("_openalex_id"):
+            with self.client.explore_lookup("identity", deadline):
+                item = self.client.openalex_work(doi)
+        return item
+
+    def citing_page(self, identifiers, page, deadline):
+        with self.client.explore_lookup("identity", deadline):
+            return self.client.citing_works_page(identifiers, page)
+
+    def find_citing_papers(self):
+        targets = {}
+        tasks = []
+        for identity, level in self.graph.levels.items():
+            if level != 0:
+                continue
+            node = self.graph.nodes[identity]
+            if node.openalex_id:
+                targets.setdefault(node.openalex_id, set()).add(identity)
+            else:
+                tasks.append(
+                    (identity, lambda deadline, node=node: self.cited_seed(node, deadline))
+                )
+        message = "Finding papers that cite the seeds…"
+        self.publish(message, force=True)
+        for identity, item, _ in self.run_jobs(tasks, message):
+            if item and (identifier := item.get("_openalex_id")):
+                node = self.graph.nodes[identity]
+                self.graph.nodes[identity] = replace(
+                    node,
+                    openalex_id=identifier,
+                    doi=node.doi or item.get("DOI", ""),
+                    needs_doi=False,
+                )
+                targets.setdefault(identifier, set()).add(identity)
+            else:
+                self.graph.truncated = True
+                self.graph.warn("Some seeds could not be matched in OpenAlex for parent lookup.")
+
+        identities = {
+            key: node.id
+            for node in self.graph.nodes.values()
+            for key in (node.doi, node.openalex_id)
+            if key
+        }
+        for depth in range(1, self.graph.parent_depth + 1):
+            if not targets:
+                break
+            targets = self.expand_citing_level(targets, identities, depth)
+
+    def expand_citing_level(self, targets, identities, depth):
+        identifiers = sorted(targets)
+        batches = [
+            identifiers[start : start + CITING_BATCH]
+            for start in range(0, len(identifiers), CITING_BATCH)
+        ]
+        next_targets = {}
+        incomplete = False
+        deadline = monotonic() + self.lookup_seconds
+        message = f"Finding citing papers · parent level {depth}…"
+        page = 1
+        while batches and page <= MAX_CITING_PAGE and monotonic() < deadline:
+            tasks = [
+                (batch, lambda until, batch=batch, page=page: self.citing_page(batch, page, until))
+                for batch in batches
+            ]
+            batches = []
+            for batch, result, _ in self.run_jobs(tasks, message, deadline=deadline):
+                if result is None:
+                    incomplete = True
+                    continue
+                works, more = result
+                if more:
+                    batches.append(batch)
+                for item in works:
+                    self.add_citing_work(item, targets, identities, next_targets, depth)
+            page += 1
+        if batches or incomplete:
+            self.graph.truncated = True
+            self.graph.warn("Some citing papers may be missing. Rebuild map to retry.")
+        self.publish(message, force=True)
+        return next_targets
+
+    def add_citing_work(self, item, targets, identities, next_targets, depth):
+        work = parse_work(item)
+        cited = {
+            self.canonical(target)
+            for ref in item["reference"]
+            for target in targets.get(ref["_openalex_id"], ())
+        }
+        doi_match = self.canonical(identities.get(work.doi, work.id))
+        identifier_match = self.canonical(identities.get(work.openalex_id, work.id))
+        identity = doi_match if doi_match in self.graph.nodes else identifier_match
+        if not cited - {identity}:
+            return
+        if doi_match != identifier_match and all(
+            key in self.graph.nodes for key in (doi_match, identifier_match)
+        ):
+            existing = self.graph.nodes[doi_match]
+            self.replace_node(identifier_match, replace(existing, openalex_id=work.openalex_id))
+        cited = {self.canonical(target) for target in cited} - {identity}
+        if not cited:
+            return
+        existing = self.graph.nodes.get(identity)
+        if existing and not existing.source and self.graph.levels[identity] > 0:
+            self.replace_node(identity, replace(work, id=identity))
+        elif existing:
+            self.graph.nodes[identity] = replace(
+                existing,
+                doi=existing.doi or work.doi,
+                openalex_id=existing.openalex_id or work.openalex_id,
+            )
+        else:
+            self.graph.nodes[identity] = replace(work, id=identity)
+        for key in (work.doi, work.openalex_id):
+            if key:
+                identities[key] = identity
+        self.graph.edges.update((identity, target) for target in cited)
+        if self.graph.levels.get(identity, 1) > 0:
+            self.graph.levels[identity] = -depth
+        if self.graph.levels[identity] == -depth:
+            next_targets.setdefault(work.openalex_id, set()).add(identity)
 
     def fetch(self, node, deadline, field):
         with self.client.explore_lookup(field, deadline):
@@ -470,6 +607,8 @@ class CitationExplorer:
     def expand(self, graph, identity):
         self.graph = graph.snapshot()
         self.graph.interactive = True
+        if graph.levels[identity] < 0:
+            return self.graph
         if graph.levels[identity] == graph.depth and graph.depth < 4:
             self.graph.depth += 1
         refs, checked = self.index.bibliography(identity)
@@ -541,7 +680,7 @@ class CitationExplorer:
         while frontier:
             parent = frontier.popleft()
             for child in children.get(parent, ()):
-                if child not in levels:
+                if child not in levels and self.graph.levels[child] >= 0:
                     levels[child] = levels[parent] + 1
                     frontier.append(child)
         self.graph.levels.update(levels)
@@ -550,11 +689,15 @@ class CitationExplorer:
                 self.graph.nodes[identity] = replace(paper, references_status="")
             if paper.lookup_status == "Matching paper…":
                 self.graph.nodes[identity] = replace(self.graph.nodes[identity], lookup_status="")
-        self.graph.complete = not self.cancel.is_set() and not any(
-            "timed out" in p.lookup_status.lower()
-            or "timed out" in p.references_status.lower()
-            or "unavailable" in p.lookup_status.lower()
-            or "unavailable" in p.references_status.lower()
-            for p in self.graph.nodes.values()
+        self.graph.complete = (
+            not (self.graph.parent_depth and self.graph.truncated)
+            and not self.cancel.is_set()
+            and not any(
+                "timed out" in p.lookup_status.lower()
+                or "timed out" in p.references_status.lower()
+                or "unavailable" in p.lookup_status.lower()
+                or "unavailable" in p.references_status.lower()
+                for p in self.graph.nodes.values()
+            )
         )
         return self.graph

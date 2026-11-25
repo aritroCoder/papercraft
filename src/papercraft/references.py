@@ -119,6 +119,7 @@ class ReferenceGraph:
     truncated: bool = False
     aliases: dict[str, str] = field(default_factory=dict, compare=False)
     interactive: bool = field(default=False, compare=False)
+    parent_depth: int = 0
 
     def snapshot(self):
         return ReferenceGraph(
@@ -131,6 +132,7 @@ class ReferenceGraph:
             self.truncated,
             dict(self.aliases),
             self.interactive,
+            self.parent_depth,
         )
 
     def parents(self, identity):
@@ -427,6 +429,33 @@ class MetadataResolver:
         if item and not identifier and item["DOI"] != normalize_doi(identity):
             return None
         return item
+
+    def citing_works_page(self, identifiers, page):
+        """Find citing works and retain their references to attribute each edge."""
+        page_size = 100
+        payload = self.request(
+            "/works",
+            {
+                "filter": "cites:" + "|".join(identifiers),
+                "page": page,
+                "per_page": page_size,
+                "select": (
+                    "id,doi,title,authorships,publication_year,primary_location,"
+                    "best_oa_location,referenced_works"
+                ),
+            },
+            provider="openalex",
+        )
+        if (
+            not payload
+            or not isinstance(payload.get("results"), list)
+            or not isinstance((payload.get("meta") or {}).get("count"), int)
+        ):
+            raise DiscoveryError("OpenAlex citation results are unavailable.")
+        return (
+            [item for record in payload["results"] if (item := openalex_work(record))],
+            page * page_size < payload["meta"]["count"],
+        )
 
     def provider_work(self, provider, doi):
         try:

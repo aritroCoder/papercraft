@@ -42,6 +42,168 @@ def resolver(store, cancel, handler):
     )
 
 
+def openalex_record(identity, title, references=(), doi=""):
+    return {
+        "id": f"https://openalex.org/{identity}",
+        "doi": f"https://doi.org/{doi}" if doi else None,
+        "title": title,
+        "abstract_inverted_index": {"Abstract": [0], "text": [1]},
+        "referenced_works": [f"https://openalex.org/{ref}" for ref in references],
+    }
+
+
+def test_parent_controls_build_both_sides_and_restore_each_depth(
+    qtbot, library, tmp_path, make_pdf
+):
+    folder = tmp_path / "papers"
+    make_pdf(folder / "first.pdf", "First seed")
+    make_pdf(folder / "second.pdf", "Second seed")
+    index_folder(library, folder)
+    papers = library.papers(str(folder))
+    records = {
+        "W101": openalex_record("W101", "First seed", ["W103", "W104"], SEED),
+        "W102": openalex_record("W102", "Second seed", ["W101", "W103"], CHILD),
+        "W103": openalex_record("W103", "A shared reference"),
+        "W104": openalex_record("W104", "A shared citing paper", ["W101", "W102"]),
+        "W105": openalex_record("W105", "A second-level citing paper", ["W104", "W101"]),
+        "W106": openalex_record("W106", "An unrelated result", ["W999"]),
+        "W107": openalex_record("W107", "Only cites the parent", ["W104"]),
+    }
+    queries = []
+
+    def openalex(request):
+        if request.url.host != "api.openalex.org":
+            return httpx.Response(404)
+        if request.url.path == f"/works/https://doi.org/{SEED}":
+            return httpx.Response(200, json=records["W101"])
+        if request.url.path == f"/works/https://doi.org/{CHILD}":
+            return httpx.Response(200, json=records["W102"])
+        if record := records.get(request.url.path.removeprefix("/works/")):
+            return httpx.Response(200, json=record)
+        query = request.url.params.get("filter", "")
+        if query.startswith("openalex:"):
+            keys = query.removeprefix("openalex:").split("|")
+            return httpx.Response(200, json={"results": [records[key] for key in keys]})
+        if not query.startswith("cites:"):
+            return httpx.Response(404)
+        queries.append(query)
+        matches = {
+            "cites:W101|W102": ("W102", "W104", "W105", "W106"),
+            "cites:W104|W105": ("W105", "W107"),
+        }
+        results = [records[key] for key in matches[query]]
+        return httpx.Response(200, json={"meta": {"count": len(results)}, "results": results})
+
+    panel = ExplorePanel(library)
+    qtbot.addWidget(panel)
+    panel.resize(1220, 660)
+    panel.client_factory = lambda store, cancel: resolver(store, cancel, openalex)
+    for paper in papers:
+        panel.store.link(paper, SEED if paper.title == "First seed" else CHILD)
+    panel.set_library(str(folder), papers)
+    panel.show()
+    panel.depth.setCurrentIndex(0)
+    assert not panel.show_parents.isChecked()
+    assert not panel.parent_depth.isEnabled()
+    panel.build_button.click()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert not queries
+    assert list(panel.view.columns) == [0, 1]
+    assert panel.graph.levels["openalex:W104"] == 1
+
+    panel.show_parents.click()
+    assert panel.parent_depth.isEnabled()
+    assert panel.parent_depth.count() == 2
+    panel.parent_depth.setCurrentIndex(1)
+    panel.build_button.click()
+    qtbot.waitUntil(lambda: panel.job is None)
+    assert queries == ["cites:W101|W102", "cites:W104|W105"]
+    assert list(panel.view.columns) == [-2, -1, 0, 1]
+    assert panel.graph.complete
+    assert panel.graph.levels == {
+        f"doi:{SEED}": 0,
+        f"doi:{CHILD}": 0,
+        "openalex:W103": 1,
+        "openalex:W104": -1,
+        "openalex:W105": -1,
+        "openalex:W107": -2,
+    }
+    assert ("openalex:W104", f"doi:{SEED}") in panel.graph.edges
+    assert ("openalex:W104", f"doi:{CHILD}") in panel.graph.edges
+    assert ("openalex:W105", "openalex:W104") in panel.graph.edges
+    assert ("openalex:W107", "openalex:W104") in panel.graph.edges
+    assert (f"doi:{SEED}", "openalex:W103") in panel.graph.edges
+    panel.select_paper("openalex:W104")
+    label, *titles = panel.provenance.text().split("\n\n")[0].splitlines()
+    assert label == "Cites"
+    assert set(titles) == {"First seed", "Second seed"}
+    assert ("openalex:W104", f"doi:{SEED}") in [
+        (source, target) for source, target, *_ in panel.view.links
+    ]
+
+    reopened = ExplorePanel(library)
+    qtbot.addWidget(reopened)
+    reopened.set_library(str(folder), papers)
+    assert reopened.show_parents.isChecked()
+    assert reopened.parent_depth.currentIndex() == 1
+    assert reopened.graph.levels == panel.graph.levels
+    reopened.parent_depth.setCurrentIndex(0)
+    assert "openalex:W107" not in reopened.graph.nodes
+    reopened.show_parents.click()
+    assert list(reopened.view.columns) == [0, 1]
+    assert "openalex:W103" in reopened.graph.nodes
+    assert reopened.graph.levels["openalex:W104"] == 1
+
+
+def test_citing_pages_keep_partial_results_after_provider_failure(library, tmp_path, make_pdf):
+    folder = tmp_path / "papers"
+    make_pdf(folder / "seed.pdf", "Seed")
+    index_folder(library, folder)
+    papers = library.papers(str(folder))
+    store, cancel = ReferenceStore(library), Event()
+    store.link(papers[0], SEED)
+    pages = []
+
+    def openalex(request):
+        if request.url.host != "api.openalex.org":
+            return httpx.Response(404)
+        if request.url.path == f"/works/https://doi.org/{SEED}":
+            return httpx.Response(200, json=openalex_record("W101", "Seed", ["W102"], SEED))
+        if request.url.params.get("filter") == "openalex:W102":
+            return httpx.Response(200, json={"results": [openalex_record("W102", "Reference")]})
+        if request.url.params.get("filter") != "cites:W101":
+            return httpx.Response(404)
+        page = request.url.params["page"]
+        pages.append(page)
+        if page == "2":
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "meta": {"count": 101},
+                "results": [openalex_record("W103", "Citing paper", ["W101"])],
+            },
+        )
+
+    client = resolver(store, cancel, openalex)
+    try:
+        client.remember_work(
+            {"DOI": SEED, "title": ["Seed"], "reference": [{"_openalex_id": "W102"}]}
+        )
+        graph = CitationExplorer(client, CitationIndex(library), cancel, lambda *_: None).build(
+            papers, 1, parent_depth=1
+        )
+    finally:
+        client.close()
+    assert pages == ["1", "2"]
+    assert graph.levels["openalex:W102"] == 1
+    assert graph.levels["openalex:W103"] == -1
+    assert graph.nodes[f"doi:{SEED}"].openalex_id == "W101"
+    assert ("openalex:W103", f"doi:{SEED}") in graph.edges
+    assert not graph.complete
+    assert "Some citing papers may be missing" in graph.warnings[0]
+
+
 def test_pdf_citations_render_offline_before_online_lookup_finishes(qtbot, library, tmp_path):
     folder = tmp_path / "paper"
     seed_pdf(folder)

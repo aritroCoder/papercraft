@@ -8,6 +8,7 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -137,6 +138,15 @@ class ExplorePanel(QWidget):
         self.depth.setCurrentIndex(1)
         self.depth.currentIndexChanged.connect(self.depth_changed)
         controls.addWidget(self.depth)
+        self.show_parents = QCheckBox("Parents")
+        self.show_parents.setToolTip("Show papers that cite the seeds on the left of the map.")
+        self.show_parents.toggled.connect(self.depth_changed)
+        controls.addWidget(self.show_parents)
+        self.parent_depth = ComboBox()
+        self.parent_depth.setAccessibleName("Parent depth")
+        self.parent_depth.addItems(["1 level", "2 levels"])
+        self.parent_depth.currentIndexChanged.connect(self.depth_changed)
+        controls.addWidget(self.parent_depth)
         self.build_button = QPushButton("Build map", objectName="primary")
         self.build_button.clicked.connect(
             lambda: self.build_map(rebuild=True, fresh=self.saved_map is not None)
@@ -293,11 +303,25 @@ class ExplorePanel(QWidget):
         self.dismissed_notices.add(self.warning.text())
         self.notice_banner.hide()
 
+    def selected_parent_depth(self):
+        return self.parent_depth.currentIndex() + 1 if self.show_parents.isChecked() else 0
+
+    def restore_depths(self, graph):
+        for control, setter, value in (
+            (self.depth, self.depth.setCurrentIndex, graph.depth - 1),
+            (self.show_parents, self.show_parents.setChecked, bool(graph.parent_depth)),
+            (self.parent_depth, self.parent_depth.setCurrentIndex, max(0, graph.parent_depth - 1)),
+        ):
+            was_blocked = control.blockSignals(True)
+            setter(value)
+            control.blockSignals(was_blocked)
+
     def restore_map(self, latest=False):
         saved = self.store.maps.load(
             self.root,
             None if latest else self.seeds,
             None if latest else self.depth.currentIndex() + 1,
+            self.selected_parent_depth(),
         )
         if not saved:
             return False
@@ -305,9 +329,7 @@ class ExplorePanel(QWidget):
         if latest:
             paths = {paper.path for paper in self.papers}
             self.seeds = saved.seeds & paths
-            self.depth.blockSignals(True)
-            self.depth.setCurrentIndex(saved.graph.depth - 1)
-            self.depth.blockSignals(False)
+            self.restore_depths(saved.graph)
         self.show_graph(saved.graph, fit=True)
         self.saved_status()
         self.refresh_controls()
@@ -355,7 +377,9 @@ class ExplorePanel(QWidget):
     def show_seed_graph(self):
         self.saved_map = None
         self.pending_selection = ""
-        graph = ReferenceGraph(depth=self.depth.currentIndex() + 1)
+        graph = ReferenceGraph(
+            depth=self.depth.currentIndex() + 1, parent_depth=self.selected_parent_depth()
+        )
         for paper in self.papers:
             if paper.path not in self.seeds:
                 continue
@@ -397,6 +421,7 @@ class ExplorePanel(QWidget):
             return
         papers = [p for p in self.papers if p.path in self.seeds]
         depth = self.depth.currentIndex() + 1
+        parent_depth = self.selected_parent_depth()
         root, seeds, all_papers = self.root, set(self.seeds), list(self.papers)
         self.build_context = (root, seeds, all_papers)
         self.dismissed_notices.clear()
@@ -404,10 +429,10 @@ class ExplorePanel(QWidget):
         def discover(cancel, progress):
             client = self.client_factory(self.store, cancel)
             try:
-                if isinstance(client, MetadataResolver):
+                if isinstance(client, MetadataResolver) or parent_depth:
                     self.citations.import_legacy_maps(root, self.store.maps, all_papers)
                     explorer = CitationExplorer(client, self.citations, cancel, progress)
-                    graph = explorer.build(papers, depth, refresh=fresh)
+                    graph = explorer.build(papers, depth, parent_depth=parent_depth, refresh=fresh)
                 else:
                     if hasattr(client, "refresh_cache"):
                         client.refresh_cache = fresh
@@ -424,7 +449,7 @@ class ExplorePanel(QWidget):
 
     def expand_selected(self):
         identity = self.selected
-        if identity not in self.graph.nodes or self.graph.levels[identity] >= 4:
+        if identity not in self.graph.nodes or not 0 <= self.graph.levels[identity] < 4:
             return
         if self.job:
             self.queued_expansion = identity
@@ -529,12 +554,14 @@ class ExplorePanel(QWidget):
                     if not notice.endswith("cancelled. Discovered references were kept.")
                 ]
             self.show_graph(result, fit=not result.interactive)
-            if result.interactive and self.depth.currentIndex() != result.depth - 1:
-                self.depth.blockSignals(True)
-                self.depth.setCurrentIndex(result.depth - 1)
-                self.depth.blockSignals(False)
+            if result.interactive:
+                self.restore_depths(result)
             context = self.build_context
-            saved = self.store.maps.load(context[0], context[1], result.depth) if context else None
+            saved = (
+                self.store.maps.load(context[0], context[1], result.depth, result.parent_depth)
+                if context
+                else None
+            )
             if saved and saved.graph.complete == result.complete:
                 self.saved_map = saved
             self.set_status(
@@ -595,7 +622,10 @@ class ExplorePanel(QWidget):
                 else "Build and save this folder's reference map."
             )
         )
-        self.depth.setEnabled(not busy and not self.indexing)
+        can_configure = not busy and not self.indexing
+        self.depth.setEnabled(can_configure)
+        self.show_parents.setEnabled(can_configure)
+        self.parent_depth.setEnabled(can_configure and self.show_parents.isChecked())
         self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
         self.update_activity()
@@ -631,14 +661,19 @@ class ExplorePanel(QWidget):
                     else None
                 ),
             )
-        shared = sum(count > 1 for count in incoming_counts(graph).values())
-        if graph.interactive:
-            references = [paper for paper in graph.nodes.values() if graph.levels[paper.id]]
+        if graph.parent_depth:
+            parents = sum(level < 0 for level in graph.levels.values())
+            references = sum(level > 0 for level in graph.levels.values())
+            self.summary.setText(f"{parents} citing · {references} referenced")
+        elif graph.interactive:
+            shared = sum(count > 1 for count in incoming_counts(graph).values())
+            references = [paper for paper in graph.nodes.values() if graph.levels[paper.id] > 0]
             matched = sum(bool(paper.source) for paper in references)
             self.summary.setText(
                 f"{len(references)} references · {matched} matched online · {shared} shared"
             )
         else:
+            shared = sum(count > 1 for count in incoming_counts(graph).values())
             self.summary.setText(f"{len(graph.nodes)} papers · {shared} shared")
         self.show_notice("\n".join(graph.warnings))
         self.filter_papers()
@@ -685,7 +720,7 @@ class ExplorePanel(QWidget):
             bool(
                 paper
                 and (self.graph.interactive or self.saved_map)
-                and self.graph.levels.get(paper.id, 0) < 4
+                and 0 <= self.graph.levels.get(paper.id, 0) < 4
                 and (paper.doi or paper.openalex_id or paper.citation or paper.local_paths)
             )
         )
@@ -716,7 +751,8 @@ class ExplorePanel(QWidget):
                 self.abstract.setText("")
             return
         level = self.graph.levels.get(paper.id, 0)
-        self.level_label.setText(f"SELECTED PAPER · LEVEL {level}")
+        level_text = f"PARENT LEVEL {-level}" if level < 0 else f"LEVEL {level}"
+        self.level_label.setText(f"SELECTED PAPER · {level_text}")
         self.paper_title.setText(paper.title)
         self.metadata.setText(
             "\n".join(
@@ -774,14 +810,19 @@ class ExplorePanel(QWidget):
         )
         if self.abstract.text() != abstract:
             self.abstract.setText(abstract)
-        parents = self.graph.parents(paper.id)
-        self.provenance.setText(
-            "Referenced by\n"
-            + "\n".join(self.graph.nodes[p].title for p in parents[:6])
-            + (f"\nand {len(parents) - 6} more papers" if len(parents) > 6 else "")
-            if parents
-            else "Seed paper from your folder."
-        )
+        related = [("Referenced by", self.graph.parents(paper.id))]
+        if level < 0:
+            related.insert(0, ("Cites", sorted(b for a, b in self.graph.edges if a == paper.id)))
+        provenance = []
+        for label, papers in related:
+            if papers:
+                titles = [self.graph.nodes[p].title for p in papers[:6]]
+                if len(papers) > 6:
+                    titles.append(f"and {len(papers) - 6} more papers")
+                provenance.append("\n".join([label, *titles]))
+        if level == 0 and not provenance:
+            provenance.append("Seed paper from your folder.")
+        self.provenance.setText("\n\n".join(provenance))
         self.paper_note.setText(
             "\n".join(filter(None, [paper.lookup_status, paper.references_status, paper.detail]))
         )

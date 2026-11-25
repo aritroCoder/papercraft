@@ -83,7 +83,11 @@ class PaperCard(QAbstractButton):
         font.setPixelSize(9)
         painter.setFont(font)
         painter.setPen(QColor(t.accent))
-        caption = "SEED" if self.level == 0 else f"LEVEL {self.level}"
+        caption = (
+            "SEED"
+            if self.level == 0
+            else (f"PARENT LEVEL {-self.level}" if self.level < 0 else f"LEVEL {self.level}")
+        )
         if self.level:
             caption += f" · CITED BY {self.incoming_count} ON MAP"
         painter.drawText(QRectF(13, 11, 174 if self.paper.needs_doi else 202, 14), caption)
@@ -154,6 +158,10 @@ class LevelColumn(QFrame):
         self.caption = caption = (
             "FOLDER SEEDS"
             if level == 0
+            else "DIRECT CITING PAPERS"
+            if level == -1
+            else f"PARENT LEVEL {-level}"
+            if level < 0
             else "DIRECT REFERENCES"
             if level == 1
             else f"LEVEL {level}"
@@ -258,9 +266,10 @@ class LevelColumn(QFrame):
         count = self.counts[paper.id]
         card = PaperCard(paper, self.level, count if count > 1 else 0, self.board.theme)
         card.incoming_count = count
+        connections = "citation links" if self.level < 0 else "incoming citations"
         card.setAccessibleDescription(
             f"{count} incoming references from earlier columns. "
-            "Select to inspect this paper and show its incoming citations."
+            f"Select to inspect this paper and show its {connections}."
         )
         card.setToolTip(card.toolTip() + f"\n{count} incoming references from earlier columns")
         card.setChecked(paper.id == self.board.selected)
@@ -499,11 +508,11 @@ class ReferenceView(QWidget):
         self.nodes, self.columns, self.links = {}, {}, []
         self.column_options = {}
         self.query = ""
-        self.parents_by_target = {}
+        self.connections = {}
         self.selected = self.connection_selection = ""
         self.generation = 0
         self._rendered_nodes, self._rendered_levels, self._rendered_edges = {}, {}, set()
-        self._rendered_depth = None
+        self._rendered_depths = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.scroll = QScrollArea()
@@ -511,7 +520,7 @@ class ReferenceView(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.scroll.setAccessibleName("Reference levels. Each level scrolls vertically on its own.")
+        self.scroll.setAccessibleName("Citation levels. Each level scrolls vertically on its own.")
         self.content = QWidget()
         self.row = QHBoxLayout(self.content)
         self.row.setContentsMargins(6, 0, 6, 0)
@@ -524,12 +533,13 @@ class ReferenceView(QWidget):
         self.overlay = ConnectionOverlay(self)
 
     def set_graph(self, graph, selected="", fit=False):
+        depths = (graph.depth, graph.parent_depth)
         if (
             self.row.count()
             and graph.nodes == self._rendered_nodes
             and graph.levels == self._rendered_levels
             and graph.edges == self._rendered_edges
-            and graph.depth == self._rendered_depth
+            and depths == self._rendered_depths
         ):
             # Status updates and theme changes do not recreate hundreds of card widgets.
             self.graph = graph
@@ -541,7 +551,7 @@ class ReferenceView(QWidget):
             if fit:
                 for column in self.columns.values():
                     column.scroll.verticalScrollBar().setValue(0)
-                self.scroll.horizontalScrollBar().setValue(0)
+                self.scroll_to_seeds()
             return
         positions = {
             level: col.scroll.verticalScrollBar().value() for level, col in self.columns.items()
@@ -563,7 +573,7 @@ class ReferenceView(QWidget):
         self._rendered_nodes = dict(graph.nodes)
         self._rendered_levels = dict(graph.levels)
         self._rendered_edges = set(graph.edges)
-        self._rendered_depth = graph.depth
+        self._rendered_depths = depths
         while self.row.count():
             item = self.row.takeAt(0)
             if item.widget():
@@ -571,13 +581,15 @@ class ReferenceView(QWidget):
                 item.widget().deleteLater()
         self.nodes, self.columns, self.links = {}, {}, []
         counts = incoming_counts(graph)
-        self.parents_by_target = {}
+        self.connections = {}
         for source, target in graph.edges:
-            self.parents_by_target.setdefault(target, []).append(source)
+            self.connections.setdefault(target, []).append((source, target))
+            if graph.levels[source] < 0 and source != target:
+                self.connections.setdefault(source, []).append((source, target))
         by_level = {}
         for paper in graph.nodes.values():
             by_level.setdefault(graph.levels[paper.id], []).append(paper)
-        for level in range(graph.depth + 1) if graph.nodes else ():
+        for level in range(-graph.parent_depth, graph.depth + 1) if graph.nodes else ():
             papers = by_level.get(level, [])
             column = LevelColumn(level, papers, counts, self.theme, self)
             self.row.addWidget(column)
@@ -605,10 +617,22 @@ class ReferenceView(QWidget):
                 return
             for level, column in self.columns.items():
                 column.scroll.verticalScrollBar().setValue(0 if fit else positions.get(level, 0))
-            self.scroll.horizontalScrollBar().setValue(0 if fit else horizontal)
+            if fit:
+                self.scroll_to_seeds()
+            else:
+                self.scroll.horizontalScrollBar().setValue(horizontal)
             self.update_links()
 
         QTimer.singleShot(0, self, restore_positions)
+
+    def scroll_to_seeds(self):
+        seed, parent = self.columns.get(0), self.columns.get(-1)
+        position = 0
+        if seed and parent:
+            margin = self.row.contentsMargins().left()
+            available = max(0, self.scroll.viewport().width() - seed.width() - 2 * margin)
+            position = seed.x() - margin - min(available, seed.x() - parent.x())
+        self.scroll.horizontalScrollBar().setValue(position)
 
     def set_query(self, query):
         if query == self.query:
@@ -687,16 +711,16 @@ class ReferenceView(QWidget):
         if selected not in self.nodes:
             self.overlay.update()
             return
-        end = self.anchor_rect(selected)
-        if end is None:
+        selected_rect = self.anchor_rect(selected)
+        if selected_rect is None:
             self.overlay.update()
             return
-        target = selected
-        for source in sorted(self.parents_by_target.get(target, ())):
+        for source, target in sorted(self.connections.get(selected, ())):
             if source == target:
                 continue
-            start = self.anchor_rect(source)
-            if start is None:
+            start = selected_rect if source == selected else self.anchor_rect(source)
+            end = selected_rect if target == selected else self.anchor_rect(target)
+            if start is None or end is None:
                 continue
             if self.graph.levels[source] == self.graph.levels[target]:
                 p1, p2 = (

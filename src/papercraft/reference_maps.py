@@ -19,8 +19,11 @@ def folder_key(root):
     return str(Path(root).resolve())
 
 
-def configuration(seeds, depth):
-    return json.dumps([sorted(seeds), depth], separators=(",", ":"))
+def configuration(seeds, depth, parent_depth=0):
+    values = [sorted(seeds), depth]
+    if parent_depth:
+        values.append(parent_depth)
+    return json.dumps(values, separators=(",", ":"))
 
 
 def library_fingerprint(papers):
@@ -41,7 +44,7 @@ class MapStore:
     def save(self, root, seeds, papers, graph):
         if not root or not graph.nodes:
             return False
-        key = configuration(seeds, graph.depth)
+        key = configuration(seeds, graph.depth, graph.parent_depth)
         payload = {
             "version": 1,
             "seeds": sorted(seeds),
@@ -52,6 +55,7 @@ class MapStore:
                 "levels": graph.levels,
                 "warnings": graph.warnings,
                 "depth": graph.depth,
+                "parent_depth": graph.parent_depth,
                 "complete": graph.complete,
                 "truncated": graph.truncated,
                 "interactive": graph.interactive,
@@ -100,7 +104,7 @@ class MapStore:
             except (ValueError, TypeError, KeyError):
                 continue
 
-    def load(self, root, seeds=None, depth=None):
+    def load(self, root, seeds=None, depth=None, parent_depth=0):
         from papercraft.references import ReferenceGraph, ReferencePaper
 
         if not root:
@@ -114,7 +118,7 @@ class MapStore:
             else:
                 rows = db.execute(
                     "SELECT * FROM reference_maps WHERE root=? AND configuration=?",
-                    (root, configuration(seeds, depth)),
+                    (root, configuration(seeds, depth, parent_depth)),
                 ).fetchall()
         for row in rows:
             try:
@@ -122,7 +126,12 @@ class MapStore:
                 if payload["version"] != 1:
                     continue
                 data = payload["graph"]
-                if not 1 <= data["depth"] <= 4:
+                parents = data.get("parent_depth", 0)
+                if (
+                    not 1 <= data["depth"] <= 4
+                    or not isinstance(parents, int)
+                    or not 0 <= parents <= 2
+                ):
                     continue
                 nodes = {}
                 for key, value in data["nodes"].items():
@@ -132,7 +141,7 @@ class MapStore:
                     nodes[key] = node
                 levels = data["levels"]
                 if set(levels) != set(nodes) or any(
-                    not isinstance(level, int) or not 0 <= level <= data["depth"]
+                    not isinstance(level, int) or not -parents <= level <= data["depth"]
                     for level in levels.values()
                 ):
                     continue
@@ -153,6 +162,7 @@ class MapStore:
                     data["complete"],
                     data["truncated"],
                     interactive=data.get("interactive", False),
+                    parent_depth=parents,
                 )
                 saved = SavedMap(graph, set(payload["seeds"]), payload["fingerprint"], row["saved"])
                 with self.library.connect() as db:
