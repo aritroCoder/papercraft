@@ -215,9 +215,9 @@ metadata services:
 | --- | --- |
 | [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) | Publisher DOI metadata, deposited outgoing references, batch DOI lookup |
 | [DataCite](https://support.datacite.org/docs/api) | DOI registry metadata and explicit Cites/References relations |
-| [OpenAlex](https://help.openalex.org/api/) | Title/DOI/work-ID lookup, abstracts, outgoing references, batches of 50 |
-| [Semantic Scholar](https://api.semanticscholar.org/api-docs/graph) | Title/DOI lookup, abstracts, outgoing references, batches of 50 |
-| [Europe PMC](https://dev.europepmc.org/RestfulWebService) | Biomedical title/DOI lookup, abstracts, separate outgoing-reference lookup |
+| [OpenAlex](https://help.openalex.org/api/) | Title/DOI/work-ID lookup, abstracts, outgoing references, batched incoming citations |
+| [Semantic Scholar](https://api.semanticscholar.org/api-docs/graphs) | Title/DOI lookup, abstracts, outgoing references, incoming citations |
+| [Europe PMC](https://dev.europepmc.org/RestfulWebService) | Biomedical title/DOI lookup, abstracts, outgoing references, incoming citations |
 | [arXiv](https://info.arxiv.org/help/api/user-manual.html) | Preprint titles, authors, abstracts and preview links; no bibliography API |
 | [PubMed](https://eutilities.github.io/site/API_Key/usageandkey/) | Biomedical title/DOI search, abstracts and deposited DOI references |
 | [DBLP](https://dblp.org/faq/How+to+use+the+dblp+search+API.html) | Computer-science title/DOI search, authors, years and venues; no abstracts or bibliography |
@@ -236,9 +236,9 @@ Competing matches are left unresolved instead of guessing.
 OpenAlex provides an independent title search when registry matching fails,
 including when Crossref is unavailable. It also fills missing abstracts and
 references for a verified DOI. The inspector identifies the metadata sources;
-existing publisher abstracts and bibliographies are preserved. Only outgoing
-cited references are followed, not OpenAlex's related-paper suggestions. Papers
-identified by OpenAlex without a DOI can still expand using their OpenAlex IDs.
+existing publisher abstracts and bibliographies are preserved. Explore follows
+explicit citation relationships. Papers identified by OpenAlex without a DOI can
+still expand using their OpenAlex IDs.
 
 For scanned or sparse first pages, Explore runs the bundled local OCR on at most
 two pages and reuses the same fingerprinted page cache as Reading. Extracted or
@@ -282,6 +282,14 @@ online sources can still supply references. Interactive lookup phases have
 a four-second budget and leave discovered links visible when a source stalls.
 Abstracts are fetched separately when a reference is inspected. Progress
 redraws are throttled so large maps do not redraw per request.
+
+Enable **Parents** in Explore to follow incoming citations up to two levels
+to the left of the seeds. Papercraft batches OpenAlex lookups and distributes
+work across OpenAlex, Semantic Scholar, and Europe PMC based on available
+identifiers, latency, pacing, and queued requests. It tries another source
+when a lookup is unavailable or returns no papers, keeps pages already
+discovered during interruptions, and reuses complete per-paper results across
+maps for seven days.
 PDF downloads contact the public source supplied in the metadata. All network
 and import operations run off the UI thread and can be cancelled. A cancelled or
 failed discovery retains its partial map; failed imports remove partial files.

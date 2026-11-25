@@ -26,6 +26,7 @@ from papercraft.citation_explore import CitationExplorer
 from papercraft.citation_index import CitationIndex
 from papercraft.enrichment import save_discovered_metadata
 from papercraft.icons import icon
+from papercraft.incoming_citations import paper_identities
 from papercraft.metadata_limits import SHARED_SCHEDULER
 from papercraft.paper_import import import_seed
 from papercraft.paper_preview import PaperPreview
@@ -149,7 +150,11 @@ class ExplorePanel(QWidget):
         controls.addWidget(self.parent_depth)
         self.build_button = QPushButton("Build map", objectName="primary")
         self.build_button.clicked.connect(
-            lambda: self.build_map(rebuild=True, fresh=self.saved_map is not None)
+            lambda: self.build_map(
+                rebuild=True,
+                fresh=self.saved_map is not None
+                and not (self.graph.parent_depth and self.graph.truncated),
+            )
         )
         controls.addWidget(self.build_button)
         self.cancel_button = QPushButton("Cancel")
@@ -480,7 +485,7 @@ class ExplorePanel(QWidget):
         paper = self.graph.nodes.get(self.selected)
         if not paper or not (self.graph.interactive or self.saved_map) or paper.abstract:
             return
-        if not (paper.doi or paper.openalex_id or paper.citation):
+        if not (paper_identities(paper) or paper.citation):
             return
         if paper.id in self.detail_lookup and not retry:
             return
@@ -795,7 +800,7 @@ class ExplorePanel(QWidget):
             or status
             or (
                 "Select this paper to fetch its abstract."
-                if self.graph.interactive and (paper.doi or paper.openalex_id or paper.citation)
+                if self.graph.interactive and (paper_identities(paper) or paper.citation)
                 else "No abstract available from the metadata sources."
             )
         )

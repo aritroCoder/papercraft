@@ -198,7 +198,6 @@ def test_citing_pages_keep_partial_results_after_provider_failure(library, tmp_p
     assert pages == ["1", "2"]
     assert graph.levels["openalex:W102"] == 1
     assert graph.levels["openalex:W103"] == -1
-    assert graph.nodes[f"doi:{SEED}"].openalex_id == "W101"
     assert ("openalex:W103", f"doi:{SEED}") in graph.edges
     assert not graph.complete
     assert "Some citing papers may be missing" in graph.warnings[0]

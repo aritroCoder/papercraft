@@ -5,8 +5,13 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from time import monotonic, time
 
-from papercraft.citation_index import pdf_identity, reference_identity
+from papercraft.citation_index import REFRESH_SECONDS, pdf_identity, reference_identity
 from papercraft.doi_matching import bibliographic_match
+from papercraft.incoming_citations import (
+    IncomingCitationResolver,
+    citing_metadata,
+    paper_identities,
+)
 from papercraft.pdf_bibliography import read_bibliography
 from papercraft.reference_filters import incoming_counts, ordered_papers
 from papercraft.references import (
@@ -22,11 +27,9 @@ from papercraft.references import (
 )
 
 LOOKUP_SECONDS = 4.0
-REFRESH_SECONDS = 7 * 24 * 3600
+LOOKUP_WORKERS = 16
 LOOKUP_BATCH = 30
 MATCH_BATCH = 8
-CITING_BATCH = 50
-MAX_CITING_PAGE = 100  # OpenAlex basic pagination ends at 10,000 results.
 
 
 def work_reference(node):
@@ -58,21 +61,25 @@ class CitationExplorer:
             self.progress(self.graph.snapshot(), message)
 
     def run_jobs(self, tasks, status, *, deadline=None):
-        """Apply completed work immediately. Requests and scheduler waits share a deadline."""
+        """Yield completed work. Callers can queue continuations in a shared deque."""
         if deadline is None:
             deadline = monotonic() + self.lookup_seconds
         if not tasks:
             return
-        pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="citation")
+        queue = tasks if isinstance(tasks, deque) else deque(tasks)
+        pool = ThreadPoolExecutor(max_workers=LOOKUP_WORKERS, thread_name_prefix="citation")
 
         def run(task):
             check_cancel(self.cancel)
             return task(deadline)
 
         try:
-            pending = {pool.submit(run, task): key for key, task in tasks}
-            while pending and monotonic() < deadline:
+            pending = {}
+            while (pending or queue) and monotonic() < deadline:
                 check_cancel(self.cancel)
+                while queue and len(pending) < LOOKUP_WORKERS:
+                    key, task = queue.popleft()
+                    pending[pool.submit(run, task)] = key
                 done, _ = wait(
                     pending,
                     timeout=max(0, min(0.1, deadline - monotonic())),
@@ -90,7 +97,11 @@ class CitationExplorer:
             for future, key in pending.items():
                 future.cancel()
                 yield key, None, "Lookup timed out"
-            if pending:
+            timed_out = bool(pending or queue)
+            while queue:
+                key, _ = queue.popleft()
+                yield key, None, "Lookup timed out"
+            if timed_out:
                 self.publish(status, force=True)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -119,9 +130,16 @@ class CitationExplorer:
                 dict.fromkeys((*old.local_paths, *(existing.local_paths if existing else ())))
             ),
             abstract=paper.abstract or old.abstract or (existing.abstract if existing else ""),
+            doi=paper.doi or old.doi or (existing.doi if existing else ""),
             openalex_id=paper.openalex_id
             or old.openalex_id
             or (existing.openalex_id if existing else ""),
+            semantic_id=paper.semantic_id
+            or old.semantic_id
+            or (existing.semantic_id if existing else ""),
+            europe_pmc_id=paper.europe_pmc_id
+            or old.europe_pmc_id
+            or (existing.europe_pmc_id if existing else ""),
             citation=old.citation or (existing.citation if existing else "") or paper.citation,
             authors=paper.authors or old.authors or (existing.authors if existing else ""),
             year=paper.year or old.year or (existing.year if existing else ""),
@@ -366,116 +384,77 @@ class CitationExplorer:
                 ]
                 self.expand_level(ids, follow=level < depth, refresh=refresh)
             if parent_depth:
-                self.find_citing_papers()
+                self.find_citing_papers(refresh=refresh)
         except Cancelled:
             self.graph.warn("Discovery cancelled. Discovered references were kept.")
         return self.finish()
 
-    def cited_seed(self, node, deadline):
-        item = self.fetch(node, deadline, "identity") if not node.doi else None
-        doi = node.doi or (item or {}).get("DOI")
-        if doi and not (item or {}).get("_openalex_id"):
-            with self.client.explore_lookup("identity", deadline):
-                item = self.client.openalex_work(doi)
-        return item
-
-    def citing_page(self, identifiers, page, deadline):
-        with self.client.explore_lookup("identity", deadline):
-            return self.client.citing_works_page(identifiers, page)
-
-    def find_citing_papers(self):
-        targets = {}
-        tasks = []
-        for identity, level in self.graph.levels.items():
-            if level != 0:
-                continue
-            node = self.graph.nodes[identity]
-            if node.openalex_id:
-                targets.setdefault(node.openalex_id, set()).add(identity)
-            else:
-                tasks.append(
-                    (identity, lambda deadline, node=node: self.cited_seed(node, deadline))
-                )
+    def find_citing_papers(self, *, refresh=False):
+        targets = [key for key, level in self.graph.levels.items() if level == 0]
+        tasks = [
+            (
+                key,
+                lambda deadline, node=self.graph.nodes[key]: self.fetch(node, deadline, "identity"),
+            )
+            for key in targets
+            if not paper_identities(self.graph.nodes[key])
+        ]
         message = "Finding papers that cite the seeds…"
         self.publish(message, force=True)
         for identity, item, _ in self.run_jobs(tasks, message):
-            if item and (identifier := item.get("_openalex_id")):
+            if item:
                 node = self.graph.nodes[identity]
+                found = parse_work(item)
                 self.graph.nodes[identity] = replace(
                     node,
-                    openalex_id=identifier,
-                    doi=node.doi or item.get("DOI", ""),
+                    doi=found.doi,
+                    openalex_id=found.openalex_id,
+                    semantic_id=found.semantic_id,
+                    europe_pmc_id=found.europe_pmc_id,
                     needs_doi=False,
                 )
-                targets.setdefault(identifier, set()).add(identity)
-            else:
-                self.graph.truncated = True
-                self.graph.warn("Some seeds could not be matched in OpenAlex for parent lookup.")
 
         identities = {
-            key: node.id
-            for node in self.graph.nodes.values()
-            for key in (node.doi, node.openalex_id)
-            if key
+            key: node.id for node in self.graph.nodes.values() for key in paper_identities(node)
         }
+        resolver = IncomingCitationResolver(self.client, self.index, self.run_jobs)
         for depth in range(1, self.graph.parent_depth + 1):
             if not targets:
                 break
-            targets = self.expand_citing_level(targets, identities, depth)
+            targets = self.expand_citing_level(resolver, targets, identities, depth, refresh)
 
-    def expand_citing_level(self, targets, identities, depth):
-        identifiers = sorted(targets)
-        batches = [
-            identifiers[start : start + CITING_BATCH]
-            for start in range(0, len(identifiers), CITING_BATCH)
-        ]
+    def expand_citing_level(self, resolver, targets, identities, depth, refresh):
         next_targets = {}
-        incomplete = False
-        deadline = monotonic() + self.lookup_seconds
         message = f"Finding citing papers · parent level {depth}…"
-        page = 1
-        while batches and page <= MAX_CITING_PAGE and monotonic() < deadline:
-            tasks = [
-                (batch, lambda until, batch=batch, page=page: self.citing_page(batch, page, until))
-                for batch in batches
-            ]
-            batches = []
-            for batch, result, _ in self.run_jobs(tasks, message, deadline=deadline):
-                if result is None:
-                    incomplete = True
-                    continue
-                works, more = result
-                if more:
-                    batches.append(batch)
-                for item in works:
-                    self.add_citing_work(item, targets, identities, next_targets, depth)
-            page += 1
-        if batches or incomplete:
+
+        def emit(target, works):
+            for item in works:
+                source = self.add_citing_work(item, target, identities, depth)
+                if source and self.graph.levels[source] == -depth:
+                    next_targets[source] = None
+
+        papers = [self.graph.nodes[key] for key in dict.fromkeys(map(self.canonical, targets))]
+        if not resolver.resolve(
+            papers, emit, message, monotonic() + self.lookup_seconds, refresh=refresh
+        ):
             self.graph.truncated = True
             self.graph.warn("Some citing papers may be missing. Rebuild map to retry.")
         self.publish(message, force=True)
         return next_targets
 
-    def add_citing_work(self, item, targets, identities, next_targets, depth):
+    def add_citing_work(self, item, target, identities, depth):
         work = parse_work(item)
-        cited = {
-            self.canonical(target)
-            for ref in item["reference"]
-            for target in targets.get(ref["_openalex_id"], ())
-        }
-        doi_match = self.canonical(identities.get(work.doi, work.id))
-        identifier_match = self.canonical(identities.get(work.openalex_id, work.id))
-        identity = doi_match if doi_match in self.graph.nodes else identifier_match
-        if not cited - {identity}:
-            return
-        if doi_match != identifier_match and all(
-            key in self.graph.nodes for key in (doi_match, identifier_match)
-        ):
-            existing = self.graph.nodes[doi_match]
-            self.replace_node(identifier_match, replace(existing, openalex_id=work.openalex_id))
-        cited = {self.canonical(target) for target in cited} - {identity}
-        if not cited:
-            return
+        keys = paper_identities(work)
+        matches = dict.fromkeys(
+            self.canonical(identities[key]) for key in keys if key in identities
+        )
+        identity = next(iter(matches), work.id)
+        for duplicate in matches:
+            if duplicate != identity:
+                self.replace_node(duplicate, self.graph.nodes[identity])
+        target = self.canonical(target)
+        if identity == target:
+            return None
         existing = self.graph.nodes.get(identity)
         if existing and not existing.source and self.graph.levels[identity] > 0:
             self.replace_node(identity, replace(work, id=identity))
@@ -484,22 +463,23 @@ class CitationExplorer:
                 existing,
                 doi=existing.doi or work.doi,
                 openalex_id=existing.openalex_id or work.openalex_id,
+                semantic_id=existing.semantic_id or work.semantic_id,
+                europe_pmc_id=existing.europe_pmc_id or work.europe_pmc_id,
             )
         else:
             self.graph.nodes[identity] = replace(work, id=identity)
-        for key in (work.doi, work.openalex_id):
-            if key:
-                identities[key] = identity
-        self.graph.edges.update((identity, target) for target in cited)
+        identities.update(dict.fromkeys(keys, identity))
+        self.graph.edges.add((identity, target))
         if self.graph.levels.get(identity, 1) > 0:
             self.graph.levels[identity] = -depth
-        if self.graph.levels[identity] == -depth:
-            next_targets.setdefault(work.openalex_id, set()).add(identity)
+        return identity
 
     def fetch(self, node, deadline, field):
         with self.client.explore_lookup(field, deadline):
             if node.doi or node.openalex_id:
                 return self.client.work(node.doi or node.openalex_id)
+            if node.semantic_id or node.europe_pmc_id:
+                return citing_metadata(self.client, node)
             if node.local_paths:
                 paper = self.client.store.library.get(node.local_paths[0])
                 if paper:

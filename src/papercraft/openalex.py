@@ -2,6 +2,8 @@
 
 import re
 
+from papercraft.metadata_providers import pubmed_id
+
 
 def work_id(value):
     value = str(value or "").removeprefix("https://openalex.org/")
@@ -65,6 +67,7 @@ def normalize_work(record):
         "volume": biblio.get("volume"),
         "page": biblio.get("first_page"),
         "_openalex_id": identity,
+        "_europe_pmc_id": pubmed_id((record.get("ids") or {}).get("pmid")),
         "_registry": "OpenAlex",
         "_preview_url": preview_url,
         "_landing_url": location.get("landing_page_url") or record.get("id", ""),
