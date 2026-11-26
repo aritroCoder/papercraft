@@ -9,6 +9,8 @@ from papercraft.doi_matching import title_key
 from papercraft.metadata_providers import doi_value
 from papercraft.openalex import work_id
 
+REFRESH_SECONDS = 7 * 24 * 3600
+
 
 def reference_identity(ref):
     doi = doi_value(ref.get("DOI"))
@@ -55,6 +57,9 @@ class CitationIndex:
                 CREATE TABLE IF NOT EXISTS citation_papers (
                     identity TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS citation_incoming (
+                    identity TEXT PRIMARY KEY, payload TEXT NOT NULL, checked REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS citation_migrations (
                     root TEXT PRIMARY KEY
                 );
@@ -77,7 +82,7 @@ class CitationIndex:
             for offset in range(0, len(identities), 500):
                 batch = identities[offset : offset + 500]
                 placeholders = ", ".join("?" for _ in batch)
-                # Table names come only from the two citation-index readers.
+                # Table names come only from citation-index readers.
                 yield from db.execute(
                     f"SELECT * FROM {table} WHERE identity IN ({placeholders})", batch
                 )
@@ -110,6 +115,24 @@ class CitationIndex:
             result[row["identity"]] = ReferencePaper(**payload)
         return result
 
+    def citing_works(self, identities):
+        cutoff = time.time() - REFRESH_SECONDS
+        return {
+            row["identity"]: json.loads(row["payload"])
+            for row in self._records("citation_incoming", identities)
+            if row["checked"] >= cutoff
+        }
+
+    def save_citing_works(self, results):
+        if not results:
+            return
+        checked = time.time()
+        with self.library.connect() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO citation_incoming VALUES (?,?,?)",
+                [(key, json.dumps(works), checked) for key, works in results.items()],
+            )
+
     def save_paper(self, paper, alias=None):
         payload = asdict(paper)
         payload.update(
@@ -130,6 +153,8 @@ class CitationIndex:
                     "preview_url",
                     "landing_url",
                     "openalex_id",
+                    "semantic_id",
+                    "europe_pmc_id",
                     "pdf_url",
                     "citation",
                     "source",

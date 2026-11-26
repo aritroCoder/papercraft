@@ -5,8 +5,13 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from time import monotonic, time
 
-from papercraft.citation_index import pdf_identity, reference_identity
+from papercraft.citation_index import REFRESH_SECONDS, pdf_identity, reference_identity
 from papercraft.doi_matching import bibliographic_match
+from papercraft.incoming_citations import (
+    IncomingCitationResolver,
+    citing_metadata,
+    paper_identities,
+)
 from papercraft.pdf_bibliography import read_bibliography
 from papercraft.reference_filters import incoming_counts, ordered_papers
 from papercraft.references import (
@@ -22,7 +27,7 @@ from papercraft.references import (
 )
 
 LOOKUP_SECONDS = 4.0
-REFRESH_SECONDS = 7 * 24 * 3600
+LOOKUP_WORKERS = 16
 LOOKUP_BATCH = 30
 MATCH_BATCH = 8
 
@@ -55,21 +60,26 @@ class CitationExplorer:
             self.last_update = now
             self.progress(self.graph.snapshot(), message)
 
-    def run_jobs(self, tasks, status):
-        """Apply completed work immediately. Requests and scheduler waits share a deadline."""
-        deadline = monotonic() + self.lookup_seconds
+    def run_jobs(self, tasks, status, *, deadline=None):
+        """Yield completed work. Callers can queue continuations in a shared deque."""
+        if deadline is None:
+            deadline = monotonic() + self.lookup_seconds
         if not tasks:
             return
-        pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="citation")
+        queue = tasks if isinstance(tasks, deque) else deque(tasks)
+        pool = ThreadPoolExecutor(max_workers=LOOKUP_WORKERS, thread_name_prefix="citation")
 
         def run(task):
             check_cancel(self.cancel)
             return task(deadline)
 
         try:
-            pending = {pool.submit(run, task): key for key, task in tasks}
-            while pending and monotonic() < deadline:
+            pending = {}
+            while (pending or queue) and monotonic() < deadline:
                 check_cancel(self.cancel)
+                while queue and len(pending) < LOOKUP_WORKERS:
+                    key, task = queue.popleft()
+                    pending[pool.submit(run, task)] = key
                 done, _ = wait(
                     pending,
                     timeout=max(0, min(0.1, deadline - monotonic())),
@@ -87,7 +97,11 @@ class CitationExplorer:
             for future, key in pending.items():
                 future.cancel()
                 yield key, None, "Lookup timed out"
-            if pending:
+            timed_out = bool(pending or queue)
+            while queue:
+                key, _ = queue.popleft()
+                yield key, None, "Lookup timed out"
+            if timed_out:
                 self.publish(status, force=True)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -116,6 +130,16 @@ class CitationExplorer:
                 dict.fromkeys((*old.local_paths, *(existing.local_paths if existing else ())))
             ),
             abstract=paper.abstract or old.abstract or (existing.abstract if existing else ""),
+            doi=paper.doi or old.doi or (existing.doi if existing else ""),
+            openalex_id=paper.openalex_id
+            or old.openalex_id
+            or (existing.openalex_id if existing else ""),
+            semantic_id=paper.semantic_id
+            or old.semantic_id
+            or (existing.semantic_id if existing else ""),
+            europe_pmc_id=paper.europe_pmc_id
+            or old.europe_pmc_id
+            or (existing.europe_pmc_id if existing else ""),
             citation=old.citation or (existing.citation if existing else "") or paper.citation,
             authors=paper.authors or old.authors or (existing.authors if existing else ""),
             year=paper.year or old.year or (existing.year if existing else ""),
@@ -128,8 +152,11 @@ class CitationExplorer:
         )
         if target != identity:
             self.graph.aliases[identity] = target
+            level = self.graph.levels.pop(identity)
             self.graph.levels[target] = min(
-                self.graph.levels.pop(identity), self.graph.levels.get(target, self.graph.depth)
+                level,
+                self.graph.levels.get(target, level),
+                key=lambda level: (level > 0, abs(level)),
             )
             if existing is None:
                 # Keep the matched citation in its original bibliography position.
@@ -285,9 +312,10 @@ class CitationExplorer:
             self.index.save_bibliography(pdf_identity(paper), refs, checked=True)
         return refs
 
-    def build(self, papers, depth, *, refresh=False):
+    def build(self, papers, depth, *, parent_depth=0, refresh=False):
         papers = list(papers)
         self.graph.depth = depth
+        self.graph.parent_depth = parent_depth
         for paper in papers:
             key = "local:" + paper.path
             doi = self.client.store.linked_doi(paper) or paper.doi
@@ -355,14 +383,103 @@ class CitationExplorer:
                     if self.graph.levels[identity] == level
                 ]
                 self.expand_level(ids, follow=level < depth, refresh=refresh)
+            if parent_depth:
+                self.find_citing_papers(refresh=refresh)
         except Cancelled:
             self.graph.warn("Discovery cancelled. Discovered references were kept.")
         return self.finish()
+
+    def find_citing_papers(self, *, refresh=False):
+        targets = [key for key, level in self.graph.levels.items() if level == 0]
+        tasks = [
+            (
+                key,
+                lambda deadline, node=self.graph.nodes[key]: self.fetch(node, deadline, "identity"),
+            )
+            for key in targets
+            if not paper_identities(self.graph.nodes[key])
+        ]
+        message = "Finding papers that cite the seeds…"
+        self.publish(message, force=True)
+        for identity, item, _ in self.run_jobs(tasks, message):
+            if item:
+                node = self.graph.nodes[identity]
+                found = parse_work(item)
+                self.graph.nodes[identity] = replace(
+                    node,
+                    doi=found.doi,
+                    openalex_id=found.openalex_id,
+                    semantic_id=found.semantic_id,
+                    europe_pmc_id=found.europe_pmc_id,
+                    needs_doi=False,
+                )
+
+        identities = {
+            key: node.id for node in self.graph.nodes.values() for key in paper_identities(node)
+        }
+        resolver = IncomingCitationResolver(self.client, self.index, self.run_jobs)
+        for depth in range(1, self.graph.parent_depth + 1):
+            if not targets:
+                break
+            targets = self.expand_citing_level(resolver, targets, identities, depth, refresh)
+
+    def expand_citing_level(self, resolver, targets, identities, depth, refresh):
+        next_targets = {}
+        message = f"Finding citing papers · parent level {depth}…"
+
+        def emit(target, works):
+            for item in works:
+                source = self.add_citing_work(item, target, identities, depth)
+                if source and self.graph.levels[source] == -depth:
+                    next_targets[source] = None
+
+        papers = [self.graph.nodes[key] for key in dict.fromkeys(map(self.canonical, targets))]
+        if not resolver.resolve(
+            papers, emit, message, monotonic() + self.lookup_seconds, refresh=refresh
+        ):
+            self.graph.truncated = True
+            self.graph.warn("Some citing papers may be missing. Rebuild map to retry.")
+        self.publish(message, force=True)
+        return next_targets
+
+    def add_citing_work(self, item, target, identities, depth):
+        work = parse_work(item)
+        keys = paper_identities(work)
+        matches = dict.fromkeys(
+            self.canonical(identities[key]) for key in keys if key in identities
+        )
+        identity = next(iter(matches), work.id)
+        for duplicate in matches:
+            if duplicate != identity:
+                self.replace_node(duplicate, self.graph.nodes[identity])
+        target = self.canonical(target)
+        if identity == target:
+            return None
+        existing = self.graph.nodes.get(identity)
+        if existing and not existing.source and self.graph.levels[identity] > 0:
+            self.replace_node(identity, replace(work, id=identity))
+        elif existing:
+            self.graph.nodes[identity] = replace(
+                existing,
+                doi=existing.doi or work.doi,
+                openalex_id=existing.openalex_id or work.openalex_id,
+                semantic_id=existing.semantic_id or work.semantic_id,
+                europe_pmc_id=existing.europe_pmc_id or work.europe_pmc_id,
+            )
+        else:
+            self.graph.nodes[identity] = replace(work, id=identity)
+        identities.update(dict.fromkeys(keys, identity))
+        self.graph.edges.add((identity, target))
+        if self.graph.levels.get(identity, 1) > 0:
+            self.graph.levels[identity] = -depth
+        return identity
 
     def fetch(self, node, deadline, field):
         with self.client.explore_lookup(field, deadline):
             if node.doi or node.openalex_id:
                 return self.client.work(node.doi or node.openalex_id)
+            if node.semantic_id or node.europe_pmc_id:
+                return citing_metadata(self.client, node)
             if node.local_paths:
                 paper = self.client.store.library.get(node.local_paths[0])
                 if paper:
@@ -470,6 +587,8 @@ class CitationExplorer:
     def expand(self, graph, identity):
         self.graph = graph.snapshot()
         self.graph.interactive = True
+        if graph.levels[identity] < 0:
+            return self.graph
         if graph.levels[identity] == graph.depth and graph.depth < 4:
             self.graph.depth += 1
         refs, checked = self.index.bibliography(identity)
@@ -541,7 +660,7 @@ class CitationExplorer:
         while frontier:
             parent = frontier.popleft()
             for child in children.get(parent, ()):
-                if child not in levels:
+                if child not in levels and self.graph.levels[child] >= 0:
                     levels[child] = levels[parent] + 1
                     frontier.append(child)
         self.graph.levels.update(levels)
@@ -550,11 +669,15 @@ class CitationExplorer:
                 self.graph.nodes[identity] = replace(paper, references_status="")
             if paper.lookup_status == "Matching paper…":
                 self.graph.nodes[identity] = replace(self.graph.nodes[identity], lookup_status="")
-        self.graph.complete = not self.cancel.is_set() and not any(
-            "timed out" in p.lookup_status.lower()
-            or "timed out" in p.references_status.lower()
-            or "unavailable" in p.lookup_status.lower()
-            or "unavailable" in p.references_status.lower()
-            for p in self.graph.nodes.values()
+        self.graph.complete = (
+            not (self.graph.parent_depth and self.graph.truncated)
+            and not self.cancel.is_set()
+            and not any(
+                "timed out" in p.lookup_status.lower()
+                or "timed out" in p.references_status.lower()
+                or "unavailable" in p.lookup_status.lower()
+                or "unavailable" in p.references_status.lower()
+                for p in self.graph.nodes.values()
+            )
         )
         return self.graph

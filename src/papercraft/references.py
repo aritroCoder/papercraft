@@ -106,6 +106,8 @@ class ReferencePaper:
     citation: str = ""
     lookup_status: str = ""
     references_status: str = ""
+    semantic_id: str = ""
+    europe_pmc_id: str = ""
 
 
 @dataclass
@@ -119,6 +121,7 @@ class ReferenceGraph:
     truncated: bool = False
     aliases: dict[str, str] = field(default_factory=dict, compare=False)
     interactive: bool = field(default=False, compare=False)
+    parent_depth: int = 0
 
     def snapshot(self):
         return ReferenceGraph(
@@ -131,6 +134,7 @@ class ReferenceGraph:
             self.truncated,
             dict(self.aliases),
             self.interactive,
+            self.parent_depth,
         )
 
     def parents(self, identity):
@@ -291,13 +295,13 @@ class MetadataResolver:
         self._memory[key] = payload
         self.store.cache(key, payload)
 
-    def request(self, path, params=None, provider="crossref", *, body=None):
+    def request(self, path, params=None, provider="crossref", *, body=None, validate=None):
         # One request per cache key, even when multiple seeds cite the same work.
         key = self.cache_key(path, params, provider) + (
             json.dumps(body, sort_keys=True) if body else ""
         )
         with self.scheduler.single_flight(self.flight_key(key), self.check_lookup):
-            return self._request(path, params, provider, body=body)
+            return self._request(path, params, provider, body=body, validate=validate)
 
     def flight_key(self, key):
         scope = id(self) if self.refresh_cache else str(self.store.library.path)
@@ -336,7 +340,7 @@ class MetadataResolver:
     def provider_limits(self, provider, response):
         self.scheduler.limits(provider, response)
 
-    def _request(self, path, params=None, provider="crossref", *, body=None):
+    def _request(self, path, params=None, provider="crossref", *, body=None, validate=None):
         self.check_lookup()
         base_url, name, *_ = PROVIDERS[provider]
         if provider == "crossref":
@@ -345,8 +349,10 @@ class MetadataResolver:
             json.dumps(body, sort_keys=True) if body else ""
         )
         cached = self.cached(key)
-        if cached is not None:
-            return None if cached == {"_not_found": True} else cached
+        if cached == {"_not_found": True}:
+            return None
+        if cached is not None and (validate is None or validate(cached)):
+            return cached
         try:
             with self.provider_slot(provider):
                 with self._state_lock:
@@ -382,6 +388,8 @@ class MetadataResolver:
                     return None
                 response.raise_for_status()
                 payload = decode_payload(provider, response)
+                if validate is not None and not validate(payload):
+                    raise ValueError("Invalid metadata response")
                 self.scheduler.success(provider)
                 with self._state_lock:
                     self.provider_errors.pop(provider, None)
@@ -418,10 +426,11 @@ class MetadataResolver:
                 "Try Build map later; manual linking is not required yet."
             )
 
-    def openalex_work(self, identity):
+    def openalex_work(self, identity, *, required=False):
         identifier = openalex_id(identity)
         path = identifier or "https://doi.org/" + normalize_doi(identity)
-        record = self.optional_request("/works/" + quote(path, safe=""), provider="openalex")
+        request = self.request if required else self.optional_request
+        record = request("/works/" + quote(path, safe=""), provider="openalex")
         item = openalex_work(record) if record else None
         # A DOI lookup must never attach metadata for a different DOI.
         if item and not identifier and item["DOI"] != normalize_doi(identity):
@@ -480,6 +489,8 @@ class MetadataResolver:
             "_preview_url",
             "_landing_url",
             "_openalex_id",
+            "_semantic_id",
+            "_europe_pmc_id",
             "link",
             "license",
         ):
@@ -1123,9 +1134,24 @@ def datacite_work(record):
 def parse_work(item: dict) -> ReferencePaper:
     doi = normalize_doi(item["DOI"]) if item.get("DOI") else ""
     identifier = openalex_id(item.get("_openalex_id"))
-    if not doi and not identifier:
+    semantic = item.get("_semantic_id", "")
+    europe = item.get("_europe_pmc_id", "")
+    namespace, value = next(
+        (
+            (key, value)
+            for key, value in (
+                ("doi", doi),
+                ("openalex", identifier),
+                ("semantic_scholar", semantic),
+                ("europe_pmc", europe),
+            )
+            if value
+        ),
+        ("", ""),
+    )
+    if not value:
         raise DiscoveryError("The metadata record has no stable paper identifier.")
-    titles = item.get("title") or [doi or identifier]
+    titles = item.get("title") or [value]
     authors = "; ".join(
         " ".join(filter(None, [a.get("given"), a.get("family")])) or a.get("name", "")
         for a in (item.get("author") or [])[:30]
@@ -1156,7 +1182,7 @@ def parse_work(item: dict) -> ReferencePaper:
         "",
     )
     return ReferencePaper(
-        "doi:" + doi if doi else "openalex:" + identifier,
+        f"{namespace}:{value}",
         plain(titles[0])[:1000],
         authors[:2000],
         year,
@@ -1168,6 +1194,8 @@ def parse_work(item: dict) -> ReferencePaper:
         venue=plain("; ".join(filter(None, item.get("container-title") or [])))[:1000],
         source=item.get("_registry", "Crossref"),
         openalex_id=identifier,
+        semantic_id=semantic,
+        europe_pmc_id=europe,
         preview_url=item.get("_preview_url")
         or next(
             (

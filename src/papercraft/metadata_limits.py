@@ -49,7 +49,8 @@ class ProviderScheduler:
                 self._flights.remove(key)
                 self.condition.notify_all()
 
-    def rank(self, providers):
+    def rank(self, providers, *, queued=None, extra=None):
+        queued, extra = queued or {}, extra or {}
         with self.condition:
             now = time.monotonic()
             return sorted(
@@ -57,7 +58,10 @@ class ProviderScheduler:
                 key=lambda name: (
                     max(self.health[name].blocked_until, self.health[name].next_request, now)
                     - now
-                    + self.health[name].active / self.concurrency[name] * self.health[name].latency,
+                    + self.health[name].active / self.concurrency[name] * self.health[name].latency
+                    + queued.get(name, 0)
+                    * max(self.intervals[name], self.health[name].latency / self.concurrency[name])
+                    + extra.get(name, 0) * self.health[name].latency,
                     list(PROVIDERS).index(name),
                 ),
             )

@@ -1,7 +1,6 @@
 """Credential-free scholarly adapters using the resolver's common work schema.
 
-Only outgoing references are normalized. Related works and citing articles are never
-used as bibliographies. API contracts are linked in README.md.
+The reference field describes outgoing citations. API contracts are linked in README.md.
 """
 
 import re
@@ -25,6 +24,23 @@ SEMANTIC_FIELDS = (
 )
 
 
+def semantic_id(value):
+    value = str(value or "").lower()
+    return value if re.fullmatch(r"[0-9a-f]{40}", value) else ""
+
+
+def europe_pmc_id(source, identity):
+    source, identity = str(source or ""), str(identity or "")
+    if re.fullmatch(r"[A-Z]+", source) and re.fullmatch(r"[A-Za-z0-9]+", identity):
+        return f"{source}/{identity}"
+    return ""
+
+
+def pubmed_id(value):
+    identity = str(value or "").rstrip("/").rsplit("/", 1)[-1]
+    return europe_pmc_id("MED", identity) if identity.isdigit() else ""
+
+
 def doi_value(value):
     value = re.sub(
         r"^https?://(?:dx\.)?doi.org/|^doi:\s*", "", str(value or "").strip(), flags=re.I
@@ -32,9 +48,9 @@ def doi_value(value):
     return value.casefold() if re.fullmatch(r"10\.\d{4,9}/[^\s<>]+", value, re.I) else ""
 
 
-def work(doi, title, authors, year, source, **fields):
+def work(doi, title, authors, year, source, *, allow_missing_doi=False, **fields):
     doi = doi_value(doi)
-    if not doi or not title:
+    if not title or not (doi or allow_missing_doi):
         return None
     return {
         "DOI": doi,
@@ -50,8 +66,10 @@ def work(doi, title, authors, year, source, **fields):
     }
 
 
-def semantic_work(record):
+def semantic_work(record, *, allow_missing_doi=False):
     ids = record.get("externalIds") or {}
+    identifier = semantic_id(record.get("paperId"))
+    europe_id = pubmed_id(ids.get("PubMed"))
     doi = ids.get("DOI") or ("10.48550/arxiv." + ids["ArXiv"] if ids.get("ArXiv") else "")
     references = []
     for ref in record.get("references") or []:
@@ -73,18 +91,23 @@ def semantic_work(record):
         [a.get("name", "") for a in record.get("authors") or []],
         record.get("year"),
         "Semantic Scholar",
+        allow_missing_doi=allow_missing_doi and bool(identifier or europe_id),
         abstract=record.get("abstract") or "",
         reference=references,
         **{
             "container-title": [record.get("venue") or ""],
             "_preview_url": (record.get("openAccessPdf") or {}).get("url") or "",
-            "_landing_url": record.get("url") or "",
+            "_landing_url": record.get("url")
+            or (f"https://www.semanticscholar.org/paper/{identifier}" if identifier else ""),
+            "_semantic_id": identifier,
+            "_europe_pmc_id": europe_id,
         },
     )
 
 
-def europe_work(record):
+def europe_work(record, *, allow_missing_doi=False):
     journal = record.get("journalInfo") or {}
+    identifier = europe_pmc_id(record.get("source"), record.get("id"))
     return work(
         record.get("doi"),
         record.get("title"),
@@ -92,8 +115,18 @@ def europe_work(record):
         or [a.strip() for a in (record.get("authorString") or "").split(",")],
         record.get("pubYear"),
         "Europe PMC",
+        allow_missing_doi=allow_missing_doi and bool(identifier),
         abstract=record.get("abstractText") or "",
-        **{"container-title": [(journal.get("journal") or {}).get("title") or ""]},
+        **{
+            "container-title": [
+                (journal.get("journal") or {}).get("title")
+                or record.get("journalTitle")
+                or record.get("journalAbbreviation")
+                or ""
+            ],
+            "_europe_pmc_id": identifier,
+            "_landing_url": f"https://europepmc.org/article/{identifier}" if identifier else "",
+        },
     )
 
 
