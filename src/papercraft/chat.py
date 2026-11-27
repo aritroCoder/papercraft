@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from copy import deepcopy
 from dataclasses import replace
 
 from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, Signal
@@ -99,6 +100,11 @@ class ChatPanel(QWidget):
         self.source_paths = set()
         self.activity_label = None
         self.activity_toggle = None
+        self._rendered_conversation = None
+        self._rendered_turns = []
+        self._body = None
+        self._body_layout = None
+        self._empty_widget = None
         self.response_status = False
         self.quote = None
         self.job = None
@@ -548,75 +554,145 @@ class ChatPanel(QWidget):
             self.quote_text.setMaximumHeight(180)
             self.quote_text.setToolTip(text)
 
-    def render(self, pending=None):
-        body = QWidget(objectName="chatMessages")
-        layout = QVBoxLayout(body)
-        layout.setContentsMargins(0, 8, 0, 8)
+    def build_empty_state(self, parent=None):
+        widget = QWidget(parent)
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
+        intro = plain_label("What would you like to explore?")
+        intro.setObjectName("chatPrompt")
+        layout.addWidget(intro)
+        for prompt in [
+            "Summarize the main contribution.",
+            "Explain the method simply.",
+            "What are the limitations?",
+        ]:
+            button = QPushButton(prompt)
+            button.setObjectName("suggestion")
+            button.clicked.connect(lambda _checked=False, p=prompt: self.composer.setPlainText(p))
+            layout.addWidget(button)
+        help_text = plain_label(
+            "Select a passage in the PDF and choose Add to chat to ask about it."
+        )
+        help_text.setProperty("muted", True)
+        layout.addWidget(help_text)
+        return widget
+
+    def build_turn(self, index, turn, parent=None):
+        container = QWidget(parent)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(18)
+        origin = {
+            "conversation_id": self.conversation,
+            "message_index": index,
+            "sources": turn.get("sources", []),
+            "legacy_path": turn.get("legacy_path", self.conversation),
+            "role": "user",
+        }
+        self.message(layout, "YOU", turn["question"], turn.get("quote"), origin=origin)
+        if turn.get("error"):
+            detail = plain_label(turn["error"])
+            layout.addWidget(detail)
+        if turn.get("tools") or not turn.get("answer"):
+            self.tool_card(layout, turn.get("tools", []), bool(turn.get("answer")), turn)
+        if turn.get("answer"):
+            self.message(
+                layout,
+                turn.get("connection", "ASSISTANT"),
+                turn["answer"],
+                pages=turn.get("pages", []),
+                sources=turn.get("sources", []),
+                origin={**origin, "role": "assistant"},
+            )
+            detail = plain_label(turn.get("context", ""))
+            detail.setProperty("muted", True)
+            layout.addWidget(detail)
+        return container
+
+    def render(self, pending=None):
         turns = self.store.turns(self.conversation)
         if self.unsaved_turn:
             turns[-1:] = [self.unsaved_turn[1]]
         if not self.temporary:
             self.title_label.setText(self.store.conversation(self.conversation)["title"])
-        self.activity_label = None
-        self.activity_toggle = None
-        if not turns and not pending:
-            intro = plain_label("What would you like to explore?")
-            intro.setObjectName("chatPrompt")
-            layout.addWidget(intro)
-            for prompt in [
-                "Summarize the main contribution.",
-                "Explain the method simply.",
-                "What are the limitations?",
-            ]:
-                button = QPushButton(prompt)
-                button.setObjectName("suggestion")
-                button.clicked.connect(
-                    lambda _checked=False, p=prompt: self.composer.setPlainText(p)
-                )
-                layout.addWidget(button)
-            help_text = plain_label(
-                "Select a passage in the PDF and choose Add to chat to ask about it."
-            )
-            help_text.setProperty("muted", True)
-            layout.addWidget(help_text)
-        for index, turn in enumerate(turns):
-            origin = {
-                "conversation_id": self.conversation,
-                "message_index": index,
-                "sources": turn.get("sources", []),
-                "legacy_path": turn.get("legacy_path", self.conversation),
-                "role": "user",
-            }
-            self.message(layout, "YOU", turn["question"], turn.get("quote"), origin=origin)
-            if turn.get("error"):
-                detail = plain_label(turn["error"])
-                layout.addWidget(detail)
-            if turn.get("tools") or not turn.get("answer"):
-                self.tool_card(layout, turn.get("tools", []), bool(turn.get("answer")), turn)
-            if turn.get("answer"):
-                self.message(
-                    layout,
-                    turn.get("connection", "ASSISTANT"),
-                    turn["answer"],
-                    pages=turn.get("pages", []),
-                    sources=turn.get("sources", []),
-                    origin={**origin, "role": "assistant"},
-                )
-                detail = plain_label(turn.get("context", ""))
-                detail.setProperty("muted", True)
-                layout.addWidget(detail)
 
-        layout.addStretch()
-        old = self.scroll.takeWidget()
-        if old:
-            old.deleteLater()
-        self.scroll.setWidget(body)
-        QTimer.singleShot(0, self, self.scroll_bottom)
-        QTimer.singleShot(50, self, self.scroll_bottom)
+        same_chat = self._body is not None and self._rendered_conversation == self.conversation
+        if not same_chat:
+            body = QWidget(objectName="chatMessages")
+            layout = QVBoxLayout(body)
+            layout.setContentsMargins(0, 8, 0, 8)
+            layout.setSpacing(18)
+            layout.addStretch()
+            old = self.scroll.takeWidget()
+            if old:
+                old.deleteLater()
+            self._body, self._body_layout = body, layout
+            self._empty_widget = None
+            self._rendered_turns = []
+            self._rendered_conversation = self.conversation
+            self.activity_label = None
+            self.activity_toggle = None
+            self.scroll.setWidget(body)
+
+        scroll_bar = self.scroll.verticalScrollBar()
+        saved_scroll = scroll_bar.value() if same_chat else 0
+
+        self.scroll.setUpdatesEnabled(False)
+        try:
+            if not turns and not pending:
+                self.activity_label = None
+                self.activity_toggle = None
+                for _, widget in self._rendered_turns:
+                    self._body_layout.removeWidget(widget)
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+                self._rendered_turns = []
+                if self._empty_widget is None:
+                    self._empty_widget = self.build_empty_state(self._body)
+                    self._body_layout.insertWidget(0, self._empty_widget)
+            else:
+                if self._empty_widget is not None:
+                    self._body_layout.removeWidget(self._empty_widget)
+                    self._empty_widget.hide()
+                    self._empty_widget.setParent(None)
+                    self._empty_widget.deleteLater()
+                    self._empty_widget = None
+                common = 0
+                while (
+                    common < len(turns)
+                    and common < len(self._rendered_turns)
+                    and turns[common] == self._rendered_turns[common][0]
+                ):
+                    common += 1
+                stale = self._rendered_turns[common:]
+                if stale or common < len(turns):
+                    self.activity_label = None
+                    self.activity_toggle = None
+                self._rendered_turns = self._rendered_turns[:common]
+                # Insert replacements before removing stale widgets so scroll maximum
+                # does not transiently dip and clamp the user's scroll position.
+                insert_at = common
+                for index in range(common, len(turns)):
+                    widget = self.build_turn(index, turns[index], self._body)
+                    self._body_layout.insertWidget(insert_at, widget)
+                    self._rendered_turns.append((deepcopy(turns[index]), widget))
+                    insert_at += 1
+                for _, widget in stale:
+                    self._body_layout.removeWidget(widget)
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+        finally:
+            self.scroll.setUpdatesEnabled(True)
+        if same_chat:
+            scroll_bar.setValue(min(saved_scroll, scroll_bar.maximum()))
 
     def message(self, layout, role, text, quote=None, pages=None, sources=None, origin=None):
-        card = QFrame(objectName="userMessage" if role == "YOU" else "assistantMessage")
+        card = QFrame(
+            layout.parentWidget(), objectName="userMessage" if role == "YOU" else "assistantMessage"
+        )
         box = QVBoxLayout(card)
         box.setContentsMargins(12, 12, 12, 12)
         name = plain_label(role)
@@ -637,7 +713,7 @@ class ChatPanel(QWidget):
             excerpt = plain_label(f"“{quote['text']}”\n— {quote.get('title', '')} {source}")
             excerpt.setObjectName("messageQuote")
             box.addWidget(excerpt)
-        content = ChatText()
+        content = ChatText(card)
         content.setObjectName("chatText")
         content.setAccessibleName(f"{role} message")
         reference_numbers = {
@@ -705,9 +781,6 @@ class ChatPanel(QWidget):
             self.page_requested.emit(page)
         elif not path.startswith("library:"):
             self.source_requested.emit(path, page)
-
-    def scroll_bottom(self):
-        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
 
     def tool_card(self, layout, events, complete, turn):
         card = QFrame(objectName="toolActivity")
@@ -788,7 +861,6 @@ class ChatPanel(QWidget):
             if self.activity_label:
                 self.activity_label.setText(self.activity_text(events))
                 self.activity_toggle.setText("Tool activity")
-                QTimer.singleShot(0, self, self.scroll_bottom)
 
     def update_controls(self):
         busy = self.job is not None or self.unsaved_turn is not None
@@ -799,6 +871,8 @@ class ChatPanel(QWidget):
         self.settings_button.setEnabled(not busy)
         self.history_button.setEnabled(not busy)
         self.quote_card.setEnabled(not busy)
+        for button in self.scroll.findChildren(QPushButton, "retryPaperTools"):
+            button.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.send_button.setVisible(not busy)
         if not self.connections:

@@ -189,6 +189,16 @@ class ChatText(QTextBrowser):
         self.equations: list[Equation] = []
         self.math_errors: list[str] = []
         self._sizing = False
+        self._text_width = -1
+        self._style_key = None
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(0)
+        self._size_timer.timeout.connect(self.update_height)
+        self._style_timer = QTimer(self)
+        self._style_timer.setSingleShot(True)
+        self._style_timer.setInterval(0)
+        self._style_timer.timeout.connect(self.refresh_style)
         self.setObjectName("chatText")
         self.setReadOnly(True)
         self.setOpenLinks(False)
@@ -249,36 +259,44 @@ class ChatText(QTextBrowser):
         md.renderer.rules["table_open"] = lambda *_args: (
             '<table border="1" cellspacing="0" cellpadding="6">\n'
         )
-        self.document().setDefaultStyleSheet(self.document_style())
-        self.setHtml(md.render(text).strip())
-        # Replace only renderer-owned images with native vector objects.
-        positions = []
-        block = self.document().begin()
-        while block.isValid():
-            iterator = block.begin()
-            while not iterator.atEnd():
-                fragment = iterator.fragment()
-                if fragment.isValid() and fragment.charFormat().isImageFormat():
-                    name = fragment.charFormat().toImageFormat().name()
-                    if name.startswith("papercraft-math:"):
-                        positions.append((fragment.position(), int(name.split(":")[1])))
-                iterator += 1
-            block = block.next()
-        for position, number in positions:
-            cursor = QTextCursor(self.document())
-            cursor.setPosition(position)
-            cursor.movePosition(
-                QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor
-            )
-            format = QTextCharFormat()
-            format.setObjectType(MATH_OBJECT)
-            format.setProperty(FORMULA_ID, number)
-            format.setToolTip(self.equations[number].source)
-            format.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
-            cursor.setCharFormat(format)
+        style = self.document_style()
+        self._style_key = (style, self.font().key())
+        self._text_width = -1
+        self._sizing = True
+        try:
+            self.document().setDefaultStyleSheet(style)
+            self.setHtml(md.render(text).strip())
+            # Replace only renderer-owned images with native vector objects.
+            positions = []
+            block = self.document().begin()
+            while block.isValid():
+                iterator = block.begin()
+                while not iterator.atEnd():
+                    fragment = iterator.fragment()
+                    if fragment.isValid() and fragment.charFormat().isImageFormat():
+                        name = fragment.charFormat().toImageFormat().name()
+                        if name.startswith("papercraft-math:"):
+                            positions.append((fragment.position(), int(name.split(":")[1])))
+                    iterator += 1
+                block = block.next()
+            for position, number in positions:
+                cursor = QTextCursor(self.document())
+                cursor.setPosition(position)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor
+                )
+                format = QTextCharFormat()
+                format.setObjectType(MATH_OBJECT)
+                format.setProperty(FORMULA_ID, number)
+                format.setToolTip(self.equations[number].source)
+                format.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+                cursor.setCharFormat(format)
+        finally:
+            self._sizing = False
         self.setToolTip(
             "Some LaTeX could not be rendered; its source is shown." if self.math_errors else ""
         )
+        self.update_height()
         self.queue_size()
 
     def document_style(self):
@@ -385,24 +403,44 @@ class ChatText(QTextBrowser):
         menu.exec(event.globalPos())
         menu.deleteLater()
 
+    def wheelEvent(self, event):
+        delta = event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
+        horizontal = abs(delta.x()) > abs(delta.y()) or bool(
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        )
+        if horizontal and self.horizontalScrollBar().maximum() > 0:
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
     def queue_size(self, *_args):
-        QTimer.singleShot(0, self, self.update_height)
+        if not self._sizing:
+            self._size_timer.start()
 
     def update_height(self):
         if self._sizing:
             return
+        self._size_timer.stop()
         self._sizing = True
-        self.document().setTextWidth(max(1, self.viewport().width()))
-        height = math.ceil(self.document().size().height()) + 8
-        if self.horizontalScrollBar().maximum() > 0:
-            height += self.horizontalScrollBar().sizeHint().height()
-        if self.height() != height:
-            self.setFixedHeight(height)
-        self._sizing = False
+        try:
+            width = max(1, self.viewport().width())
+            if self._text_width != width or self.document().textWidth() != width:
+                self._text_width = width
+                self.document().setTextWidth(width)
+            height = math.ceil(self.document().size().height()) + 8
+            if self.horizontalScrollBar().maximum() > 0:
+                height += self.horizontalScrollBar().sizeHint().height()
+            if self.height() != height:
+                self.setFixedHeight(height)
+            if self.verticalScrollBar().value():
+                self.verticalScrollBar().setValue(0)
+        finally:
+            self._sizing = False
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.queue_size()
+        if event.size().width() != event.oldSize().width():
+            self.queue_size()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -414,9 +452,14 @@ class ChatText(QTextBrowser):
             if hasattr(self, "math_objects"):
                 self.math_objects.renderers.clear()
                 # Qt bakes HTML CSS into character formats, so refresh after a theme change.
-                QTimer.singleShot(0, self, self.refresh_style)
+                self._style_timer.start()
 
     def refresh_style(self):
+        if not self.source and not self.equations:
+            return
+        if (self.document_style(), self.font().key()) == self._style_key:
+            self.viewport().update()
+            return
         cursor = self.textCursor()
         start, end = cursor.anchor(), cursor.position()
         self.setText(self.source)
