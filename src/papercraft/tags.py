@@ -48,7 +48,7 @@ def color_icon(color):
     return QIcon(pixmap)
 
 
-def paint_tag(painter, rect, tag, theme, sidebar=False):
+def paint_tag(painter, rect, tag, theme, sidebar=False, wrap=False):
     """Keep label text in the theme's ink; user colors only tint the chip and dot."""
     base = QColor(theme.sidebar if sidebar else theme.paper)
     color = QColor(tag.color)
@@ -65,11 +65,15 @@ def paint_tag(painter, rect, tag, theme, sidebar=False):
     painter.drawEllipse(QRectF(rect.x() + 7, rect.center().y() - 3, 6, 6))
     painter.setPen(QColor((theme.sidebar_ink or theme.ink) if sidebar else theme.ink))
     text_rect = rect.adjusted(19, 0, -7, 0)
-    painter.drawText(
-        text_rect,
-        Qt.AlignmentFlag.AlignVCenter,
-        painter.fontMetrics().elidedText(tag.name, Qt.TextElideMode.ElideRight, text_rect.width()),
-    )
+    flags = Qt.AlignmentFlag.AlignVCenter
+    if wrap:
+        flags |= Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere
+        text = tag.name
+    else:
+        text = painter.fontMetrics().elidedText(
+            tag.name, Qt.TextElideMode.ElideRight, text_rect.width()
+        )
+    painter.drawText(text_rect, flags, text)
 
 
 class TagChip(QAbstractButton):

@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -66,10 +66,50 @@ class PaperDelegate(QStyledItemDelegate):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        window.paper_list.viewport().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            # A scrollbar also changes the available width for wrapping.
+            self.window.paper_list.scheduleDelayedItemsLayout()
+        return super().eventFilter(watched, event)
+
+    def tag_font(self):
+        font = QFont(self.window.search.font())
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.Normal)
+        return font
+
+    def tag_rects(self, paper, width):
+        """Wrap every tag, including names wider than the sidebar, without a count limit."""
+        metrics = QFontMetrics(self.tag_font())
+        width = max(28, width)
+        x = y = row_height = 0
+        rects = []
+        for tag in paper.tags:
+            chip_width = min(metrics.horizontalAdvance(tag.name) + 27, width)
+            if x and x + chip_width > width:
+                x = 0
+                y += row_height + 5
+                row_height = 0
+            text_bounds = metrics.boundingRect(
+                QRect(0, 0, chip_width - 26, 0),
+                Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere,
+                tag.name,
+            )
+            height = max(22, text_bounds.height() + 4)
+            rects.append(QRect(x, y, chip_width, height))
+            row_height = max(row_height, height)
+            x += chip_width + 5
+        return rects
 
     def sizeHint(self, option, index):
         paper = index.data(Qt.ItemDataRole.UserRole)
-        return QSize(240, 106 if paper and paper.tags else 80)
+        height = 80
+        if paper and paper.tags:
+            rects = self.tag_rects(paper, self.window.paper_list.viewport().width() - 28)
+            height = 84 + max(rect.bottom() + 1 for rect in rects)
+        return QSize(240, height)
 
     def paint(self, painter: QPainter, option, index):
         paper = index.data(Qt.ItemDataRole.UserRole)
@@ -134,23 +174,18 @@ class PaperDelegate(QStyledItemDelegate):
             ),
         )
         if paper.tags:
-            x = text_rect.x()
-            for i, tag in enumerate(paper.tags):
-                remaining = text_rect.right() - x + 1
-                reserve = 30 if i < len(paper.tags) - 1 else 0
-                width = min(
-                    painter.fontMetrics().horizontalAdvance(tag.name) + 27, remaining - reserve
+            painter.setFont(self.tag_font())
+            for tag, chip_rect in zip(
+                paper.tags, self.tag_rects(paper, text_rect.width()), strict=True
+            ):
+                paint_tag(
+                    painter,
+                    chip_rect.translated(text_rect.x(), rect.top() + 73),
+                    tag,
+                    theme,
+                    sidebar=True,
+                    wrap=True,
                 )
-                if width < 50 or i == 2:
-                    painter.setPen(QColor(theme.sidebar_muted or theme.muted))
-                    painter.drawText(
-                        QRect(x, rect.top() + 73, remaining, 22),
-                        Qt.AlignmentFlag.AlignVCenter,
-                        f"+{len(paper.tags) - i}",
-                    )
-                    break
-                paint_tag(painter, QRect(x, rect.top() + 73, width, 22), tag, theme, sidebar=True)
-                x += width + 5
         painter.restore()
 
 
@@ -385,6 +420,8 @@ class MainWindow(QMainWindow):
         self.paper_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.paper_list.setMouseTracking(True)
         self.paper_list.setUniformItemSizes(False)
+        self.paper_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.paper_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.paper_list.currentItemChanged.connect(self.select_item)
         self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
         side.addWidget(self.paper_list, 1)

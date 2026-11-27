@@ -2,13 +2,19 @@ import sqlite3
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QColorDialog, QMessageBox, QToolButton
+from PySide6.QtCore import QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
+    QMessageBox,
+    QStyleOptionViewItem,
+    QToolButton,
+)
 
 from papercraft.indexing import index_folder
 from papercraft.library import Library, Paper
-from papercraft.tags import TagChip
+from papercraft.tags import TagChip, paint_tag
 from papercraft.themes import THEMES
 from papercraft.window import MainWindow
 
@@ -150,6 +156,55 @@ def check_tag(picker, tag, checked=True):
 
 def titles(window):
     return {window.paper_list.item(i).text() for i in range(window.paper_list.count())}
+
+
+@pytest.mark.parametrize("count", [3, 40, 125])
+def test_paper_list_shows_every_tag_and_reflows_on_resize(qtbot, tagged_window, monkeypatch, count):
+    window, _, _ = tagged_window
+    names = ["A long research topic " * 3, "Unbroken" * 10]
+    names += [f"Topic {i}" for i in range(count - len(names))]
+    tags = [window.library.save_tag(name, "#6292c9") for name in names]
+    path = window.current.path
+    window.library.set_paper_tags(path, [tag.id for tag in tags])
+    window.tags_changed()
+    paper_list = window.paper_list
+    painted = []
+
+    def record(painter, rect, tag, theme, **kwargs):
+        painted.append((tag, QRect(rect)))
+        assert kwargs == {"sidebar": True, "wrap": True}
+        paint_tag(painter, rect, tag, theme, **kwargs)
+
+    monkeypatch.setattr("papercraft.window.paint_tag", record)
+    heights = []
+    for width in (480, 240, 480):
+        window.splitter.setSizes([width, window.splitter.width() - width])
+        qtbot.wait(50)
+        item = paper_list.currentItem()
+        index = paper_list.indexFromItem(item)
+        paper = item.data(Qt.ItemDataRole.UserRole)
+        rect = paper_list.visualItemRect(item)
+        heights.append(rect.height())
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, rect.width(), rect.height())
+        pixmap = QPixmap(option.rect.size())
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painted.clear()
+        painter = QPainter(pixmap)
+        try:
+            paper_list.itemDelegate().paint(painter, option, index)
+        finally:
+            painter.end()
+        assert [tag for tag, _ in painted] == list(paper.tags)
+        for i, (_, chip) in enumerate(painted):
+            assert option.rect.contains(chip)
+            assert chip.top() >= 76
+            assert all(not chip.intersects(other) for _, other in painted[:i])
+        # The next paper starts after all tags, even for a very tall entry.
+        next_rect = paper_list.visualItemRect(paper_list.item(paper_list.row(item) + 1))
+        assert next_rect.top() >= rect.top() + rect.height()
+    assert heights[1] > heights[0]
+    assert heights[2] == heights[0]
 
 
 def test_combined_filters_any_tag_and_saved_and_search(tagged_window):
