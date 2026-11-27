@@ -1,6 +1,9 @@
+from threading import Event
+
 import pytest
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from papercraft.ai import ChatStore, Connection
 from papercraft.chat import ChatPanel
@@ -74,3 +77,162 @@ def test_citations_wrap_and_messages_reflow_at_sidebar_width(qtbot, qapp, librar
         with qtbot.waitSignal(panel.page_requested) as signal:
             citations[-1].click()
         assert signal.args == [8]  # Page nine, zero-based native PDF navigation.
+
+
+def _dense_math_answer(prefix="Section"):
+    return "\n\n".join(
+        f"## {prefix} {i}\n\n"
+        f"Inline math $x_{i} = \\frac{{a}}{{b}}$ with prose that wraps in the chat pane.\n\n"
+        f"$$\nC_1(s, w) = 0, \\quad C_2(s, w) = 0\n$$\n\n"
+        f"| Wire | Constraint |\n| --- | --- |\n| Add | $a + b = c$ |"
+        for i in range(6)
+    )
+
+
+def test_chat_text_layout_stabilizes_and_yields_vertical_wheel_to_scroll_area(
+    qtbot, qapp, library, tmp_path
+):
+    store = ChatStore(library)
+    store.save_connection(Connection(model="test.model", name="Model"))
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    panel = ChatPanel(store, settings, lambda _path: "")
+    qtbot.addWidget(panel)
+    apply_theme(qapp, THEMES["Margin"], panel)
+    panel.resize(420, 640)
+    panel.show()
+    wide_eq = "$$" + "+".join(rf"\frac{{x_{{{i}}}}}{{y_{{{i}}}}}" for i in range(20)) + "$$"
+    for i in range(2):
+        store.append(
+            panel.conversation,
+            {
+                "question": f"Explain section {i}",
+                "answer": _dense_math_answer(f"Turn {i}") + "\n\n" + wide_eq,
+                "connection": "Model",
+            },
+        )
+    panel.render()
+    qtbot.wait(80)
+
+    texts = panel.scroll.findChildren(ChatText)
+    assert texts
+    spurious = []
+    for widget in texts:
+        assert widget.verticalScrollBar().maximum() == 0
+        widget.document().documentLayout().documentSizeChanged.connect(
+            lambda _sz, w=widget: spurious.append(("size", id(w)))
+        )
+        widget.verticalScrollBar().rangeChanged.connect(
+            lambda lo, hi, w=widget: spurious.append(("range", id(w), lo, hi))
+        )
+    for _ in range(5):
+        qapp.processEvents()
+    assert not spurious
+
+    wide_widget = texts[-1]
+    assert wide_widget.horizontalScrollBar().maximum() > 0
+    vertical_wheel = QWheelEvent(
+        QPointF(40, 40),
+        QPointF(40, 40),
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(wide_widget.viewport(), vertical_wheel)
+    assert not vertical_wheel.isAccepted()
+    assert wide_widget.verticalScrollBar().value() == 0
+
+    horizontal_wheel = QWheelEvent(
+        QPointF(40, 40),
+        QPointF(40, 40),
+        QPoint(0, 0),
+        QPoint(-120, 0),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(wide_widget.viewport(), horizontal_wheel)
+    assert horizontal_wheel.isAccepted()
+    assert wide_widget.horizontalScrollBar().value() > 0
+
+
+@pytest.mark.parametrize("use_side_chat", [False, True])
+def test_chat_scroll_position_stays_put_across_send_progress_and_response(
+    qtbot, qapp, library, tmp_path, monkeypatch, use_side_chat
+):
+    store = ChatStore(library)
+    store.save_connection(Connection(model="test.model", name="Model"))
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    root_panel = ChatPanel(store, settings, lambda _path: "")
+    qtbot.addWidget(root_panel)
+    apply_theme(qapp, THEMES["Margin"], root_panel)
+    root_panel.resize(420, 640)
+    root_panel.show()
+
+    if use_side_chat:
+        root_panel.open_side({"text": "Selected passage", "page": None, "title": "Origin"})
+        panel = root_panel.side_pane.panel
+        qtbot.addWidget(root_panel.side_pane)
+    else:
+        panel = root_panel
+
+    for i in range(3):
+        panel.store.append(
+            panel.conversation,
+            {
+                "question": f"Earlier question {i}",
+                "answer": _dense_math_answer(f"Earlier {i}"),
+                "connection": "Model",
+            },
+        )
+    panel.render()
+    qtbot.wait(80)
+
+    scroll_bar = panel.scroll.verticalScrollBar()
+    assert scroll_bar.maximum() > 800
+    reading_pos = scroll_bar.maximum() // 2
+    scroll_bar.setValue(reading_pos)
+    qtbot.wait(20)
+
+    prior_widgets = list(panel.scroll.findChildren(ChatText))
+    moves = []
+    scroll_bar.valueChanged.connect(moves.append)
+
+    progressed, release = Event(), Event()
+
+    def reply(_connection, _secrets, _body, tools):
+        tools.progress(
+            {"id": "step-1", "label": "Reading paper", "detail": "Page 1", "state": "running"}
+        )
+        tools.progress(
+            {"id": "step-1", "label": "Reading paper", "detail": "Page 1", "state": "done"}
+        )
+        progressed.set()
+        assert release.wait(5)
+        return _dense_math_answer("Follow-up"), {"outputTokens": 40}
+
+    monkeypatch.setattr("papercraft.chat.paper_reply", reply)
+    panel.composer.setPlainText("Tell me more")
+    try:
+        panel.send()
+        qtbot.waitUntil(progressed.is_set)
+        qtbot.waitUntil(
+            lambda: panel.activity_label and "Reading paper" in panel.activity_label.text()
+        )
+        assert scroll_bar.value() == reading_pos
+        assert not moves
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: panel.job is None)
+
+    qtbot.wait(80)
+    assert scroll_bar.value() == reading_pos
+    assert not moves
+    # Existing turn widgets stay mounted in place rather than rebuilding on every update.
+    current_widgets = set(panel.scroll.findChildren(ChatText))
+    assert all(widget in current_widgets for widget in prior_widgets)
+    if use_side_chat:
+        root_panel.close_side()
