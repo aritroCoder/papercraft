@@ -313,7 +313,7 @@ class MainWindow(QMainWindow):
         self.enrichment_worker = None
         self.enrichment_pending = {}
         self.enrichment_messages = {}
-        self.closing = False
+        self.closing = self.drop_unsaved_notes = False
         self._populating = False
         self.workspace_mode = "reading"
         self.pool = QThreadPool(self)
@@ -1632,7 +1632,10 @@ class MainWindow(QMainWindow):
 
     def open_note(self, note_id, expanded=None):
         if not self.note_pane.note or self.note_pane.note.id != note_id:
-            self.note_pane.saver.wait(note_id)
+            if not self.note_pane.saver.wait(note_id, timeout=3):
+                # Opening the stored row now would show, and later save over, older content.
+                self.statusBar().showMessage("This page is still saving. Try again shortly.", 6000)
+                return
             note = self.library.note(note_id)
             if note is None:
                 self.populate_notes()
@@ -1818,7 +1821,11 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.note_pane.flush()
-        self.note_pane.saver.wait()
+        if not self.note_pane.saver.wait() and not self.drop_unsaved_notes:
+            self.drop_unsaved_notes, self.closing = True, False
+            self.statusBar().showMessage("Notes are not saved yet. Close again to quit anyway.")
+            event.ignore()
+            return
         if not self.reader.close_document():
             self.closing = False
             event.ignore()

@@ -98,6 +98,10 @@ def test_big_drawings_load_in_background(qtbot, library, tmp_path):
     assert not pane.page.ink.isEnabled() and not pane.export.isEnabled()
     qtbot.waitUntil(lambda: pane.page.ink.isEnabled())
     assert pane.page.ink.strokes == strokes and pane.export.isEnabled()
+    # Reopening without drawing replaces the saver's cached JSON instead of adding to it.
+    pane.open(library.note(big.id))
+    qtbot.waitUntil(lambda: pane.page.ink.isEnabled())
+    assert len(pane.saver.encoded) == len(strokes)
     # A load that finishes after another note opened is dropped.
     pane.open(library.note(big.id))
     pane.open(library.note(small.id))
@@ -194,6 +198,21 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     assert len(reopened.note_pane.page.ink.strokes) == 1
     reopened.close_note()
     assert reopened.note_pane.isHidden() and reopened.mode_pages.isVisible()
+
+
+def test_stuck_note_saves_block_stale_reopen_and_first_close(qtbot, library, tmp_path):
+    (tmp_path / "papers").mkdir()
+    window = open_window(qtbot, library, tmp_path, tmp_path / "papers")
+    window.new_note()
+    note = window.note_pane.note
+    window.close_note()
+    window.note_pane.saver.wait = lambda *_args, **_kwargs: False
+    window.open_note(note.id)
+    assert window.note_pane.note is None and window.note_pane.isHidden()
+    window.close()
+    assert window.isVisible() and "Close again" in window.statusBar().currentMessage()
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
 
 
 def test_note_latex_renders_edits_copies_and_saves(qtbot, library, tmp_path):

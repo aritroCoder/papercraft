@@ -230,8 +230,18 @@ class NoteSaver(QObject):
             return self.lock.wait_for(done, timeout)
 
     def prime(self, items):
-        """Reuse the stored JSON of strokes just loaded, instead of encoding them again."""
-        self.encoded.update((id(stroke), (stroke, text)) for stroke, text in items)
+        """Reuse the stored JSON of strokes just loaded, instead of encoding them again.
+
+        Only strokes of queued saves keep their cached JSON, so pages that are opened but
+        never drawn on don't pile up in memory.
+        """
+        with self.lock:
+            queued = (*self.pending.values(), *self.writing.values())
+            inks = [values.get("ink") for values in queued]
+        queued = {id(stroke) for ink in inks if isinstance(ink, list) for stroke in ink}
+        cache = {key: hit for key, hit in self.encoded.items() if key in queued}
+        cache.update((id(stroke), (stroke, text)) for stroke, text in items)
+        self.encoded = cache
 
     def ink_json(self, strokes) -> str:
         # Finished strokes are never mutated, so each is encoded once and reused. Holding the
