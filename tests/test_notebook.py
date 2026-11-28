@@ -1,0 +1,97 @@
+from pathlib import Path
+
+from PySide6.QtCore import QSettings
+from PySide6.QtPdf import QPdfDocument
+
+from papercraft.indexing import index_folder
+from papercraft.notebook import load_strokes, page_link, parse_page_link, touches
+from papercraft.window import MainWindow
+
+
+def open_window(qtbot, library, tmp_path, folder):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("folder", str(folder))
+    window = MainWindow(library, settings, auto_index=False)
+    qtbot.addWidget(window)
+    window.show()
+    return window
+
+
+def test_page_links_strokes_and_eraser_hits():
+    # Library paths are native, so Windows links must come back with backslashes.
+    path = str(Path("/papers/with space/ä #1.pdf"))
+    assert parse_page_link(page_link(path, 3)) == (path, 3)
+    assert parse_page_link("https://example.com/#page=2") is None
+    assert parse_page_link("file:///x.pdf#page=zero") is None
+    stroke = {"c": "#000000", "w": 2, "p": [[0, 0], [100, 0]]}
+    # The eraser tests segments, not just sampled points, so fast strokes are still hit.
+    assert touches(stroke, 50, 4) and not touches(stroke, 50, 30)
+    assert load_strokes('[{"c":"#000","w":2,"p":[[1,2]]},{"p":"bad"},3]') == [
+        {"c": "#000", "w": 2, "p": [[1, 2]]}
+    ]
+    assert load_strokes("not json") == [] and load_strokes('{"p": 1}') == []
+
+
+def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
+    root, other = tmp_path / "papers", tmp_path / "other"
+    paper = make_pdf(root / "one.pdf", title="Memory and context in long documents")
+    make_pdf(root / "two.pdf", title="A second paper")
+    make_pdf(other / "three.pdf", title="Elsewhere")
+    index_folder(library, root)
+    index_folder(library, other)
+    library.set_reader_state(str(paper), notes="Legacy *note* <b>kept</b>")
+    window = open_window(qtbot, library, tmp_path, root)
+
+    # Legacy per-paper notes move into this library's notebook once, literally.
+    adopted = library.notes(window.root)
+    assert [n.section for n in adopted] == ["Paper notes"] and not library.get(str(paper)).notes
+    window.open_note(adopted[0].id)
+    assert window.note_pane.page.text.toPlainText() == "Legacy *note* <b>kept</b>"
+
+    window.new_note()
+    note = window.note_pane.note
+    qtbot.keyClicks(window.note_pane.title, "Reading log")
+    window.note_pane.page.text.setPlainText("Compare with the baseline")
+    window.note_pane.page.ink.strokes.append({"c": "#3569ce", "w": 2.2, "p": [[30, 40], [90, 60]]})
+    window.note_pane.page.ink.changed.emit()
+    assert window.note_pane.isVisible() and window.mode_pages.isVisible()
+
+    # Expanded notes give the document back whenever a paper is chosen.
+    window.open_note(note.id, expanded=True)
+    assert not window.mode_pages.isVisible() and window.note_pane.show_paper.isVisible()
+    window.paper_list.setCurrentRow(1)
+    assert window.mode_pages.isVisible() and window.note_pane.note.id == note.id
+
+    # Page links jump the reader to that page of the paper.
+    window.paper_list.setCurrentRow(0)
+    window.read_paper()
+    qtbot.waitUntil(lambda: window.reader.document.status() == QPdfDocument.Status.Ready)
+    window.reader.jump(2)
+    window.note_pane.insert_page_link()
+    assert "#page=3" in window.note_pane.page.text.toMarkdown()
+    window.show_abstract()
+    window.open_note_link(page_link(str(paper), 1))
+    qtbot.waitUntil(lambda: window.reader.page.value() == 2)
+
+    # Notes belong to the library: switching folders swaps the notebook.
+    window.set_folder(other)
+    qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
+    assert window.note_pane.isHidden() and window.notes_list.count() == 0
+    saved = library.note(note.id)
+    assert saved.title == "Reading log" and "#page=3" in saved.body
+    assert load_strokes(saved.ink)[0]["p"] == [[30, 40], [90, 60]]
+    window.set_folder(root)
+    qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
+    window.open_note(note.id, expanded=True)
+    window.set_sidebar_tab(1)
+    window.close()
+    # Closing waits for background metadata lookups before saving window state.
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
+
+    reopened = open_window(qtbot, library, tmp_path, root)
+    assert reopened.notes_page.isVisible() and reopened.note_pane.note.id == note.id
+    assert not reopened.mode_pages.isVisible()
+    assert "Compare with the baseline" in reopened.note_pane.page.text.toPlainText()
+    assert len(reopened.note_pane.page.ink.strokes) == 1
+    reopened.close_note()
+    assert reopened.note_pane.isHidden() and reopened.mode_pages.isVisible()

@@ -353,6 +353,27 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QWidget#sidebar QPushButton {{ background: {t.sidebar}; color: {side_ink}; }}
         QWidget#sidebar QPushButton:hover {{ background: {t.selection}; }}
         QWidget#sidebar QPushButton:checked {{ background: {soft}; color: {t.ink}; }}
+        QFrame#sidebarTabs {{ background: {"#304b3c" if t.name == "Moss" else t.line};
+            border-radius: {t.radius}px; }}
+        QFrame#sidebarTabs QPushButton {{ background: transparent; color: {side_muted};
+            border: 1px solid transparent; border-radius: {max(t.radius - 2, 3)}px;
+            padding: 6px 8px; font-weight: 600; }}
+        QFrame#sidebarTabs QPushButton:hover {{ color: {side_ink}; }}
+        QFrame#sidebarTabs QPushButton:checked {{ background: {t.paper}; color: {t.ink}; }}
+        QFrame#sidebarTabs QPushButton:focus {{ border-color: {t.accent}; }}
+        QFrame#notePane, QWidget#noteCanvas {{ background: {t.paper}; border: none; }}
+        QLineEdit#noteTitle, QLineEdit#noteTitle:focus {{ background: transparent;
+            border: none; border-radius: 0; padding: 2px 0; color: {t.ink};
+            font: 600 20px "{sans}"; }}
+        QTextEdit#noteText {{ background: transparent; border: none; color: {t.ink};
+            font-size: 14px; selection-background-color: {t.accent}; selection-color: white; }}
+        QFrame#noteToolbar {{ background: {t.paper}; border: none;
+            border-top: 1px solid {t.line}; }}
+        QFrame#noteToolbar QPushButton {{ background: transparent; border: 1px solid transparent;
+            border-radius: 6px; padding: 4px; }}
+        QFrame#noteToolbar QPushButton:hover {{ background: {soft}; }}
+        QFrame#noteToolbar QPushButton:checked {{ background: {soft}; border-color: {t.line}; }}
+        QFrame#noteToolbar QPushButton:focus {{ border-color: {t.accent}; }}
         QListWidget {{ background: transparent; border: none; outline: 0; }}
         QPushButton, QToolButton {{ background: transparent; border: 1px solid {t.line};
             border-radius: {t.radius}px; padding: 8px 12px; color: {t.ink}; }}
@@ -436,9 +457,11 @@ def apply_theme(app: QApplication, theme: Theme, window=None):
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
             background: transparent; }}
         QSplitter::handle {{ background: {t.line}; width: 1px; }}
-        QSplitter#exploreSplitter::handle:horizontal {{
+        QSplitter#exploreSplitter::handle:horizontal,
+        QSplitter#notesSplitter::handle:horizontal {{
             background: transparent; border-left: 1px solid {t.line}; width: 6px; }}
-        QSplitter#exploreSplitter::handle:horizontal:hover {{
+        QSplitter#exploreSplitter::handle:horizontal:hover,
+        QSplitter#notesSplitter::handle:horizontal:hover {{
             background: {soft}; border-left-color: {t.accent}; }}
         QStatusBar {{ background: {t.background}; color: {t.muted}; font-size: 11px; }}
         QProgressBar {{ border: none; background: {t.line}; height: 3px; max-height: 3px; }}

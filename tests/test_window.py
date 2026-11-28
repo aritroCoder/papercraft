@@ -71,20 +71,15 @@ def test_background_index_selection_search_and_reader(qtbot, library, make_pdf, 
     assert window.stack.currentWidget() is window.overview
 
 
-def test_notes_bookmarks_and_theme_survive_restart(qtbot, library, make_pdf, tmp_path):
+def test_bookmarks_and_theme_survive_restart(qtbot, library, make_pdf, tmp_path):
     root = tmp_path / "papers"
     path = make_pdf(root / "one.pdf")
     make_pdf(root / "two.pdf", title="Another paper for selection")
     index_folder(library, root)
     window = create_window(qtbot, library, tmp_path, root)
+    window.paper_list.setCurrentRow(1)
     window.paper_list.setCurrentRow(0)
     assert window.current.path == str(path)
-    window.notes_button.setChecked(True)
-    window.notes_edit.setPlainText("My own note, not extracted metadata")
-    # Selection must flush a pending debounced edit to the previous paper.
-    window.paper_list.setCurrentRow(1)
-    assert library.get(str(path)).notes == "My own note, not extracted metadata"
-    window.paper_list.setCurrentRow(0)
     window.bookmark_button.click()
     assert library.get(str(path)).bookmarked
     window.set_theme("Moss")
@@ -93,7 +88,6 @@ def test_notes_bookmarks_and_theme_survive_restart(qtbot, library, make_pdf, tmp
     reopened = create_window(qtbot, library, tmp_path, root)
     assert reopened.theme.name == "Moss"
     assert reopened.current.path == str(path)
-    assert reopened.notes_edit.toPlainText() == "My own note, not extracted metadata"
     reopened.only_saved.setChecked(True)
     assert reopened.paper_list.count() == 1
     reopened.read_paper()

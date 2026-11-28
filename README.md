@@ -31,7 +31,9 @@ references; they are not part of the application or installers.
 - Native Markdown and offline LaTeX rendering, with selectable text and vector equations.
 - Select a PDF passage or abstract text and **Add to chat** with its source page.
 - Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
-- Per-paper bookmarks, notes, and remembered reading pages.
+- A **Notes** tab per library folder: text, checklists, pen, and highlighter pages that open
+  beside the paper or expanded, with page links that jump the reader.
+- Per-paper bookmarks and remembered reading pages.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 
 Your PDFs stay where they are. Indexing and reading work offline. Saving
@@ -43,8 +45,8 @@ Paper text is sent only when the model calls reading tools.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
-from that library on refresh, but its saved notes are retained if it returns at
-the same path. Overlapping folders can share the same paper record.
+from that library on refresh, but its bookmark and reading page are retained if it
+returns at the same path. Overlapping folders can share the same paper record.
 
 ## Run from source
 
@@ -138,7 +140,7 @@ Unsaved annotations have a local recovery draft in the application data director
 Leaving a dirty paper offers Save, Discard, or Cancel; reopening after an interruption
 offers to restore a matching draft. Drafts are tied to the PDF's contents. Conflicted
 or invalid drafts are retained, and are archived rather than applied to a different
-PDF. Paper notes and chat remain separate from PDF annotations.
+PDF. Notebook pages and chat remain separate from PDF annotations.
 
 Encrypted and signed PDFs remain readable, but annotation editing is disabled to
 preserve their protection. Unsupported, hidden, locked, or complex third-party
@@ -600,6 +602,6 @@ from PDF creation timestamps. Titles inferred from front-page typography can
 still need correction in the original file.
 
 Index cancellation finishes the current PDF before stopping. Extremely large
-or damaged PDFs can take time to parse. Notes are local to a file's absolute
+or damaged PDFs can take time to parse. Notebooks belong to a folder's absolute
 path; automatic relocation, cloud synchronization, and automatic
 app updates are not implemented.

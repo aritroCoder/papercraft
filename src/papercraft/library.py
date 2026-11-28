@@ -34,6 +34,19 @@ class Paper:
     doi: str = ""
 
 
+@dataclass(frozen=True)
+class Note:
+    """A notebook page. Pages belong to a library folder, not to a single paper."""
+
+    id: int
+    root: str
+    section: str
+    title: str
+    body: str = ""
+    ink: str = "[]"
+    updated: float = 0.0
+
+
 class Library:
     def __init__(self, path: Path):
         self.path = path
@@ -86,6 +99,16 @@ class Library:
                     fingerprint TEXT NOT NULL,
                     retry_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    root TEXT NOT NULL,
+                    section TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    ink TEXT NOT NULL DEFAULT '[]',
+                    updated REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS notes_by_root ON notes(root);
             """)
             if "doi" not in {row[1] for row in db.execute("PRAGMA table_info(papers)")}:
                 db.execute("ALTER TABLE papers ADD COLUMN doi TEXT NOT NULL DEFAULT ''")
@@ -277,3 +300,53 @@ class Library:
         columns = ",".join(f"{key}=?" for key in values)
         with self.connect() as db:
             db.execute(f"UPDATE papers SET {columns} WHERE path=?", (*values.values(), path))
+
+    def notes(self, root: str) -> list[Note]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM notes WHERE root=? ORDER BY section COLLATE NOCASE, updated DESC",
+                (root,),
+            ).fetchall()
+        return [Note(**dict(row)) for row in rows]
+
+    def note(self, note_id: int) -> Note | None:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+        return Note(**dict(row)) if row else None
+
+    def create_note(self, root: str, section: str, title: str, body: str = "") -> Note:
+        now = time.time()
+        with self.connect() as db:
+            note_id = db.execute(
+                "INSERT INTO notes(root,section,title,body,updated) VALUES (?,?,?,?,?)",
+                (root, section, title, body, now),
+            ).lastrowid
+        return Note(note_id, root, section, title, body, "[]", now)
+
+    def save_note(self, note_id: int, **values) -> bool:
+        if not values or not values.keys() <= {"section", "title", "body", "ink"}:
+            raise ValueError("Only note content can be updated")
+        columns = ",".join(f"{key}=?" for key in values)
+        with self.connect() as db:
+            result = db.execute(
+                f"UPDATE notes SET {columns},updated=? WHERE id=?",
+                (*values.values(), time.time(), note_id),
+            )
+        return bool(result.rowcount)
+
+    def delete_note(self, note_id: int):
+        with self.connect() as db:
+            db.execute("DELETE FROM notes WHERE id=?", (note_id,))
+
+    def rename_section(self, root: str, old: str, new: str):
+        with self.connect() as db:
+            db.execute("UPDATE notes SET section=? WHERE root=? AND section=?", (new, root, old))
+
+    def adopt_paper_notes(self, root: str, path: str, title: str, body: str):
+        """Move a paper's legacy plain-text notes into a notebook page in one transaction."""
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO notes(root,section,title,body,updated) VALUES (?,?,?,?,?)",
+                (root, "Paper notes", title, body, time.time()),
+            )
+            db.execute("UPDATE papers SET notes='' WHERE path=?", (path,))

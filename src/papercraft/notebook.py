@@ -1,0 +1,626 @@
+"""Library notebooks: typed and handwritten pages that open beside the reader."""
+
+import json
+import math
+import re
+import sqlite3
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QDate,
+    QDateTime,
+    QLocale,
+    QPointF,
+    QRect,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextListFormat,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QStyle,
+    QStyledItemDelegate,
+    QTextEdit,
+    QToolButton,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from papercraft.icons import icon
+from papercraft.library import Note
+from papercraft.widgets import FlowLayout
+
+PENS = (("Blue pen", "#3569ce"), ("Red pen", "#bd5148"), ("Graphite pen", "#30392b"))
+HIGHLIGHTER = "#f4d958"
+UNTITLED = "Untitled page"
+
+
+def page_link(path: str, page: int) -> str:
+    """A Markdown-safe link to a zero-based page of a library PDF."""
+    url = QUrl.fromLocalFile(path)
+    url.setFragment(f"page={page + 1}")
+    return url.toEncoded().data().decode()
+
+
+def parse_page_link(href: str) -> tuple[str, int] | None:
+    url = QUrl(href)
+    number = url.fragment().removeprefix("page=")
+    if not url.isLocalFile() or not url.fragment().startswith("page=") or not number.isdigit():
+        return None
+    return str(Path(url.toLocalFile())), max(0, int(number) - 1)
+
+
+def plain_to_markdown(text: str) -> str:
+    """Escape legacy plain-text notes so Markdown symbols in them stay literal."""
+    document = QTextDocument()
+    document.setPlainText(text)
+    return document.toMarkdown()
+
+
+def preview(body: str) -> str:
+    for line in body.splitlines():
+        line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
+        line = re.sub(r"^[\s>#*+-]*(\[[ xX]\]\s*)?", "", line).replace("**", "").replace("\\", "")
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def edited(stamp: float) -> str:
+    moment = QDateTime.fromSecsSinceEpoch(int(stamp))
+    if moment.date() == QDate.currentDate():
+        return QLocale().toString(moment.time(), QLocale.FormatType.ShortFormat)
+    return QLocale().toString(moment.date(), "d MMM yyyy")
+
+
+def load_strokes(raw: str) -> list[dict]:
+    """Strokes are {c: color, w: width, hl: highlighter, p: [[x, y], ...]}; skip malformed ones."""
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        return []
+
+    def valid(stroke):
+        return (
+            isinstance(stroke, dict)
+            and isinstance(stroke.get("c"), str)
+            and isinstance(stroke.get("w"), int | float)
+            and isinstance(stroke.get("p"), list)
+            and bool(stroke["p"])
+            and all(
+                isinstance(p, list) and len(p) == 2 and all(isinstance(v, int | float) for v in p)
+                for p in stroke["p"]
+            )
+        )
+
+    return [stroke for stroke in data if valid(stroke)] if isinstance(data, list) else []
+
+
+def stroke_path(points) -> QPainterPath:
+    path = QPainterPath(QPointF(*points[0]))
+    for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
+        path.quadTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2)
+    path.lineTo(points[-1][0] + (0 if len(points) > 1 else 0.1), points[-1][1])
+    return path
+
+
+def touches(stroke, x, y, radius=6) -> bool:
+    reach = radius + stroke["w"] / 2
+    points = stroke["p"]
+    for (x0, y0), (x1, y1) in zip(points, points[1:] or points, strict=False):
+        dx, dy = x1 - x0, y1 - y0
+        length = dx * dx + dy * dy
+        t = max(0, min(1, ((x - x0) * dx + (y - y0) * dy) / length)) if length else 0
+        if math.hypot(x0 + t * dx - x, y0 + t * dy - y) <= reach:
+            return True
+    return False
+
+
+class InkLayer(QWidget):
+    """Transparent drawing surface over the note text; mouse-transparent while typing."""
+
+    changed = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.strokes, self.history, self.current = [], [], None
+        self.color = PENS[0][1]
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setAccessibleName("Drawing layer")
+        self.set_tool("type")
+
+    def set_tool(self, tool, color=None):
+        self.tool, self.color = tool, color or self.color
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, tool == "type")
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if tool == "erase" else Qt.CursorShape.CrossCursor
+        )
+
+    def load(self, strokes):
+        self.strokes, self.history, self.current = strokes, [], None
+        self.update()
+
+    def bottom(self) -> float:
+        return max((y + s["w"] for s in self.strokes for _x, y in s["p"]), default=0)
+
+    def undo(self):
+        if self.history:
+            self.strokes = self.history.pop()
+            self.update()
+            self.changed.emit()
+
+    def erase(self, point):
+        self.strokes = [s for s in self.strokes if not touches(s, point.x(), point.y())]
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for stroke in self.strokes:
+            color = QColor(stroke["c"])
+            highlighter = bool(stroke.get("hl"))
+            if highlighter:
+                # Translucent as well as multiplied, so text stays readable on any backend.
+                color.setAlpha(140)
+            painter.setCompositionMode(
+                QPainter.CompositionMode.CompositionMode_Multiply
+                if highlighter
+                else QPainter.CompositionMode.CompositionMode_SourceOver
+            )
+            painter.setPen(
+                QPen(
+                    color,
+                    stroke["w"],
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            painter.drawPath(stroke_path(stroke["p"]))
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        self.history.append(list(self.strokes))
+        point = event.position()
+        if self.tool == "erase":
+            self.erase(point)
+            return
+        highlighter = self.tool == "highlight"
+        self.current = {
+            "c": HIGHLIGHTER if highlighter else self.color,
+            "w": 16 if highlighter else 2.2,
+            "p": [[round(point.x(), 1), round(point.y(), 1)]],
+        }
+        if highlighter:
+            self.current["hl"] = True
+        self.strokes.append(self.current)
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        point = event.position()
+        if self.tool == "erase":
+            self.erase(point)
+        elif self.current:
+            x, y = self.current["p"][-1]
+            if math.hypot(point.x() - x, point.y() - y) >= 1.5:
+                self.current["p"].append([round(point.x(), 1), round(point.y(), 1)])
+                self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or not self.history:
+            return
+        if self.history[-1] == self.strokes:
+            self.history.pop()
+        else:
+            self.changed.emit()
+        self.current = None
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo):
+            self.undo()
+        else:
+            super().keyPressEvent(event)
+
+
+class NoteText(QTextEdit):
+    link_clicked = Signal(str)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("noteText")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setPlaceholderText("Start typing, or pick a pen to draw…")
+        self.setAccessibleName("Note text")
+        self.document().setDocumentMargin(22)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        self.viewport().setCursor(
+            Qt.CursorShape.PointingHandCursor
+            if self.anchorAt(event.position().toPoint())
+            else Qt.CursorShape.IBeamCursor
+        )
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        href = self.anchorAt(event.position().toPoint())
+        if href and event.button() == Qt.MouseButton.LeftButton:
+            if not self.textCursor().hasSelection():
+                self.link_clicked.emit(href)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class InkPage(QScrollArea):
+    """One scrolling page: auto-height text with an ink overlay that can extend below it."""
+
+    # ponytail: ink uses absolute page coordinates, so reflowing text (narrower pane, edits
+    # above a drawing) can drift away from strokes. Anchoring strokes to blocks fixes this.
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.canvas = QWidget(objectName="noteCanvas")
+        self.canvas.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.text = NoteText(self.canvas)
+        self.ink = InkLayer(self.canvas)
+        self.setWidget(self.canvas)
+        self.text.document().documentLayout().documentSizeChanged.connect(self.fit)
+        self.text.cursorPositionChanged.connect(self.reveal_cursor)
+        self.ink.changed.connect(self.fit)
+
+    def fit(self, *_args):
+        width, visible = self.viewport().width(), self.viewport().height()
+        document = self.text.document()
+        document.setTextWidth(width)
+        text_height = math.ceil(document.size().height())
+        height = max(visible, text_height + 80, math.ceil(self.ink.bottom()) + 240)
+        self.text.setGeometry(0, 0, width, max(text_height, visible))
+        self.ink.setGeometry(0, 0, width, height)
+        self.canvas.setMinimumHeight(height)
+
+    def reveal_cursor(self):
+        if self.text.hasFocus():
+            rect = self.text.cursorRect()
+            self.ensureVisible(rect.center().x(), rect.center().y(), 0, rect.height() + 24)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
+class NotePane(QFrame):
+    """The open notebook page. Its header owns placement: beside the paper or expanded."""
+
+    placement_requested = Signal(bool)
+    close_requested = Signal()
+    link_activated = Signal(str)
+    saved = Signal()
+
+    def __init__(self, library, parent=None):
+        super().__init__(parent)
+        self.setObjectName("notePane")
+        self.setMinimumWidth(300)
+        self.library, self.note, self.dirty, self.loading = library, None, set(), False
+        self.link_target = lambda: None
+        self.timer = QTimer(self, singleShot=True, interval=500)
+        self.timer.timeout.connect(self.flush)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = QVBoxLayout()
+        header.setContentsMargins(22, 10, 12, 4)
+        header.setSpacing(2)
+        row = QHBoxLayout()
+        self.section = QLabel(objectName="sectionLabel")
+        self.section.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.section, 1)
+        self.show_paper = QPushButton("Show paper", objectName="quietButton")
+        self.show_paper.setAccessibleName("Show the paper beside this note")
+        self.show_paper.clicked.connect(lambda: self.placement_requested.emit(False))
+        row.addWidget(self.show_paper)
+        self.expand = QToolButton(objectName="iconButton")
+        self.expand.setToolTip("Expand note to the reading area")
+        self.expand.setAccessibleName("Expand note to the reading area")
+        self.expand.clicked.connect(lambda: self.placement_requested.emit(True))
+        row.addWidget(self.expand)
+        self.close_button = QToolButton(objectName="iconButton")
+        self.close_button.setToolTip("Close note")
+        self.close_button.setAccessibleName("Close note")
+        self.close_button.clicked.connect(self.close_requested)
+        row.addWidget(self.close_button)
+        header.addLayout(row)
+        self.title = QLineEdit(objectName="noteTitle")
+        self.title.setPlaceholderText(UNTITLED)
+        self.title.setAccessibleName("Note title")
+        self.title.textEdited.connect(lambda: self.mark("title"))
+        self.title.returnPressed.connect(lambda: self.page.text.setFocus())
+        header.addWidget(self.title)
+        self.meta = QLabel()
+        self.meta.setProperty("muted", True)
+        header.addWidget(self.meta)
+        layout.addLayout(header)
+        self.page = InkPage()
+        self.page.text.document().contentsChanged.connect(lambda: self.mark("body"))
+        self.page.ink.changed.connect(lambda: self.mark("ink"))
+        self.page.text.link_clicked.connect(self.link_activated)
+        self.page.text.currentCharFormatChanged.connect(
+            lambda fmt: self.bold.setChecked(fmt.fontWeight() >= QFont.Weight.Bold.value)
+        )
+        layout.addWidget(self.page, 1)
+        toolbar = QFrame(objectName="noteToolbar")
+        toolbar.setAccessibleName("Note tools")
+        flow = FlowLayout(toolbar, spacing=3)
+        flow.setContentsMargins(12, 6, 12, 6)
+        self.tools, self.buttons = QButtonGroup(self), {}
+        specs = [
+            ("type", "Type text", None),
+            ("bold", "Bold", None),
+            ("list", "Bulleted list", None),
+            ("checklist", "Checklist", None),
+            ("link", "Link the reader's current page", None),
+        ]
+        specs += [(f"pen{i}", name, color) for i, (name, color) in enumerate(PENS)]
+        specs += [(key, key.title(), None) for key in ("highlight", "erase", "undo")]
+        for key, name, color in specs:
+            button = QPushButton()
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.setFixedSize(32, 30)
+            if color:
+                button.setIcon(icon("color", color))
+            if key in {"type", "highlight", "erase"} or color:
+                button.setCheckable(True)
+                self.tools.addButton(button)
+                button.clicked.connect(lambda _c=False, k=key: self.set_tool(k))
+            self.buttons[key] = button
+            flow.addWidget(button)
+        self.bold = self.buttons["bold"]
+        self.bold.setCheckable(True)
+        self.bold.clicked.connect(self.toggle_bold)
+        self.buttons["list"].clicked.connect(lambda: self.toggle_list(checklist=False))
+        self.buttons["checklist"].clicked.connect(lambda: self.toggle_list(checklist=True))
+        self.buttons["link"].clicked.connect(self.insert_page_link)
+        self.buttons["undo"].clicked.connect(self.undo)
+        layout.addWidget(toolbar)
+        self.set_tool("type", focus=False)
+        self.set_placement(False)
+
+    def set_theme(self, theme):
+        self.expand.setIcon(icon("expand", theme.muted))
+        self.close_button.setIcon(icon("close", theme.muted))
+        for key in ("type", "bold", "list", "checklist", "link", "highlight", "erase", "undo"):
+            self.buttons[key].setIcon(icon(key, theme.accent if key == "type" else theme.ink))
+
+    def set_placement(self, expanded: bool):
+        self.show_paper.setVisible(expanded)
+        self.expand.setVisible(not expanded)
+
+    def open(self, note: Note):
+        self.flush()
+        self.note, self.loading = note, True
+        self.title.setText(note.title)
+        self.section.setText(note.section.upper())
+        # Qt's Markdown writer leaves "<" unescaped, so typed tag-like text must stay literal.
+        features = QTextDocument.MarkdownFeature
+        self.page.text.document().setMarkdown(
+            note.body, features.MarkdownDialectGitHub | features.MarkdownNoHTML
+        )
+        self.page.text.document().setDocumentMargin(22)
+        self.page.text.document().clearUndoRedoStacks()
+        self.page.ink.load(load_strokes(note.ink))
+        self.loading = False
+        self.dirty.clear()
+        self.meta.setText(f"Edited {edited(note.updated)}")
+        self.page.verticalScrollBar().setValue(0)
+        self.page.fit()
+
+    def refresh(self):
+        """Pick up section or title changes made from the sidebar."""
+        if self.note and (note := self.library.note(self.note.id)):
+            self.note = note
+            self.section.setText(note.section.upper())
+
+    def mark(self, part):
+        if not self.loading and self.note:
+            self.dirty.add(part)
+            self.timer.start()
+
+    def flush(self):
+        self.timer.stop()
+        if not self.note or not self.dirty:
+            return
+        values = {}
+        if "title" in self.dirty:
+            values["title"] = self.title.text().strip() or UNTITLED
+        if "body" in self.dirty:
+            values["body"] = self.page.text.toMarkdown()
+        if "ink" in self.dirty:
+            values["ink"] = json.dumps(self.page.ink.strokes, separators=(",", ":"))
+        try:
+            changed = self.library.save_note(self.note.id, **values)
+        except sqlite3.Error as error:
+            # Keep the edits marked dirty so the next change retries the save.
+            self.meta.setText(f"Not saved: {error}")
+            return
+        self.dirty.clear()
+        if changed:
+            self.note = self.library.note(self.note.id) or self.note
+            self.meta.setText(f"Edited {edited(self.note.updated)}")
+            self.saved.emit()
+
+    def release(self):
+        self.flush()
+        self.note = None
+
+    def discard(self):
+        self.timer.stop()
+        self.dirty.clear()
+        self.note = None
+
+    def set_tool(self, key, focus=True):
+        self.buttons[key].setChecked(True)
+        tool = "pen" if key.startswith("pen") else key
+        color = PENS[int(key[3:])][1] if tool == "pen" else None
+        self.page.ink.set_tool(tool, color)
+        if focus:
+            (self.page.text if tool == "type" else self.page.ink).setFocus()
+
+    def undo(self):
+        if self.page.ink.tool == "type":
+            self.page.text.undo()
+        else:
+            self.page.ink.undo()
+
+    def toggle_bold(self):
+        self.set_tool("type")
+        fmt = QTextCharFormat()
+        bold = self.page.text.fontWeight() >= QFont.Weight.Bold.value
+        fmt.setFontWeight((QFont.Weight.Normal if bold else QFont.Weight.Bold).value)
+        self.page.text.mergeCurrentCharFormat(fmt)
+
+    def toggle_list(self, checklist: bool):
+        self.set_tool("type")
+        cursor = self.page.text.textCursor()
+        document = self.page.text.document()
+        block = document.findBlock(cursor.selectionStart())
+        last = document.findBlock(cursor.selectionEnd())
+        unchecked = QTextBlockFormat.MarkerType.Unchecked
+        none = QTextBlockFormat.MarkerType.NoMarker
+        is_checklist = cursor.blockFormat().marker() != none
+        remove = cursor.currentList() is not None and is_checklist == checklist
+        cursor.beginEditBlock()
+        if not remove and cursor.currentList() is None:
+            cursor.createList(QTextListFormat.Style.ListDisc)
+        while block.isValid():
+            if remove and block.textList():
+                block.textList().remove(block)
+            fmt = block.blockFormat()
+            if remove:
+                fmt.setIndent(0)
+            fmt.setMarker(unchecked if checklist and not remove else none)
+            QTextCursor(block).setBlockFormat(fmt)
+            if block == last:
+                break
+            block = block.next()
+        cursor.endEditBlock()
+
+    def insert_page_link(self):
+        target = self.link_target()
+        button = self.buttons["link"]
+        if not target:
+            QToolTip.showText(
+                button.mapToGlobal(button.rect().topLeft()),
+                "Open a paper in the reader to link its current page.",
+                button,
+            )
+            return
+        path, page, text = target
+        self.set_tool("type")
+        cursor = self.page.text.textCursor()
+        plain = cursor.charFormat()
+        link = QTextCharFormat(plain)
+        link.setAnchor(True)
+        link.setAnchorHref(page_link(path, page))
+        link.setForeground(QApplication.palette().link())
+        link.setFontUnderline(True)
+        cursor.insertText(text, link)
+        cursor.insertText(" ", plain)
+        self.page.text.setTextCursor(cursor)
+
+
+class NoteDelegate(QStyledItemDelegate):
+    """Section headers and page rows in the sidebar, drawn like the paper list."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def sizeHint(self, option, index):
+        return QSize(200, 30 if isinstance(index.data(Qt.ItemDataRole.UserRole), str) else 56)
+
+    def paint(self, painter, option, index):
+        data = index.data(Qt.ItemDataRole.UserRole)
+        theme = self.window.theme
+        ink = QColor(theme.sidebar_ink or theme.ink)
+        muted = QColor(theme.sidebar_muted or theme.muted)
+        font = QFont(self.window.search.font())
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if isinstance(data, str):
+            font.setPixelSize(10)
+            font.setWeight(QFont.Weight.DemiBold)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.5)
+            painter.setFont(font)
+            painter.setPen(muted)
+            rect = option.rect.adjusted(4, 8, -4, 0)
+            painter.drawText(
+                rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                painter.fontMetrics().elidedText(
+                    data.upper(), Qt.TextElideMode.ElideRight, rect.width()
+                ),
+            )
+            painter.restore()
+            return
+        rect = option.rect.adjusted(2, 2, -2, -2)
+        if option.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.selection))
+            painter.drawRoundedRect(rect, theme.radius, theme.radius)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setPen(QPen(QColor(theme.sidebar_muted or theme.accent), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), theme.radius, theme.radius)
+        text = rect.adjusted(12, 8, -12, -8)
+        font.setPixelSize(13)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(ink)
+        title_rect = QRect(text.x(), text.y(), text.width(), 19)
+        painter.drawText(
+            title_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            painter.fontMetrics().elidedText(data.title, Qt.TextElideMode.ElideRight, text.width()),
+        )
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(muted)
+        details = " · ".join(filter(None, [edited(data.updated), preview(data.body)]))
+        painter.drawText(
+            QRect(text.x(), text.y() + 21, text.width(), 16),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            painter.fontMetrics().elidedText(details, Qt.TextElideMode.ElideRight, text.width()),
+        )
+        painter.restore()
