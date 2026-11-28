@@ -61,8 +61,15 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     # Expanded notes give the document back whenever a paper is chosen.
     window.open_note(note.id, expanded=True)
     assert not window.mode_pages.isVisible() and window.note_pane.show_paper.isVisible()
+    # An open chat sidebar stays beside the expanded note; only the document gives way.
+    window.chat_button.setChecked(True)
+    assert window.chat.isVisible() and not window.document_workspace.isVisible()
+    assert window.note_pane.width() > window.chat.width()
+    window.chat_button.setChecked(False)
+    assert not window.mode_pages.isVisible()
     window.paper_list.setCurrentRow(1)
-    assert window.mode_pages.isVisible() and window.note_pane.note.id == note.id
+    assert window.mode_pages.isVisible() and window.document_workspace.isVisible()
+    assert window.note_pane.note.id == note.id
 
     # Page links jump the reader to that page of the paper.
     window.paper_list.setCurrentRow(0)
