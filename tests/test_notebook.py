@@ -1,8 +1,11 @@
+import re
 from pathlib import Path
 
+from pypdf import PdfReader
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtPdf import QPdfDocument
+from PySide6.QtWidgets import QFileDialog
 
 from papercraft import note_math
 from papercraft.indexing import index_folder
@@ -157,3 +160,36 @@ def test_note_latex_renders_edits_copies_and_saves(qtbot, library, tmp_path):
     assert note_math.to_markdown(text.document()) == body
     window.close()
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
+
+
+def test_note_exports_to_pdf(qtbot, library, tmp_path, monkeypatch):
+    root = tmp_path / "papers"
+    root.mkdir()
+    window = open_window(qtbot, library, tmp_path, root)
+    window.new_note()
+    pane = window.note_pane
+    pane.title.setText("Plan: week 1?")
+    pane.page.text.setPlainText("\n\n".join(f"Paragraph {n} $x^{n}$" for n in range(80)))
+    pane.page.ink.strokes.append({"c": "#3569ce", "w": 2.2, "p": [[30, 40], [90, 60]]})
+    target = tmp_path / "out.pdf"
+    suggested = []
+
+    def save_dialog(_parent, _caption, path, _filter):
+        suggested.append(path)
+        return str(target), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", save_dialog)
+    pane.export.click()
+    # The suggestion sits in the papers folder with a filename-safe title.
+    assert suggested == [str(root / "Plan  week 1.pdf")]
+    assert pane.meta.text() == "Exported out.pdf"
+    pdf = PdfReader(target)
+    pages = [" ".join(page.extract_text().split()) for page in pdf.pages]
+    text = " ".join(pages)
+    assert len(pdf.pages) > 1 and pdf.metadata.title == "Plan: week 1?"
+    assert "Plan: week 1?" in text and "Paragraph 0" in text and "Paragraph 79" in text
+    # The title heads only the first page, and page breaks fall between lines, never inside.
+    assert text.count("Plan: week 1?") == 1
+    assert [int(n) for n in re.findall(r"Paragraph (\d+)", text)] == list(range(80))
+    # Equations print rendered, not as their LaTeX source.
+    assert "$x^" not in text and not pane.page.text.math.print_color

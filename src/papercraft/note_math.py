@@ -204,6 +204,7 @@ class MathObjects(QPyTextObject):
     def __init__(self, view):
         super().__init__(view)
         self.view, self.formulas, self.renderers = view, {}, {}
+        self.print_color = None
 
     def formula(self, fmt):
         key = (fmt.stringProperty(SOURCE), fmt.boolProperty(DISPLAY))
@@ -226,7 +227,7 @@ class MathObjects(QPyTextObject):
         cursor = self.view.textCursor()
         selected = cursor.selectionStart() <= position < cursor.selectionEnd()
         role = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
-        color = self.view.palette().color(role).name()
+        color = self.print_color or self.view.palette().color(role).name()
         formula = self.formula(fmt)
         if formula is None:
             painter.setPen(QColor(color))

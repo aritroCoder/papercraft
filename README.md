@@ -32,7 +32,7 @@ references; they are not part of the application or installers.
 - Select a PDF passage or abstract text and **Add to chat** with its source page.
 - Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
 - A **Notes** tab per library folder: text, checklists, pen, and highlighter pages that open
-  beside the paper or expanded, with page links that jump the reader.
+  beside the paper or expanded, with page links that jump the reader and PDF export.
 - Per-paper bookmarks and remembered reading pages.
 - Folder drag-and-drop, native folder picker, and keyboard shortcuts.
 

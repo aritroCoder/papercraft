@@ -10,9 +10,11 @@ from PySide6.QtCore import (
     QDate,
     QDateTime,
     QLocale,
+    QMarginsF,
     QMimeData,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     Qt,
     QTimer,
@@ -20,11 +22,17 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAbstractTextDocumentLayout,
     QColor,
     QFont,
+    QFontMetricsF,
     QKeySequence,
+    QPageLayout,
+    QPageSize,
     QPainter,
     QPainterPath,
+    QPalette,
+    QPdfWriter,
     QPen,
     QTextBlockFormat,
     QTextCharFormat,
@@ -35,6 +43,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -180,7 +189,9 @@ class InkLayer(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        painter = QPainter(self)
+        self.paint(QPainter(self))
+
+    def paint(self, painter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for stroke in self.strokes:
             color = QColor(stroke["c"])
@@ -398,6 +409,87 @@ class InkPage(QScrollArea):
         self.ink.setGeometry(0, 0, width, height)
         self.canvas.setMinimumHeight(height)
 
+    def write_pdf(self, path, title) -> str | None:
+        """Print the page to A4 and return an error, if any.
+
+        Typed pages reflow to the paper width. Pages with ink keep their on-screen layout,
+        scaled down to fit, because strokes are positioned against that layout.
+        """
+        writer = QPdfWriter(path)
+        writer.setTitle(title)
+        writer.setCreator("Papercraft")
+        writer.setResolution(96)
+        writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Unit.Millimeter)
+        page = writer.pageLayout().paintRectPixels(writer.resolution())
+        self.text.render_math(everywhere=True)
+        source = self.text.document()
+        width = source.textWidth() if self.ink.strokes else page.width()
+        scale = min(1, page.width() / width)
+        document = source.clone()
+        document.documentLayout().registerHandler(MATH_OBJECT, self.text.math)
+        document.setDefaultFont(source.defaultFont())
+        document.setDocumentMargin(source.documentMargin())
+        document.setTextWidth(width)
+        painter = QPainter()
+        if not painter.begin(writer):
+            return "the file could not be written"
+        self.text.math.print_color = "#000000"
+        try:
+            heading = QFont(document.defaultFont())
+            heading.setPixelSize(round(QFontMetricsF(heading).height() * 1.4))
+            heading.setBold(True)
+            margin, full_width = document.documentMargin(), page.width() / scale
+            title_rect = QFontMetricsF(heading).boundingRect(
+                QRectF(margin, 0, full_width - 2 * margin, 1e6), Qt.TextFlag.TextWordWrap, title
+            )
+            title_height = title_rect.height() + margin
+            total = title_height + max(document.size().height(), self.ink.bottom())
+            layout = document.documentLayout()
+            breaks, block = [], document.begin()
+            while block.isValid():
+                # A block is drawn whenever its rect, spacing included, meets the page, so a
+                # break after its last line goes below that spacing to keep it off the next page.
+                rect, lines = layout.blockBoundingRect(block), block.layout()
+                breaks += [
+                    title_height + rect.top() + lines.lineAt(i).rect().bottom()
+                    for i in range(lines.lineCount() - 1)
+                ] + [title_height + rect.bottom()]
+                block = block.next()
+            context = QAbstractTextDocumentLayout.PaintContext()
+            context.palette.setColor(QPalette.ColorRole.Text, QColor("#000000"))
+            top = 0.0
+            while True:
+                limit = top + page.height() / scale
+                # Cut between text lines so no line is split across pages.
+                bottom = (
+                    limit
+                    if limit >= total
+                    else max((y for y in breaks if top < y <= limit), default=limit)
+                )
+                painter.save()
+                painter.scale(scale, scale)
+                painter.translate(0, -top)
+                painter.setClipRect(QRectF(0, top, full_width, bottom - top))
+                if not top:
+                    painter.setFont(heading)
+                    painter.setPen(QColor("#000000"))
+                    painter.drawText(title_rect, Qt.TextFlag.TextWordWrap, title)
+                painter.translate(0, title_height)
+                # Inset, as blocks that only touch the clip's edge are drawn too.
+                context.clip = QRectF(0, top - title_height + 0.5, full_width, bottom - top - 1)
+                layout.draw(painter, context)
+                self.ink.paint(painter)
+                painter.restore()
+                top = bottom
+                if top >= total:
+                    break
+                writer.newPage()
+        finally:
+            self.text.math.print_color = None
+            painter.end()
+        return None
+
     def reveal_cursor(self):
         if self.text.hasFocus():
             rect = self.text.cursorRect()
@@ -434,6 +526,11 @@ class NotePane(QFrame):
         self.section = QLabel(objectName="sectionLabel")
         self.section.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.section, 1)
+        self.export = QToolButton(objectName="iconButton")
+        self.export.setToolTip("Export note as PDF")
+        self.export.setAccessibleName("Export note as PDF")
+        self.export.clicked.connect(self.export_pdf)
+        row.addWidget(self.export)
         self.shrink = QToolButton(objectName="iconButton")
         self.shrink.setToolTip("Shrink note beside the paper")
         self.shrink.setAccessibleName("Shrink note beside the paper")
@@ -509,6 +606,7 @@ class NotePane(QFrame):
         self.set_placement(False)
 
     def set_theme(self, theme):
+        self.export.setIcon(icon("export", theme.muted))
         self.expand.setIcon(icon("expand", theme.muted))
         self.shrink.setIcon(icon("shrink", theme.muted))
         self.close_button.setIcon(icon("close", theme.muted))
@@ -573,6 +671,21 @@ class NotePane(QFrame):
             self.note = self.library.note(self.note.id) or self.note
             self.meta.setText(f"Edited {edited(self.note.updated)}")
             self.saved.emit()
+
+    def export_pdf(self):
+        if not self.note:
+            return
+        self.flush()
+        title = self.title.text().strip() or UNTITLED
+        name = re.sub(r'[\\/:*?"<>|]+', " ", title).strip() or UNTITLED
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Export note as PDF", str(Path(self.note.root) / f"{name}.pdf"), "PDF (*.pdf)"
+        )
+        if target:
+            error = self.page.write_pdf(target, title)
+            self.meta.setText(
+                f"Not exported: {error}" if error else f"Exported {Path(target).name}"
+            )
 
     def release(self):
         self.flush()
