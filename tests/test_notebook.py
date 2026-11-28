@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from PySide6.QtCore import QSettings
 from PySide6.QtPdf import QPdfDocument
 
@@ -16,7 +18,8 @@ def open_window(qtbot, library, tmp_path, folder):
 
 
 def test_page_links_strokes_and_eraser_hits():
-    path = "/papers/with space/ä #1.pdf"
+    # Library paths are native, so Windows links must come back with backslashes.
+    path = str(Path("/papers/with space/ä #1.pdf"))
     assert parse_page_link(page_link(path, 3)) == (path, 3)
     assert parse_page_link("https://example.com/#page=2") is None
     assert parse_page_link("file:///x.pdf#page=zero") is None
@@ -82,6 +85,8 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     window.open_note(note.id, expanded=True)
     window.set_sidebar_tab(1)
     window.close()
+    # Closing waits for background metadata lookups before saving window state.
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
 
     reopened = open_window(qtbot, library, tmp_path, root)
     assert reopened.notes_page.isVisible() and reopened.note_pane.note.id == note.id

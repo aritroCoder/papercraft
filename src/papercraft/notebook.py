@@ -4,6 +4,7 @@ import json
 import math
 import re
 import sqlite3
+from pathlib import Path
 
 from PySide6.QtCore import (
     QDate,
@@ -69,7 +70,7 @@ def parse_page_link(href: str) -> tuple[str, int] | None:
     number = url.fragment().removeprefix("page=")
     if not url.isLocalFile() or not url.fragment().startswith("page=") or not number.isdigit():
         return None
-    return url.toLocalFile(), max(0, int(number) - 1)
+    return str(Path(url.toLocalFile())), max(0, int(number) - 1)
 
 
 def plain_to_markdown(text: str) -> str:
