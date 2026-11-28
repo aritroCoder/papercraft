@@ -505,6 +505,13 @@ as LaTeX instead of placeholder characters. External links open only when clicke
 remote/local images remain descriptive alt text, and raw HTML is displayed
 literally. The renderer never loads model-supplied files, scripts, or stylesheets.
 
+Notes accept the same LaTeX delimiters and environments. An equation renders as
+soon as the caret leaves it, and clicking it (or pressing Backspace/Delete into
+it) reopens the source for editing. The **Σ** tool wraps the selection as inline
+math. Invalid LaTeX stays as text with a red underline, a lone `$` such as
+"$5 and $10" stays literal, and notes save and copy the original LaTeX.
+Display math written over several lines is saved on one line.
+
 This is a mathematical LaTeX renderer, not a full TeX document compiler. Arbitrary
 LaTeX packages, TikZ, and shell/file commands are not supported. Incomplete,
 unsupported, or excessively complex equations remain visible as their source;

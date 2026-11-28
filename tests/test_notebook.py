@@ -1,8 +1,10 @@
 from pathlib import Path
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QTextCursor
 from PySide6.QtPdf import QPdfDocument
 
+from papercraft import note_math
 from papercraft.indexing import index_folder
 from papercraft.notebook import load_strokes, page_link, parse_page_link, touches
 from papercraft.window import MainWindow
@@ -95,3 +97,52 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     assert len(reopened.note_pane.page.ink.strokes) == 1
     reopened.close_note()
     assert reopened.note_pane.isHidden() and reopened.mode_pages.isVisible()
+
+
+def test_note_latex_renders_edits_copies_and_saves(qtbot, library, tmp_path):
+    (tmp_path / "papers").mkdir()
+    window = open_window(qtbot, library, tmp_path, tmp_path / "papers")
+    window.new_note()
+    text = window.note_pane.page.text
+    text.setFocus()
+    text.setPlainText(
+        "Inline \\(a_1\\) costs $5 and $10.\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n"
+        "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}\n\nBad $\\frac{1}{$ end"
+    )
+    text.render_math(everywhere=True)
+    # Prices stay text, every delimiter style renders, and bad LaTeX is flagged, not hidden.
+    assert len(note_math.positions(text.document())) == 3
+    assert "$5 and $10" in text.toPlainText()
+    assert [s.cursor.selectedText() for s in text.extraSelections()] == ["$\\frac{1}{$"]
+
+    # Typing past an equation renders it; undo reopens its source instead of fighting back.
+    text.moveCursor(QTextCursor.MoveOperation.End)
+    qtbot.keyClicks(text, " $x^2$ ")
+    qtbot.waitUntil(lambda: len(note_math.positions(text.document())) == 4)
+    text.undo()
+    qtbot.wait(20)
+    assert len(note_math.positions(text.document())) == 3
+    assert text.toPlainText().endswith(" $x^2$ ")
+    qtbot.keyClick(text, Qt.Key.Key_End)
+    qtbot.waitUntil(lambda: len(note_math.positions(text.document())) == 4)
+    # Backspace into an equation reopens its source instead of deleting it.
+    qtbot.keyClick(text, Qt.Key.Key_Backspace)
+    qtbot.keyClick(text, Qt.Key.Key_Backspace)
+    assert text.toPlainText().endswith(" $x^2$") and text.textCursor().atEnd()
+    qtbot.wait(20)
+    assert len(note_math.positions(text.document())) == 3
+    text.render_math(everywhere=True)
+
+    text.selectAll()
+    mime = text.createMimeDataFromSelection()
+    assert "\\(a_1\\)" in mime.text() and "\\begin{align}\na &= b" in mime.text()
+    note = window.note_pane.note
+    window.close_note()
+    body = library.note(note.id).body
+    text.clear()
+    window.open_note(note.id)
+    # Saved Markdown keeps the LaTeX source and reopens to the same rendered equations.
+    assert len(note_math.positions(text.document())) == 4
+    assert note_math.to_markdown(text.document()) == body
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)

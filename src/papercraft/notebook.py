@@ -10,6 +10,7 @@ from PySide6.QtCore import (
     QDate,
     QDateTime,
     QLocale,
+    QMimeData,
     QPointF,
     QRect,
     QSize,
@@ -49,8 +50,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from papercraft import note_math
 from papercraft.icons import icon
 from papercraft.library import Note
+from papercraft.rich_text import MATH_OBJECT
 from papercraft.widgets import FlowLayout
 
 PENS = (("Blue pen", "#3569ce"), ("Red pen", "#bd5148"), ("Graphite pen", "#30392b"))
@@ -260,6 +263,88 @@ class NoteText(QTextEdit):
         self.setPlaceholderText("Start typing, or pick a pen to draw…")
         self.setAccessibleName("Note text")
         self.document().setDocumentMargin(22)
+        self.math = note_math.MathObjects(self)
+        self.document().documentLayout().registerHandler(MATH_OBJECT, self.math)
+        self.math_timer = QTimer(self, singleShot=True, interval=0)
+        self.math_timer.timeout.connect(self.render_math)
+        self.document().contentsChanged.connect(self.math_timer.start)
+        self.cursorPositionChanged.connect(self.math_timer.start)
+        self.rendering = False
+
+    def render_math(self, everywhere=False):
+        """Show equations rendered, except the one being edited at the caret."""
+        if self.rendering:
+            return
+        self.rendering = True
+        try:
+            caret = None if everywhere else self.textCursor().position()
+            invalid = note_math.collapse_all(self.document(), caret)
+        finally:
+            self.rendering = False
+        selections = []
+        for cursor in invalid:
+            selection = QTextEdit.ExtraSelection()
+            selection.cursor = cursor
+            selection.format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+            selection.format.setUnderlineColor(QColor("#c0392b"))
+            selections.append(selection)
+        self.setExtraSelections(selections)
+
+    def math_at(self, point) -> int | None:
+        caret = self.cursorForPosition(point).position()
+        for position in (caret - 1, caret):
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(max(0, position))
+            left = self.cursorRect(cursor).left()
+            if not cursor.movePosition(
+                QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor
+            ):
+                continue
+            if cursor.charFormat().objectType() == MATH_OBJECT and position >= 0:
+                cursor.clearSelection()
+                if left <= point.x() <= self.cursorRect(cursor).left():
+                    return position
+        return None
+
+    def is_math(self, position) -> bool:
+        if not 0 <= position < self.document().characterCount() - 1:
+            return False
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(position + 1)
+        return cursor.charFormat().objectType() == MATH_OBJECT
+
+    def edit_math(self, position, at_end=False):
+        length, closing = note_math.expand(self.document(), position)
+        cursor = self.textCursor()
+        cursor.setPosition(position + (length if at_end else length - closing))
+        self.setTextCursor(cursor)
+
+    def keyPressEvent(self, event):
+        caret = self.textCursor()
+        if not caret.hasSelection() and event.key() == Qt.Key.Key_Backspace:
+            if self.is_math(caret.position() - 1):
+                return self.edit_math(caret.position() - 1, at_end=True)
+        if not caret.hasSelection() and event.key() == Qt.Key.Key_Delete:
+            if self.is_math(caret.position()):
+                self.edit_math(caret.position())
+                cursor = self.textCursor()
+                cursor.setPosition(caret.position())
+                return self.setTextCursor(cursor)
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.render_math(everywhere=True)
+
+    def createMimeDataFromSelection(self):
+        document = QTextDocument()
+        QTextCursor(document).insertFragment(self.textCursor().selection())
+        note_math.expand_all(document, "\n")
+        mime = QMimeData()
+        mime.setText(document.toPlainText())
+        mime.setHtml(document.toHtml())
+        mime.setData("text/markdown", document.toMarkdown().encode())
+        return mime
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -271,6 +356,10 @@ class NoteText(QTextEdit):
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and not self.textCursor().hasSelection():
+            position = self.math_at(event.position().toPoint())
+            if position is not None:
+                return self.edit_math(position)
         href = self.anchorAt(event.position().toPoint())
         if href and event.button() == Qt.MouseButton.LeftButton:
             if not self.textCursor().hasSelection():
@@ -389,6 +478,7 @@ class NotePane(QFrame):
             ("list", "Bulleted list", None),
             ("checklist", "Checklist", None),
             ("link", "Link the reader's current page", None),
+            ("math", "Equation: type $…$ inline or $$…$$ on its own line", None),
         ]
         specs += [(f"pen{i}", name, color) for i, (name, color) in enumerate(PENS)]
         specs += [(key, key.title(), None) for key in ("highlight", "erase", "undo")]
@@ -411,6 +501,7 @@ class NotePane(QFrame):
         self.buttons["list"].clicked.connect(lambda: self.toggle_list(checklist=False))
         self.buttons["checklist"].clicked.connect(lambda: self.toggle_list(checklist=True))
         self.buttons["link"].clicked.connect(self.insert_page_link)
+        self.buttons["math"].clicked.connect(self.insert_math)
         self.buttons["undo"].clicked.connect(self.undo)
         layout.addWidget(toolbar)
         self.set_tool("type", focus=False)
@@ -419,7 +510,8 @@ class NotePane(QFrame):
     def set_theme(self, theme):
         self.expand.setIcon(icon("expand", theme.muted))
         self.close_button.setIcon(icon("close", theme.muted))
-        for key in ("type", "bold", "list", "checklist", "link", "highlight", "erase", "undo"):
+        keys = ("type", "bold", "list", "checklist", "link", "math", "highlight", "erase", "undo")
+        for key in keys:
             self.buttons[key].setIcon(icon(key, theme.accent if key == "type" else theme.ink))
 
     def set_placement(self, expanded: bool):
@@ -437,6 +529,7 @@ class NotePane(QFrame):
             note.body, features.MarkdownDialectGitHub | features.MarkdownNoHTML
         )
         self.page.text.document().setDocumentMargin(22)
+        self.page.text.render_math(everywhere=True)
         self.page.text.document().clearUndoRedoStacks()
         self.page.ink.load(load_strokes(note.ink))
         self.loading = False
@@ -464,7 +557,7 @@ class NotePane(QFrame):
         if "title" in self.dirty:
             values["title"] = self.title.text().strip() or UNTITLED
         if "body" in self.dirty:
-            values["body"] = self.page.text.toMarkdown()
+            values["body"] = note_math.to_markdown(self.page.text.document())
         if "ink" in self.dirty:
             values["ink"] = json.dumps(self.page.ink.strokes, separators=(",", ":"))
         try:
@@ -557,6 +650,19 @@ class NotePane(QFrame):
         cursor.insertText(text, link)
         cursor.insertText(" ", plain)
         self.page.text.setTextCursor(cursor)
+
+    def insert_math(self):
+        """Wrap the selection as an equation, or start an empty one at the caret."""
+        self.set_tool("type")
+        text = self.page.text
+        cursor = text.textCursor()
+        source = cursor.selectedText().strip()
+        cursor.insertText(f"${source}$" if source else "$$")
+        if not source:
+            cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter)
+        text.setTextCursor(cursor)
+        if source:
+            text.render_math(everywhere=True)
 
 
 class NoteDelegate(QStyledItemDelegate):
