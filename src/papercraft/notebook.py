@@ -434,10 +434,11 @@ class NotePane(QFrame):
         self.section = QLabel(objectName="sectionLabel")
         self.section.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.section, 1)
-        self.show_paper = QPushButton("Show paper", objectName="quietButton")
-        self.show_paper.setAccessibleName("Show the paper beside this note")
-        self.show_paper.clicked.connect(lambda: self.placement_requested.emit(False))
-        row.addWidget(self.show_paper)
+        self.shrink = QToolButton(objectName="iconButton")
+        self.shrink.setToolTip("Shrink note beside the paper")
+        self.shrink.setAccessibleName("Shrink note beside the paper")
+        self.shrink.clicked.connect(lambda: self.placement_requested.emit(False))
+        row.addWidget(self.shrink)
         self.expand = QToolButton(objectName="iconButton")
         self.expand.setToolTip("Expand note to the reading area")
         self.expand.setAccessibleName("Expand note to the reading area")
@@ -509,13 +510,14 @@ class NotePane(QFrame):
 
     def set_theme(self, theme):
         self.expand.setIcon(icon("expand", theme.muted))
+        self.shrink.setIcon(icon("shrink", theme.muted))
         self.close_button.setIcon(icon("close", theme.muted))
         keys = ("type", "bold", "list", "checklist", "link", "math", "highlight", "erase", "undo")
         for key in keys:
             self.buttons[key].setIcon(icon(key, theme.accent if key == "type" else theme.ink))
 
     def set_placement(self, expanded: bool):
-        self.show_paper.setVisible(expanded)
+        self.shrink.setVisible(expanded)
         self.expand.setVisible(not expanded)
 
     def open(self, note: Note):
