@@ -1,9 +1,10 @@
 import re
+import sys
 from pathlib import Path
 
 from pypdf import PdfReader
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QGuiApplication, QTextCursor
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QFileDialog
 
@@ -184,12 +185,14 @@ def test_note_exports_to_pdf(qtbot, library, tmp_path, monkeypatch):
     assert suggested == [str(root / "Plan  week 1.pdf")]
     assert pane.meta.text() == "Exported out.pdf"
     pdf = PdfReader(target)
-    pages = [" ".join(page.extract_text().split()) for page in pdf.pages]
-    text = " ".join(pages)
     assert len(pdf.pages) > 1 and pdf.metadata.title == "Plan: week 1?"
+    assert not pane.page.text.math.print_color
+    if sys.platform == "win32" and QGuiApplication.platformName() == "offscreen":
+        return  # Offscreen Qt on Windows has no font database, so text is written as outlines.
+    text = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
     assert "Plan: week 1?" in text and "Paragraph 0" in text and "Paragraph 79" in text
     # The title heads only the first page, and page breaks fall between lines, never inside.
     assert text.count("Plan: week 1?") == 1
     assert [int(n) for n in re.findall(r"Paragraph (\d+)", text)] == list(range(80))
     # Equations print rendered, not as their LaTeX source.
-    assert "$x^" not in text and not pane.page.text.math.print_color
+    assert "$x^" not in text
