@@ -7,6 +7,7 @@ import {RegisterHTMLHandler} from 'mathjax-full/js/handlers/html.js';
 import 'mathjax-full/js/input/tex/base/BaseConfiguration.js';
 import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js';
 import 'mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js';
+import 'mathjax-full/js/input/tex/configmacros/ConfigMacrosConfiguration.js';
 import 'mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js';
 import 'mathjax-full/js/input/tex/mathtools/MathtoolsConfiguration.js';
 import 'mathjax-full/js/input/tex/cancel/CancelConfiguration.js';
@@ -23,8 +24,14 @@ const output = new SVG({fontCache: 'none'});
 export function render(source, display) {
   // A fresh TeX parser prevents macro definitions and labels leaking between messages.
   const input = new TeX({
-    packages: ['base', 'ams', 'newcommand', 'boldsymbol', 'mathtools', 'cancel',
+    packages: ['base', 'ams', 'newcommand', 'configmacros', 'boldsymbol', 'mathtools', 'cancel',
                'color', 'bbox', 'textmacros', 'verb', 'cases', 'physics'],
+    // Common macros from LaTeX packages MathJax 3 lacks (stmaryrd, bm, dsfont, bbm).
+    macros: {
+      llbracket: '\\mathopen{[\\mkern-3mu[}', rrbracket: '\\mathclose{]\\mkern-3mu]}',
+      bm: ['\\boldsymbol{#1}', 1], mathds: ['\\mathbb{#1}', 1], mathbbm: ['\\mathbb{#1}', 1],
+      argmax: '\\operatorname*{arg\\,max}', argmin: '\\operatorname*{arg\\,min}',
+    },
     maxBuffer: 16384, maxMacros: 1000,
     formatError: (_jax, error) => { throw Error(error.message); },
   });

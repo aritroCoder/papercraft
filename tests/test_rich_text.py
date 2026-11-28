@@ -23,6 +23,7 @@ from papercraft.themes import THEMES, apply_theme
         r"\newcommand{\R}{\mathbb{R}} x\in\R",
         r"\begin{equation} a=b \tag{1}\end{equation}",
         r"\bra{\psi}\hat{H}\ket{\psi}",
+        r"\llbracket W \rrbracket \leftarrow \operatorname{Commit}(W),\ \bm{x} = \argmax_y f(y)",
     ],
 )
 def test_research_latex_is_standalone_native_svg(qapp, source):

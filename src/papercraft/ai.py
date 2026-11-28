@@ -404,7 +404,12 @@ SYSTEM = (
     "You are free to use Markdown and LaTeX to explain research concepts to the user. "
     "Use them whenever they help make an explanation clearer. "
     r"Use Markdown for structure and LaTeX for math: \( ... \) inline and \[ ... \] "
-    "for display equations. Use code fences only for source code, not rendered equations."
+    "for display equations. Use code fences only for source code, not rendered equations. "
+    "Math renders with MathJax 3 and these packages only: base, ams, mathtools, physics, "
+    "boldsymbol, cancel, color, cases, newcommand, textmacros. Also available: \\llbracket, "
+    "\\rrbracket, \\bm, \\argmax, \\argmin. Avoid other packages' macros (e.g. stmaryrd, "
+    "dsfont, siunitx, tikz) and text-mode commands like \\emph or \\textsc inside math; "
+    "an equation with any unsupported macro is shown as raw source."
 )
 
 
