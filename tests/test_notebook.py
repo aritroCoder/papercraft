@@ -1,3 +1,4 @@
+import json
 import re
 import sqlite3
 import sys
@@ -83,6 +84,39 @@ def test_ink_saves_in_background_batches(qtbot, library, monkeypatch, tmp_path):
     ]
     qtbot.waitUntil(lambda: pane.meta.text().startswith("Edited"))
     assert pane.note.ink == library.note(note.id).ink
+
+
+def test_big_drawings_load_in_background(qtbot, library, tmp_path):
+    strokes = [{"c": "#000", "w": 2, "p": [[x, y] for y in range(60)]} for x in range(400)]
+    big = library.create_note(str(tmp_path), "Notes", "Big")
+    library.save_note(big.id, ink=json.dumps(strokes))
+    small = library.create_note(str(tmp_path), "Notes", "Small")
+    pane = NotePane(library)
+    qtbot.addWidget(pane)
+    # Drawing and export wait for the strokes, so an empty page can't be saved over them.
+    pane.open(library.note(big.id))
+    assert not pane.page.ink.isEnabled() and not pane.export.isEnabled()
+    qtbot.waitUntil(lambda: pane.page.ink.isEnabled())
+    assert pane.page.ink.strokes == strokes and pane.export.isEnabled()
+    # A load that finishes after another note opened is dropped.
+    pane.open(library.note(big.id))
+    pane.open(library.note(small.id))
+    assert pane.page.ink.isEnabled() and pane.page.ink.strokes == []
+    qtbot.wait(300)
+    assert pane.page.ink.strokes == []
+
+    # The page's height follows the lowest point, including the stroke still being drawn.
+    ink = pane.page.ink
+    ink.strokes = [dict(s) for s in strokes[:2]]
+    assert ink.bottom() == 61
+    ink.current = {"c": "#000", "w": 2, "p": [[0, 10]]}
+    ink.strokes.append(ink.current)
+    assert ink.bottom() == 61
+    ink.current["p"].append([0, 90])
+    assert ink.bottom() == 92
+    ink.current = None
+    ink.strokes.pop(0)
+    assert ink.bottom() == 92
 
 
 def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):

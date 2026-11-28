@@ -1,11 +1,14 @@
 """Library notebooks: typed and handwritten pages that open beside the reader."""
 
+import gc
 import json
 import math
 import re
 import threading
 import time
 from dataclasses import replace
+from itertools import chain
+from operator import itemgetter
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -71,6 +74,7 @@ from papercraft.widgets import FlowLayout
 PENS = (("Blue pen", "#3569ce"), ("Red pen", "#bd5148"), ("Graphite pen", "#30392b"))
 HIGHLIGHTER = "#f4d958"
 UNTITLED = "Untitled page"
+SPACE = re.compile(r"[ \t\n\r]*")
 
 
 def page_link(path: str, page: int) -> str:
@@ -111,27 +115,63 @@ def edited(stamp: float) -> str:
     return QLocale().toString(moment.date(), "d MMM yyyy")
 
 
-def load_strokes(raw: str) -> list[dict]:
-    """Strokes are {c: color, w: width, hl: highlighter, p: [[x, y], ...]}; skip malformed ones."""
+def valid_stroke(stroke: dict) -> bool:
+    points = stroke.get("p")
+    if not (
+        isinstance(stroke.get("c"), str)
+        and isinstance(stroke.get("w"), int | float)
+        and isinstance(points, list)
+        and points
+    ):
+        return False
     try:
-        data = json.loads(raw or "[]")
+        # Every point has two items, and every item is a number: sum rejects anything else,
+        # including strings of length two. Both loops run in C, which matters for big drawings.
+        return set(map(len, points)) == {2} and sum(chain.from_iterable(points)) is not None
+    except TypeError:
+        return False
+
+
+def parse_strokes(raw: str) -> list[tuple[dict, str]]:
+    """Each valid stroke with its stored JSON text; nothing at all if the JSON is malformed.
+
+    Strokes are decoded one at a time, so a background load hands the GIL back to the UI
+    thread between them, and their texts spare the saver from encoding them again.
+    """
+    raw, decode, items = (raw or "[]").strip(), json.JSONDecoder().raw_decode, []
+    if raw[:1] != "[" or raw[-1:] != "]":
+        return []
+    i, last = SPACE.match(raw, 1).end(), len(raw) - 1
+    # Big drawings are millions of small lists, which the cyclic GC would rescan many times
+    # while they are being created. Freezing then unfreezing moves them straight to the oldest
+    # generation, so the young collections that run between UI events don't rescan them either.
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        while i < last:
+            item, end = decode(raw, i)
+            if isinstance(item, dict) and valid_stroke(item):
+                items.append((item, raw[i:end]))
+            i = SPACE.match(raw, end).end()
+            if i < last:
+                if raw[i] != ",":
+                    return []
+                i = SPACE.match(raw, i + 1).end()
+                if i == last:
+                    return []
     except ValueError:
         return []
+    finally:
+        gc.freeze()
+        gc.unfreeze()
+        if collecting:
+            gc.enable()
+    return items if i == last else []
 
-    def valid(stroke):
-        return (
-            isinstance(stroke, dict)
-            and isinstance(stroke.get("c"), str)
-            and isinstance(stroke.get("w"), int | float)
-            and isinstance(stroke.get("p"), list)
-            and bool(stroke["p"])
-            and all(
-                isinstance(p, list) and len(p) == 2 and all(isinstance(v, int | float) for v in p)
-                for p in stroke["p"]
-            )
-        )
 
-    return [stroke for stroke in data if valid(stroke)] if isinstance(data, list) else []
+def load_strokes(raw: str) -> list[dict]:
+    """Strokes are {c: color, w: width, hl: highlighter, p: [[x, y], ...]}; skip malformed ones."""
+    return [stroke for stroke, _text in parse_strokes(raw)]
 
 
 def stroke_path(points) -> QPainterPath:
@@ -188,6 +228,10 @@ class NoteSaver(QObject):
 
         with self.lock:
             return self.lock.wait_for(done, timeout)
+
+    def prime(self, items):
+        """Reuse the stored JSON of strokes just loaded, instead of encoding them again."""
+        self.encoded.update((id(stroke), (stroke, text)) for stroke, text in items)
 
     def ink_json(self, strokes) -> str:
         # Finished strokes are never mutated, so each is encoded once and reused. Holding the
@@ -246,7 +290,7 @@ class InkLayer(QWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.strokes, self.history, self.current = [], [], None
+        self.strokes, self.history, self.current, self.bottoms = [], [], None, {}
         self.color = PENS[0][1]
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setAccessibleName("Drawing layer")
@@ -268,7 +312,20 @@ class InkLayer(QWidget):
         return [dict(s, p=list(s["p"])) if s is self.current else s for s in self.strokes]
 
     def bottom(self) -> float:
-        return max((y + s["w"] for s in self.strokes for _x, y in s["p"]), default=0)
+        # Finished strokes never change, so each one's lowest point is measured once. Holding
+        # the stroke in the cache keeps its id from being recycled for a new stroke.
+        cache, lowest = {}, 0
+        for stroke in self.strokes:
+            hit = self.bottoms.get(id(stroke))
+            if hit and hit[0] is stroke and stroke is not self.current:
+                y = hit[1]
+            else:
+                y = max(map(itemgetter(1), stroke["p"])) + stroke["w"]
+            if stroke is not self.current:
+                cache[id(stroke)] = (stroke, y)
+            lowest = max(lowest, y)
+        self.bottoms = cache
+        return lowest
 
     def undo(self):
         if self.history:
@@ -598,12 +655,15 @@ class NotePane(QFrame):
     placement_requested = Signal(bool)
     close_requested = Signal()
     link_activated = Signal(str)
+    ink_parsed = Signal(int, object)
 
     def __init__(self, library, parent=None):
         super().__init__(parent)
         self.setObjectName("notePane")
         self.setMinimumWidth(300)
         self.library, self.note, self.dirty, self.loading = library, None, set(), False
+        self.ink_load = 0
+        self.ink_parsed.connect(self.ink_loaded)
         self.saver = NoteSaver(library, self)
         self.saver.saved.connect(self.written)
         self.saver.failed.connect(self.write_failed)
@@ -725,12 +785,34 @@ class NotePane(QFrame):
         self.page.text.document().setDocumentMargin(22)
         self.page.text.render_math(everywhere=True)
         self.page.text.document().clearUndoRedoStacks()
-        self.page.ink.load(load_strokes(note.ink))
+        self.ink_load += 1
+        if len(note.ink) < 100_000:
+            self.ink_loaded(self.ink_load, parse_strokes(note.ink))
+        else:
+            # Drawing and export wait for a big drawing to load in the background, so a
+            # half-loaded page can never be saved over the real one.
+            self.page.ink.load([])
+            self.page.ink.setEnabled(False)
+            self.export.setEnabled(False)
+            number, raw = self.ink_load, note.ink
+            threading.Thread(
+                target=lambda: self.ink_parsed.emit(number, parse_strokes(raw)),
+                name="ink-loader",
+                daemon=True,
+            ).start()
         self.loading = False
         self.dirty.clear()
         self.meta.setText(f"Edited {edited(note.updated)}")
         self.page.verticalScrollBar().setValue(0)
         self.page.fit()
+
+    def ink_loaded(self, number, items):
+        if number == self.ink_load:
+            self.page.ink.load([stroke for stroke, _text in items])
+            self.saver.prime(items)
+            self.page.ink.setEnabled(True)
+            self.export.setEnabled(True)
+            self.page.fit()
 
     def refresh(self):
         """Pick up section or title changes made from the sidebar."""
