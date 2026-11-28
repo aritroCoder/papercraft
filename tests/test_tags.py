@@ -234,7 +234,8 @@ def test_combined_filters_any_tag_and_saved_and_search(tagged_window):
 
 def test_assign_tags_while_reader_open_and_keep_keyboard_selection(qtbot, tagged_window):
     window, methods, foundations = tagged_window
-    window.notes_edit.setPlainText("Unfinished note")
+    window.new_note()
+    window.note_pane.page.text.setPlainText("Unfinished note")
     window.read_paper()
     path = window.current.path
     window.tag_button.click()
@@ -249,7 +250,7 @@ def test_assign_tags_while_reader_open_and_keep_keyboard_selection(qtbot, tagged
     assert {t.id for t in window.library.get(path).tags} == {methods.id, foundations.id}
     assert len(window.tag_row.findChildren(TagChip)) >= 2
     assert window.stack.currentWidget() is window.reader
-    assert window.notes_edit.toPlainText() == "Unfinished note"
+    assert window.note_pane.page.text.toPlainText() == "Unfinished note"
     qtbot.keyClick(window.tag_popup.search, Qt.Key.Key_Escape)
     assert not window.tag_popup.isVisible()
     assert window.stack.currentWidget() is window.reader

@@ -342,8 +342,8 @@ def test_refresh_losing_filtered_paper_clears_chat_and_reader(
     remaining = next(p.path for p in window.all_papers if p.path != removed)
     window.search.setText(window.current.title)
     window.read_paper()
-    window.notes_button.setChecked(True)
-    window.notes_edit.setPlainText("Preserve the removed paper's pending notes")
+    window.new_note()
+    window.note_pane.page.text.setPlainText("Library notes outlive a removed paper")
     window.bookmark_button.setChecked(True)
     window.add_to_chat("Keep this quote with the original paper", 1)
     window.chat.composer.setPlainText("Keep my draft")
@@ -371,15 +371,13 @@ def test_refresh_losing_filtered_paper_clears_chat_and_reader(
         assert not window.bookmark_button.isEnabled()
         assert not window.bookmark_button.isChecked()
         assert not window.read_button.isEnabled()
-        assert not window.notes_button.isEnabled()
-        assert not window.notes_panel.isVisible()
-        assert not window.notes_edit.toPlainText()
+        assert window.note_pane.isVisible()
+        assert window.note_pane.page.text.toPlainText() == "Library notes outlive a removed paper"
         assert window.chat.send_button.isEnabled() is not busy
         assert window.chat.composer.isEnabled() is not busy
         if not busy:
             assert window.chat.quote is None
             assert window.chat.composer.toPlainText() == "Keep my draft"
-        assert library.get(removed).notes == "Preserve the removed paper's pending notes"
         if busy:
             assert window.chat.job.cancelled.is_set()
     finally:

@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Papercraft · Library notes</title>
+<style>
+#nw{--bg:#f2f5fc;--ink:#183c78;--mu:#6c7e9e;--line:#dce4f3;--acc:#3569ce;--sel:#e4edff;font:13px/1.45 "Segoe UI",Inter,system-ui,sans-serif}
+#nw *{box-sizing:border-box}#nw [hidden]{display:none!important}
+:where(#nw) :where(button,input,select){font:inherit;color:inherit}:where(#nw) button{cursor:pointer;background:none;border:0;padding:0;text-align:inherit}
+#nw :is(button,input,select,[contenteditable]):focus-visible{outline:2px solid #6b95e0;outline-offset:1px}
+:where(#nw) :where(p,h1,h2,h3){margin:0}
+#nw .cap{color:var(--muted-foreground);font-size:12.5px;margin-bottom:8px}
+#nw .i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;height:720px;min-width:640px;background:var(--bg);color:var(--ink);border:1px solid #cfd8ea;border-radius:12px;overflow:hidden}
+.wrap{overflow-x:auto}
+
+/* sidebar */
+.side{width:256px;flex:none;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.side .brand{display:flex;align-items:center;gap:9px;padding:16px 16px 12px;font:italic 24px/1 Georgia,serif;letter-spacing:-.5px}
+.side .brand .i{width:21px;height:21px;color:var(--acc)}
+.pickr{position:relative;display:flex;align-items:center;margin:0 12px 8px;color:var(--ink)}
+.pickr .i{position:absolute;left:12px;pointer-events:none}.pickr .i:last-child{left:auto;right:10px;color:var(--mu);width:14px}
+.pickr select{appearance:none;width:100%;height:38px;padding:0 30px 0 36px;background:#fff;border:1px solid var(--line);border-radius:12px;font-weight:500;cursor:pointer;outline:none}
+.pickr.tint select{background:#eaf0fb}
+.seg{margin:4px 12px 8px;display:grid;grid-template-columns:1fr 1fr;padding:3px;background:#e3e9f6;border-radius:11px;flex:none}
+.seg button{display:flex;align-items:center;justify-content:center;gap:5px;height:30px;border-radius:9px;color:var(--mu);font-weight:600;font-size:12.5px;white-space:nowrap}
+.seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px #183c7822}
+.seg .n{font-size:10.5px;background:#d9e2f3;border-radius:9px;padding:0 6px}
+.find{display:flex;align-items:center;gap:8px;margin:2px 12px 0;padding:7px 4px;border-bottom:1px solid var(--line);color:var(--mu);flex:1}
+.find input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--ink)}
+.nhead{display:flex;align-items:center;gap:6px;padding-right:12px;flex:none}.nhead .find{margin-right:0}
+.newb{width:28px;height:28px;border-radius:9px;background:var(--acc);color:#fff;display:grid;place-items:center;margin-top:2px;flex:none}
+.lbl{display:flex;align-items:center;gap:7px;padding:12px 14px 5px;font-size:10.5px;letter-spacing:.14em;color:var(--mu);font-weight:600;text-transform:uppercase}
+.lbl b{font-weight:600;margin-left:3px}
+.scroll{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding-bottom:8px}
+.pc{display:flex;flex-direction:column;gap:3px;width:calc(100% - 12px);margin:2px 6px;padding:9px 10px 10px;border-radius:12px}
+.pc:hover{background:#e9effb}.pc.on{background:var(--sel)}
+.pc b{font-size:13px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{font-size:11.5px;color:var(--mu)}
+.tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.tags i,.chip{font-style:normal;display:inline-flex;align-items:center;gap:5px;background:#e3eaf7;border-radius:6px;padding:1px 7px;font-size:11px;max-width:100%;white-space:nowrap;overflow:hidden}
+.chip span{overflow:hidden;text-overflow:ellipsis}.chip .i{width:12px;height:12px}
+.tags i:before{content:"";width:5px;height:5px;border-radius:50%;background:#5b84c9}
+.nr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;width:calc(100% - 12px);margin:1px 6px;padding:8px 10px;border-radius:10px}
+.nr:hover{background:#e9effb}.nr.on{background:var(--sel)}
+.nt{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.nd{font-size:11px;color:var(--mu);white-space:nowrap;display:flex;align-items:center;gap:3px}
+.nd .i{width:13px;height:13px;color:var(--acc)}
+.np{grid-column:1/-1;font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--c,var(--acc));flex:none;display:inline-block}
+.empty{padding:28px 18px;text-align:center;color:var(--mu);display:flex;flex-direction:column;align-items:center;gap:10px}
+.empty .i{width:28px;height:28px;color:#a9b8d3}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:var(--acc);color:#fff;font-weight:600;font-size:12.5px}
+.foot{display:flex;justify-content:space-between;padding:6px 12px;flex:none}
+.foot .tb{color:var(--acc)}.foot .tb .i{width:18px;height:18px}
+.status{font-size:10.5px;color:var(--mu);padding:4px 10px;border-top:1px solid var(--line);background:#fcfcff;flex:none}
+.phead{display:flex;align-items:center;gap:2px;padding:0 10px 0 14px;flex:none}
+.ptitle{border:0;background:none;outline:none;font:600 17px/1.25 "Segoe UI",sans-serif;color:var(--ink);padding:2px 14px;width:100%;letter-spacing:-.3px}
+.pmeta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:1px 14px 8px;font-size:11px;color:var(--mu)}
+
+/* shared toolbar + editor */
+.tb{display:inline-grid;place-items:center;width:27px;height:27px;border-radius:7px;color:var(--ink);font-weight:700;font-size:13px;flex:none}
+.tb:hover{background:var(--sel)}.tb.on{background:var(--acc);color:#fff}
+.tb[data-color].on{background:var(--sel)}.sw{width:14px;height:14px;border-radius:50%;background:var(--c)}
+.tb[data-color].on .sw{box-shadow:0 0 0 2px #fff,0 0 0 3.5px var(--c)}
+.sep{width:1px;height:18px;background:var(--line);margin:0 3px;flex:none}.sp{flex:1}
+.ed{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:1px;padding:4px 6px;background:#fff;border-top:1px solid var(--line)}
+.modes,.g-type,.g-draw{display:inline-flex;gap:1px;align-items:center}
+.modes{background:#eef2fa;border-radius:8px;padding:2px}
+.ed[data-mode=type] .g-draw,.ed[data-mode=draw] .g-type{display:none}
+.surf{flex:1;min-height:0;overflow:auto;position:relative;background:#fff;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.pg{position:relative}
+.txt{padding:12px 16px 30px;outline:none;color:#22324d;font-size:13.5px;line-height:1.55;overflow-wrap:anywhere}
+.txt h3{font-size:14.5px;margin:4px 0 2px;color:var(--ink)}.txt p,.txt div{margin:0}
+.txt ul{margin:2px 0 6px;padding-left:20px}.txt mark{background:#fff1a8;color:inherit}
+.chk{display:inline-grid;place-items:center;width:14px;height:14px;border:1.5px solid var(--acc);border-radius:3px;margin-right:7px;vertical-align:-2px;cursor:pointer;user-select:none}
+.chk.on{background:var(--acc)}.chk.on:after{content:"";width:7px;height:3.5px;border:solid #fff;border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+.ref{display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:6px;background:#e4edff;color:var(--acc);font-size:12px;font-weight:600;cursor:pointer;user-select:none;white-space:nowrap}
+.ref:hover{background:#d3e1fd}
+canvas.ink{position:absolute;left:0;top:0;pointer-events:none;mix-blend-mode:multiply;z-index:2}
+.ed[data-mode=draw] canvas.ink{pointer-events:auto;touch-action:none;cursor:crosshair}
+.ed[data-mode=draw] .txt{user-select:none}
+/* main */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:#e8ecf3}
+.top{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px 0 14px;background:#f8faff;border-bottom:1px solid var(--line)}
+.top .ttl{flex:1;min-width:0;font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top .ttl b{color:var(--ink);font-weight:600}
+.pill{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 10px;border-radius:999px;background:var(--sel);color:var(--acc);font-weight:600;font-size:12px;margin-right:2px}
+.pill:hover{background:#d3e1fd}
+.mbody{flex:1;min-height:0;display:flex}
+.reader{flex:1;min-width:0;display:flex;flex-direction:column}
+.rbar{height:34px;flex:none;display:flex;align-items:center;justify-content:center;gap:6px;font-size:11.5px;color:#566275;font-variant-numeric:tabular-nums}
+.rbar .tb{width:24px;height:24px;color:#566275}
+.rscroll{flex:1;min-height:0;overflow:auto;padding:0 14px 14px;scrollbar-width:thin}
+.sheet{background:#fff;color:#343941;border:1px solid #d7dce3;padding:22px 24px 30px;max-width:640px;margin:0 auto;min-height:560px;box-shadow:0 3px 9px #273c5d0d;font:13px/1.62 Georgia,serif}
+.sheet .run{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #a4abb6;padding-bottom:6px;margin-bottom:22px;color:#5b636d;font:italic 10.5px/1.4 Georgia,serif}
+.sheet .run span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet h2{font:normal 20px/1.2 Georgia,serif;letter-spacing:-.4px;margin-bottom:12px}
+.sheet h3{font:bold 14px/1.3 Georgia,serif;margin:18px 0 6px}.sheet p+p{margin-top:9px}
+.sheet mark{background:#fbebb7;color:inherit}
+.xrow{display:block;width:100%;padding:10px 12px;margin-bottom:6px;background:#fff;border:1px solid var(--line);border-radius:10px;font-family:inherit}
+.xrow b{display:block;font-size:13px}.xrow span{font-size:11.5px;color:var(--mu)}
+.gut{width:7px;flex:none;cursor:col-resize;position:relative;background:#e8ecf3}
+.gut:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:1px;background:#cdd6e5}
+.gut:hover:after,.gut.drag:after{background:var(--acc);width:2px;left:2.5px}
+.npane{flex:1;min-width:0;display:flex;flex-direction:column;background:#fff}
+.npane .phead{padding:8px 8px 0 14px}
+.crumb{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--mu);margin-right:auto;min-width:0;white-space:nowrap;overflow:hidden}
+.app.nos .side{display:none}.top>.tb{color:var(--mu)}.focus .npane .txt,.focus .npane .ptitle,.focus .npane .pmeta{padding-left:max(16px,calc(50% - 300px));padding-right:max(16px,calc(50% - 300px))}
+.focus .npane .ptitle{font-size:22px}
+</style></head><body style="margin:0">
+<div id="nw">
+<p class="cap">The sidebar only browses. Click a note to open it beside the paper; use ⤢ on the note (or double-click it) to expand it. Switch library and the notes change with it.</p>
+<div class="wrap"><div class="app"><aside class="side" aria-label="Library sidebar"></aside><main class="main"></main></div></div>
+</div>
+<script>
+(()=>{
+const I={book:'M4 5.5C6.5 4.3 9.3 4.4 12 6c2.7-1.6 5.5-1.7 8-.5V19c-2.5-1.2-5.3-1.1-8 .5-2.7-1.6-5.5-1.7-8-.5zM12 6v13.5',
+folder:'M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z',compass:'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM15 9l-2 4-4 2 2-4z',
+search:'M15.5 10.5a5 5 0 1 1-10 0 5 5 0 0 1 10 0zM14.5 14.5l5 5',chev:'m6 9 6 6 6-6',chevL:'m14 6-6 6 6 6',chevR:'m10 6 6 6-6 6',
+refresh:'M20 12a8 8 0 1 1-2.3-5.6M20 4v4.5h-4.5',sliders:'M4 8h9M17 8h3M4 16h3M11 16h9M17 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM11 16a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+plus:'M12 5v14M5 12h14',pen:'M4 20l4-1L19.5 7.5a2.1 2.1 0 0 0-3-3L5 16z',
+hl:'m9 11 6-6 4 4-6 6zM9 11l-2 4 2 2 4-2M4 20h6',eraser:'M8 19h11M5.5 14.5l8-8a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 18H8.5zM9 11l5 5',
+type:'M5 7V5h14v2M12 5v14M9 19h6',undo:'M9 14 4 9l5-5M4 9h10a5.5 5.5 0 0 1 0 11h-3',list:'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+check:'M4 5h6v6H4zM5.8 8l1.2 1.2L9.5 6.5M13 8h7M4 14h6v6H4zM13 17h7',
+papers:'M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20V4a.5.5 0 0 1 .5-.5zM14 3.5V8h4M9 12h6M9 15.5h6',
+note:'M6 3.5h11a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H6zM9.5 8h5.5M9.5 11.5h5.5M4 7h4M4 12h4M4 17h4',
+split:'M4 5h16v14H4zM12 5v14',focus:'M14 4h6v6M10 20H4v-6M20 4l-6 6M4 20l6-6',dock:'M4 5h16v14H4zM9 5v14M16 10l-2 2 2 2',
+x:'M6 6l12 12M18 6 6 18',panel:'M4 5h16v14H4zM9 5v14',pin:'M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20V4a.5.5 0 0 1 .5-.5zM9 13h6M12 10v6'};
+const ic=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${I[n]}"/></svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const plain=h=>new DOMParser().parseFromString(h.replace(/<[^>]+>/g,' '),'text/html').body.textContent.replace(/\s+/g,' ').trim();
+const HAND='"Ink Free","Segoe Print","Bradley Hand","Chalkboard SE","Comic Sans MS",cursive';
+
+let seed=11;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const J=p=>p.map(([x,y])=>[x+(rnd()-.5)*1.5,y+(rnd()-.5)*1.5]);
+const seg=(a,b,c,d,n=10)=>Array.from({length:n+1},(_,i)=>[a+(c-a)*i/n,b+(d-b)*i/n]);
+const rect=(x,y,w,h)=>[...seg(x,y,x+w,y),...seg(x+w,y,x+w,y+h,5),...seg(x+w,y+h,x,y+h),...seg(x,y+h,x+1,y+2,5)];
+const circ=(x,y,rx,ry)=>Array.from({length:30},(_,i)=>{const a=i/26*Math.PI*2-.5;return[x+Math.cos(a)*rx,y+Math.sin(a)*ry]});
+const ink=(p,c='#183c78',w=2)=>({c,w,p:J(p)});
+const arrow=(a,b,c,d,col)=>{const t=Math.atan2(d-b,c-a),h=8;return[ink(seg(a,b,c,d),col),ink([[c-h*Math.cos(t-.5),d-h*Math.sin(t-.5)],[c,d],[c-h*Math.cos(t+.5),d-h*Math.sin(t+.5)]],col)]};
+const lab=(label,x,y,c='#183c78',z=15)=>({label,x,y,c,z});
+const RED='#d0473c',chk=on=>`<span class="chk${on?' on':''}" contenteditable="false"></span>`;
+const ref=(p,pg,s)=>`<span class="ref" contenteditable="false" data-p="${p}" data-pg="${pg}">${s} · p.${pg}</span>`;
+
+const LIBS={
+zkp:{name:'ZKP',secs:[{id:'r',name:'Reading notes',c:'#3569ce'},{id:'i',name:'Ideas',c:'#d9822b'},{id:'m',name:'Meetings',c:'#3f9b6e'}],
+ papers:[{t:'Building Trustworthy AI Systems: AI Inference Verification with Blockchain',s:'Trustworthy AI',a:'Patrizio Germani',y:2024,p:3,tags:['first pass','model to circuit']},
+ {t:'SoK: The Role of Zero-Knowledge Proofs in Building Confidential and Verifiable Systems',s:'SoK: ZKPs',a:'Reza Nourmohammadi',y:2025,p:14,tags:['first pass','survey']},
+ {t:'Zero-Knowledge Proofs and OAuth 2.0 for Anonymity and Security in Distributed Systems',s:'ZKP + OAuth 2.0',a:'Nait Cherif Ayman',y:2023,p:12,tags:[]}],
+ prose:['A relying party that accepts an OAuth token learns more than it needs: the token reveals the subject, the issuer and every claim the identity provider chose to include.','<mark>We replace the bearer token with a zero-knowledge proof</mark> that the holder possesses a valid token whose claims satisfy the relying party’s policy, without revealing the token itself.','The verifier checks the proof against the provider’s published signing keys. A successful check establishes that some valid token exists; it does not identify which one.'],
+ notes:[
+ {id:'n1',sec:'r',title:'OAuth + ZK login flow',date:'9:12 AM',when:'Today · 9:12 AM',html:`<p>Who generates the proof: the client or the IdP? See ${ref(2,4,'ZKP + OAuth 2.0')}</p>`,strokes:[ink(rect(16,90,64,38)),lab('user',28,115),ink(rect(180,90,80,38)),lab('IdP',206,115),...arrow(82,109,177,109),lab('id_token',100,102,'#183c78',12),ink(rect(90,200,96,40)),{c:'#ffd84a',w:14,hl:true,p:J(seg(100,221,174,221))},lab('verifier',103,225),...arrow(48,130,108,197),...arrow(220,130,172,197),lab('π',52,170,RED,19),ink(circ(57,164,14,13),RED),lab('JWKs',205,170,'#183c78',12)]},
+ {id:'n2',sec:'r',title:'zkML: model → circuit',date:'Yesterday',when:'Yesterday · 4:40 PM',html:`<h3>Pipeline</h3><ul><li>Quantize weights to int8</li><li>Compile layers to Halo2 gates</li><li>Prove inference, post the commitment on-chain</li></ul><p><mark>Only 3 pages, no benchmarks.</mark> ${ref(0,2,'Trustworthy AI')}</p>`,strokes:[]},
+ {id:'n3',sec:'r',title:'SoK takeaways',date:'Nov 24',when:'Nov 24 · 8:05 PM',html:`<p><b>Taxonomy:</b> confidentiality vs. verifiability vs. both. ${ref(1,5,'SoK: ZKPs')}</p><div>${chk(1)}Read §4 on zk-rollups</div><div>${chk()}Pull the comparison table into my survey</div><div>${chk()}Which schemes need a trusted setup?</div>`,strokes:[]},
+ {id:'n4',sec:'i',title:'Verifiable inference: positioning',date:'Nov 22',when:'Nov 22 · 11:30 AM',html:'<p>Where do existing systems sit? Goal: cheap <b>and</b> no trusted party.</p>',strokes:[...arrow(40,282,40,100),...arrow(40,282,272,282),lab('trusted party',48,110,'#183c78',12),lab('proving cost',190,302,'#183c78',12),ink([[86,148]],'#183c78',7),lab('TEE',96,153),ink([[150,205]],'#183c78',7),lab('opt. rollup',160,210),ink([[224,256]],'#183c78',7),lab('zkML',206,246),ink(circ(62,262,11,10),RED),lab('goal',52,248,RED,13),...arrow(214,258,80,263,RED)]},
+ {id:'n5',sec:'m',title:'Advisor sync',date:'Nov 26',when:'Nov 26 · 2:00 PM',html:`<h3>Action items</h3><div>${chk()}Chapter 2 outline by Dec 3</div><div>${chk()}Share the reading list with the lab</div>`,strokes:[]}]},
+agents:{name:'LLM agents',secs:[{id:'r',name:'Reading notes',c:'#3569ce'},{id:'q',name:'Open questions',c:'#8a5cc7'}],
+ papers:[{t:'AI Agents with Decentralized Identifiers',s:'Agent DIDs',a:'Mira Okafor',y:2025,p:12,tags:['first pass']},
+ {t:'Delegated Authority for Autonomous Agents: Capabilities, Revocation, and Audit',s:'Delegated authority',a:'Tomás Varga',y:2024,p:18,tags:['to read']}],
+ prose:['An agent acting on behalf of a user needs a way to identify itself and explain the scope of its authority. These are distinct questions for the service receiving a request.','<mark>Proof of identity alone does not establish permission to act.</mark> The requested operation must also fall within the authority the issuer delegated.','The verifier evaluates the requested action against the constraints on the grant before returning a decision.'],
+ notes:[
+ {id:'a1',sec:'r',title:'Identity ≠ authority',date:'Nov 25',when:'Nov 25 · 10:15 AM',html:`<p>A valid signature proves who signed the grant; the grant’s <b>scope</b> decides what’s allowed. ${ref(0,3,'Agent DIDs')}</p><ul><li>scope(request) ⊆ scope(grant)</li><li>Check audience + expiry first</li></ul>`,strokes:[]},
+ {id:'a2',sec:'q',title:'Revocation timeline',date:'Nov 20',when:'Nov 20 · 6:30 PM',html:'<p>What happens to in-flight requests after revoke?</p>',strokes:[...arrow(16,140,215,140),ink(seg(40,130,40,150,3)),lab('issue',22,170,'#183c78',13),ink(seg(112,130,112,150,3)),lab('delegate',86,170,'#183c78',13),ink(seg(178,128,196,152,3),RED),ink(seg(196,128,178,152,3),RED),lab('revoke',166,118,RED,13),{c:'#ffd84a',w:14,hl:true,p:J(seg(112,140,187,140))}]}]},
+thesis:{name:'Thesis',secs:[{id:'r',name:'Drafts',c:'#3569ce'}],
+ papers:[{t:'Thesis proposal draft v3',s:'Proposal v3',a:'Draft',y:2026,p:9,tags:['draft']}],
+ prose:['This proposal argues that verifiable inference can be made practical for small models by combining quantized circuits with batched proofs.','We outline the research questions, the evaluation plan and a timeline for the remaining two semesters.','Chapter 2 surveys related work on zero-knowledge machine learning.'],notes:[]}};
+
+const S={lib:'zkp',mode:'reading',tab:'notes',paper:2,page:4,note:'n1',where:'split',w:null,draw:false,focusTitle:false};
+const L=()=>LIBS[S.lib],note=()=>L().notes.find(n=>n.id===S.note),inMain=()=>S.where==='split'||S.where==='focus';
+const side=document.querySelector('#nw .side'),main=document.querySelector('#nw .main');
+
+const COLORS=['#183c78','#d0473c','#1f1f1f'];
+const toolbar=()=>`<div class="bar"><span class="modes"><button class="tb" data-mode="type" title="Type" aria-label="Type">${ic('type')}</button><button class="tb" data-mode="draw" title="Draw" aria-label="Draw">${ic('pen')}</button></span><span class="sep"></span>
+<span class="g-type"><button class="tb" data-cmd="bold" title="Bold">B</button><button class="tb" data-cmd="ul" title="Bullets" aria-label="Bullets">${ic('list')}</button><button class="tb" data-cmd="todo" title="To-do" aria-label="To-do">${ic('check')}</button><button class="tb" data-cmd="ref" title="Link the current page of the open paper" aria-label="Link current page">${ic('pin')}</button></span>
+<span class="g-draw">${COLORS.map(c=>`<button class="tb" data-color="${c}" title="Pen" aria-label="Pen ${c}"><i class="sw" style="--c:${c}"></i></button>`).join('')}<button class="tb" data-tool="hl" title="Highlighter" aria-label="Highlighter">${ic('hl')}</button><button class="tb" data-tool="eraser" title="Eraser" aria-label="Eraser">${ic('eraser')}</button></span>
+<span class="sp"></span><button class="tb" data-act="undo" title="Undo" aria-label="Undo">${ic('undo')}</button></div>`;
+const editor=n=>`<div class="ed" data-mode="${S.draw?'draw':'type'}"><div class="surf"><div class="pg"><div class="txt" contenteditable="true" aria-label="Note text">${n.html}</div><canvas class="ink"></canvas></div></div>${toolbar()}</div>`;
+const secOf=n=>L().secs.find(s=>s.id===n.sec);
+const titleIn=n=>`<input class="ptitle" data-title value="${esc(n.title)}" aria-label="Page title">`;
+const emptyNotes=()=>`<div class="empty">${ic('note')}<p>No notes in <b>${L().name}</b> yet.<br>Notes belong to the library you’re in.</p><button class="btn" data-new>${ic('plus')}New page</button></div>`;
+
+function sideHTML(){
+ const lib=L(),n=note(),tab=(t,l,c)=>`<button role="tab" aria-selected="${S.tab===t}" data-tab="${t}" class="${S.tab===t?'on':''}">${ic(t==='papers'?'papers':'note')}${l}<span class="n">${c}</span></button>`;
+ let body;
+ if(S.tab==='papers')body=`<div class="nhead"><label class="find">${ic('search')}<input data-filter placeholder="Find a paper…" aria-label="Find a paper"></label></div><div class="lbl">All papers <b>${String(lib.papers.length).padStart(2,'0')}</b></div>
+<div class="scroll">${lib.papers.map((p,i)=>`<button class="pc${i===S.paper?' on':''}" data-paper="${i}" data-s="${esc((p.t+' '+p.a+' '+p.tags).toLowerCase())}"><b>${esc(p.t)}</b><span class="meta">${esc(p.a)} · ${p.y} · ${p.p}p</span>${p.tags.length?`<span class="tags">${p.tags.map(t=>`<i>${t}</i>`).join('')}</span>`:''}</button>`).join('')}</div>`;
+ else body=`<div class="nhead"><label class="find">${ic('search')}<input data-filter placeholder="Search ${esc(lib.name)} notes…" aria-label="Search notes"></label><button class="newb" data-new title="New page" aria-label="New page">${ic('plus')}</button></div>
+<div class="scroll">${lib.notes.length?lib.secs.map(s=>{const ns=lib.notes.filter(x=>x.sec===s.id);return ns.length?`<div class="lbl"><i class="dot" style="--c:${s.c}"></i>${s.name}<b>${String(ns.length).padStart(2,'0')}</b></div>${ns.map(x=>{const open=x.id===S.note&&inMain();return `<button class="nr${open?' on':''}" data-open="${x.id}" data-s="${esc((x.title+' '+plain(x.html)).toLowerCase())}"><span class="nt">${esc(x.title)}</span><span class="nd">${open?'open':x.date}</span><span class="np">${x.strokes.length?'✎ ':''}${esc(plain(x.html)||'Drawing')}</span></button>`}).join('')}`:''}).join(''):emptyNotes()}</div>`;
+ return `<div class="brand">${ic('book')}<span>papercraft</span></div>
+<label class="pickr tint">${ic(S.mode==='reading'?'book':'compass')}<select data-mode-pick aria-label="Mode"><option value="reading"${S.mode==='reading'?' selected':''}>Reading</option><option value="explore"${S.mode==='explore'?' selected':''}>Explore</option></select>${ic('chev')}</label>
+<label class="pickr">${ic('folder')}<select data-lib aria-label="Library folder">${Object.entries(LIBS).map(([k,v])=>`<option value="${k}"${k===S.lib?' selected':''}>${v.name}</option>`).join('')}</select>${ic('chev')}</label>
+<div class="seg" role="tablist">${tab('papers','All papers',lib.papers.length)}${tab('notes','Notes',lib.notes.length)}</div>${body}
+<div class="foot"><button class="tb" title="Rescan library" aria-label="Rescan library">${ic('refresh')}</button><button class="tb" title="Settings" aria-label="Settings">${ic('sliders')}</button></div>
+<div class="status">${lib.papers.length} PDFs indexed · ${lib.notes.length} notes</div>`}
+
+function readerHTML(){
+ const lib=L(),p=lib.papers[S.paper];
+ if(S.mode==='explore')return `<div class="rbar">Explore · citations of ${esc(p.s)}</div><div class="rscroll">${['Groth16: short non-interactive proofs','PLONK: permutations over Lagrange bases','zkLogin: privacy-preserving OAuth sign-in','Halo2 and recursive proof composition'].map((t,i)=>`<div class="xrow"><b>${t}</b><span>${['cited by this paper','cited by this paper','cites this paper','related'][i]} · ${2016+i*2}</span></div>`).join('')}</div>`;
+ return `<div class="rbar"><button class="tb" data-page="-1" aria-label="Previous page">${ic('chevL')}</button>Page ${S.page} of ${p.p}<button class="tb" data-page="1" aria-label="Next page">${ic('chevR')}</button><span style="margin-left:10px">100%</span></div>
+<div class="rscroll"><article class="sheet"><div class="run"><span>${esc(p.t)}</span><span>${S.page}</span></div><h2>${S.page===1?esc(p.t):`${S.page-1}&nbsp; ${['Background','Protocol design','Construction','Evaluation','Discussion'][(S.page-2)%5]}`}</h2>${lib.prose.map(t=>`<p>${t}</p>`).join('')}</article></div>`}
+
+function mainHTML(){
+ const n=note(),lib=L(),p=lib.papers[S.paper],focus=S.where==='focus';
+ const pane=inMain()&&n?`<section class="npane" aria-label="Note" ${S.where==='split'&&S.w?`style="flex:0 0 ${S.w}px"`:''}><div class="phead"><span class="crumb"><i class="dot" style="--c:${secOf(n).c}"></i>${secOf(n).name}</span>
+${focus?`<button class="pill" data-where="split" title="Show the paper beside this note">${ic('split')}Show paper</button>`:`<button class="tb" data-where="focus" title="Expand note to the whole reading area" aria-label="Expand note">${ic('focus')}</button>`}<button class="tb" data-where="none" title="Close note" aria-label="Close note">${ic('x')}</button></div>
+${titleIn(n)}<div class="pmeta">${n.when}</div>${editor(n)}</section>`:'';
+ return `<div class="top"><button class="tb" data-collapse title="${S.nos?'Show':'Hide'} sidebar" aria-label="${S.nos?'Show':'Hide'} sidebar" aria-pressed="${!S.nos}">${ic('panel')}</button><span class="ttl">${esc(lib.name)} › <b>${esc(focus?n.title:p.t)}</b></span></div>
+<div class="mbody${S.where==='focus'?' focus':''}">${S.where==='focus'?'':`<div class="reader">${readerHTML()}</div>`}${S.where==='split'?'<div class="gut" role="separator" aria-label="Resize"></div>':''}${pane}</div>`}
+
+/* ink + text editor */
+function drawStroke(c,s){
+ if(s.label){c.globalAlpha=1;c.fillStyle=s.c;c.font=`${s.z||15}px ${HAND}`;c.fillText(s.label,s.x,s.y);return}
+ const p=s.p;c.globalAlpha=s.hl?.42:1;c.strokeStyle=s.c;c.lineWidth=s.w;c.lineCap=c.lineJoin='round';c.beginPath();c.moveTo(...p[0]);
+ if(p.length===1)c.lineTo(p[0][0]+.1,p[0][1]);
+ for(let i=1;i<p.length-1;i++)c.quadraticCurveTo(p[i][0],p[i][1],(p[i][0]+p[i+1][0])/2,(p[i][1]+p[i+1][1])/2);
+ if(p.length>1)c.lineTo(...p.at(-1));c.stroke();c.globalAlpha=1}
+function mount(ed,note){
+ const surf=ed.querySelector('.surf'),pg=ed.querySelector('.pg'),txt=ed.querySelector('.txt'),cv=pg.querySelector('canvas'),ctx=cv.getContext('2d'),dpr=devicePixelRatio||1;
+ const st={tool:'pen',color:COLORS[0],undo:[]};let stroke=null,erasing=false;
+ const redraw=()=>{ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cv.width,cv.height);note.strokes.forEach(s=>drawStroke(ctx,s))};
+ const fit=()=>{const w=Math.max(pg.offsetWidth,300),h=pg.offsetHeight;if(cv.width!==w*dpr||cv.height!==h*dpr){cv.width=w*dpr;cv.height=h*dpr;cv.style.width=w+'px';cv.style.height=h+'px'}redraw()};
+ pg.style.minHeight=Math.max(surf.clientHeight,760)+'px';new ResizeObserver(fit).observe(pg);
+ const sync=()=>{const m=ed.dataset.mode;S.draw=m==='draw';
+  ed.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
+  ed.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('on',m==='draw'&&b.dataset.tool===st.tool));
+  ed.querySelectorAll('[data-color]').forEach(b=>b.classList.toggle('on',m==='draw'&&st.tool==='pen'&&b.dataset.color===st.color))};
+ const mode=m=>{ed.dataset.mode=m;sync()},save=()=>note.html=txt.innerHTML;
+ const P=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+ const erase=([x,y])=>{const keep=note.strokes.filter(s=>s.label?!(x>s.x-4&&x<s.x+s.label.length*8.5&&y>s.y-17&&y<s.y+5):!s.p.some(([a,b])=>Math.hypot(a-x,b-y)<9));
+  if(keep.length!==note.strokes.length){note.strokes.splice(0,Infinity,...keep);redraw()}};
+ cv.addEventListener('pointerdown',e=>{if(ed.dataset.mode!=='draw')return;cv.setPointerCapture(e.pointerId);st.undo.push(JSON.stringify(note.strokes));
+  if(st.tool==='eraser'){erasing=true;erase(P(e))}else{const hl=st.tool==='hl';stroke={c:hl?'#ffd84a':st.color,w:hl?14:2.2,hl,p:[P(e)]};note.strokes.push(stroke);redraw()}});
+ cv.addEventListener('pointermove',e=>{if(stroke){stroke.p.push(P(e));redraw()}else if(erasing)erase(P(e))});
+ cv.addEventListener('pointerup',()=>{stroke=null;erasing=false});
+ ed.addEventListener('mousedown',e=>{if(e.target.closest('[data-cmd],[data-act]'))e.preventDefault()});
+ ed.addEventListener('input',save);
+ ed.addEventListener('click',e=>{
+  const c=e.target.closest('.chk');if(c){c.classList.toggle('on');save();return}
+  const r=e.target.closest('.ref');if(r){goto(+r.dataset.p,+r.dataset.pg);return}
+  const b=e.target.closest('[data-mode],[data-tool],[data-color],[data-cmd],[data-act]');if(!b||b===ed)return;const d=b.dataset;
+  if(d.mode)mode(d.mode);
+  else if(d.tool){st.tool=d.tool;mode('draw')}
+  else if(d.color){st.tool='pen';st.color=d.color;mode('draw')}
+  else if(d.act){if(ed.dataset.mode==='draw'){if(st.undo.length){note.strokes.splice(0,Infinity,...JSON.parse(st.undo.pop()));redraw()}}else document.execCommand('undo')}
+  else if(d.cmd){mode('type');if(document.activeElement!==txt){txt.focus();const g=document.createRange();g.selectNodeContents(txt);g.collapse(false);getSelection().removeAllRanges();getSelection().addRange(g)}
+   if(d.cmd==='ul')document.execCommand('insertUnorderedList');
+   else if(d.cmd==='todo')document.execCommand('insertHTML',false,`<div>${chk()}&#8203;</div>`);
+   else if(d.cmd==='ref')document.execCommand('insertHTML',false,ref(S.paper,S.page,esc(L().papers[S.paper].s))+'&nbsp;');
+   else document.execCommand(d.cmd);
+   save()}});
+ sync();
+}
+
+/* rendering + state */
+function renderSide(){side.innerHTML=sideHTML()}
+function renderMain(){main.innerHTML=mainHTML();const e=main.querySelector('.ed');if(e)mount(e,note());focusTitle(main);
+ const g=main.querySelector('.gut');if(g)g.onpointerdown=d=>{g.setPointerCapture(d.pointerId);g.classList.add('drag');const box=main.querySelector('.mbody').getBoundingClientRect(),pane=main.querySelector('.npane');
+  g.onpointermove=m=>{S.w=Math.round(Math.max(220,Math.min(box.width-200,box.right-m.clientX)));pane.style.flex=`0 0 ${S.w}px`};
+  g.onpointerup=()=>{g.onpointermove=null;g.classList.remove('drag')}}}
+function renderReader(){const r=main.querySelector('.reader');if(r)r.innerHTML=readerHTML();const t=main.querySelector('.ttl');if(t)t.innerHTML=`${esc(L().name)} › <b>${esc(L().papers[S.paper].t)}</b>`;
+ side.querySelectorAll('.pc').forEach((b,i)=>b.classList.toggle('on',i===S.paper))}
+function focusTitle(el){if(!S.focusTitle)return;const t=el.querySelector('[data-title]');if(t){S.focusTitle=false;t.focus();t.select()}}
+function goto(p,pg){S.paper=p;S.page=pg;if(S.where==='focus'){S.where='split';renderAll()}else renderReader()}
+const renderAll=()=>{renderSide();renderMain()};
+function newNote(){const lib=L(),n={id:'u'+Date.now(),sec:lib.secs[0].id,title:'Untitled page',date:'Just now',when:'Today · '+new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}),html:'<p><br></p>',strokes:[]};lib.notes.unshift(n);return n}
+const root=document.getElementById('nw');
+root.addEventListener('click',e=>{
+ const b=e.target.closest('[data-tab],[data-open],[data-new],[data-where],[data-paper],[data-page],[data-collapse]');if(!b)return;const d=b.dataset;
+ if('collapse' in d){S.nos=!S.nos;root.querySelector('.app').classList.toggle('nos',S.nos);renderMain();return}
+ if(d.page){S.page=Math.max(1,Math.min(L().papers[S.paper].p,S.page+ +d.page));renderReader();return}
+ if(d.paper){S.paper=+d.paper;S.page=1;if(S.where!=='focus'){renderReader();return}S.where='split'}
+ else if(d.tab)S.tab=d.tab;
+ else if(d.open){S.note=d.open;S.draw=false;S.where||='split'}
+ else if('new' in d){S.note=newNote().id;S.draw=false;S.focusTitle=true;S.where||='split'}
+ else S.where=d.where==='none'?null:d.where;
+ renderAll()});
+root.addEventListener('dblclick',e=>{const b=e.target.closest('[data-open]');if(b){S.note=b.dataset.open;S.where='focus';renderAll()}});
+root.addEventListener('change',e=>{
+ if(e.target.matches('[data-lib]')){S.lib=e.target.value;S.paper=0;S.page=1;S.note=L().notes[0]?.id||null;if(!S.note)S.where=null;renderAll()}
+ if(e.target.matches('[data-mode-pick]')){S.mode=e.target.value;renderSide();renderReader()}});
+root.addEventListener('input',e=>{const t=e.target;
+ if(t.matches('[data-title]')){note().title=t.value||'Untitled page';const r=side.querySelector(`[data-open="${S.note}"] .nt`);if(r)r.textContent=note().title}
+ if(t.matches('[data-filter]')){const q=t.value.trim().toLowerCase();side.querySelectorAll('[data-s]').forEach(x=>x.hidden=!x.dataset.s.includes(q))}});
+renderAll();
+})();
+</script>
+</body></html>

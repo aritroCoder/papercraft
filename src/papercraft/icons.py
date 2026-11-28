@@ -47,6 +47,13 @@ PATHS = {
     "right": '<path d="m10 6 6 6-6 6"/>',
     "refresh": '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',
     "note": '<path d="M14 3H4v18h16V11M11 13l1-4 8-8 3 3-8 8z"/>',
+    "expand": '<path d="M14 4h6v6M10 20H4v-6M20 4l-6 6M4 20l6-6"/>',
+    "type": '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>',
+    "bold": '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
+    "list": '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+    "checklist": '<path d="M4 5h6v6H4zM5.8 8l1.2 1.2L9.5 6.5M13 8h7M4 14h6v6H4zM13 17h7"/>',
+    "link": '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1'
+    'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 }
 
 

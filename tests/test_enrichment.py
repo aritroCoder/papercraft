@@ -304,7 +304,8 @@ def test_explore_updates_reading_even_after_a_cached_unsuccessful_lookup(
     window.read_paper()
     window.reader.jump(1)
     window.chat.composer.setPlainText("Keep my draft")
-    window.notes_edit.setPlainText("Keep my notes")
+    window.new_note()
+    window.note_pane.page.text.setPlainText("Keep my notes")
     window.set_workspace("explore")
     window.explore.build_map()
     qtbot.waitUntil(lambda: window.explore.job is None)
@@ -316,7 +317,7 @@ def test_explore_updates_reading_even_after_a_cached_unsuccessful_lookup(
     assert window.stack.currentWidget() is window.reader
     assert window.reader.view.pageNavigator().currentPage() == 1
     assert window.chat.composer.toPlainText() == "Keep my draft"
-    assert window.notes_edit.toPlainText() == "Keep my notes"
+    assert window.note_pane.page.text.toPlainText() == "Keep my notes"
     assert Library(library.path).get(str(path)).abstract == ABSTRACT
     window.close()
     qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
@@ -479,7 +480,8 @@ def test_enrichment_updates_overview_without_disrupting_reader_or_chat(
         window.read_paper()
         window.reader.jump(1)
         window.chat.composer.setPlainText("Keep my draft")
-        window.notes_edit.setPlainText("Keep my notes")
+        window.new_note()
+        window.note_pane.page.text.setPlainText("Keep my notes")
         release.set()
         qtbot.waitUntil(lambda: window.enrichment_worker is None)
         assert window.current.path == str(path)
@@ -489,7 +491,7 @@ def test_enrichment_updates_overview_without_disrupting_reader_or_chat(
         assert window.stack.currentWidget() is window.reader
         assert window.reader.view.pageNavigator().currentPage() == 1
         assert window.chat.composer.toPlainText() == "Keep my draft"
-        assert window.notes_edit.toPlainText() == "Keep my notes"
+        assert window.note_pane.page.text.toPlainText() == "Keep my notes"
     finally:
         release.set()
         window.close()

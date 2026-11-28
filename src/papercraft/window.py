@@ -3,14 +3,25 @@
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
+from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QPainter,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -18,7 +29,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -40,7 +50,8 @@ from papercraft.enrichment import EnrichmentWorker, metadata_stamp, needs_enrich
 from papercraft.explore import ExplorePanel
 from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
-from papercraft.library import Library, Paper
+from papercraft.library import Library, Note, Paper
+from papercraft.notebook import NoteDelegate, NotePane, parse_page_link, plain_to_markdown
 from papercraft.reader import Reader
 from papercraft.settings import ConnectionSettings
 from papercraft.tags import FilterButton, TagChip, TagPicker, paint_tag
@@ -306,10 +317,12 @@ class MainWindow(QMainWindow):
         self.workspace_mode = "reading"
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
-        self.notes_timer = QTimer(self)
-        self.notes_timer.setSingleShot(True)
-        self.notes_timer.setInterval(400)
-        self.notes_timer.timeout.connect(self.save_notes)
+        self.notes_expanded = False
+        try:
+            sizes = settings.value("notes/sizes", [640, 420], type=list)
+            self.notes_sizes = [int(v) for v in sizes][:2]
+        except (TypeError, ValueError):
+            self.notes_sizes = [640, 420]
         self.setWindowTitle("Papercraft")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(820, 620)
@@ -339,6 +352,10 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self, self.start_index)
         else:
             self.update_empty()
+        self.set_sidebar_tab(settings.value("sidebar/tab", 0, type=int))
+        note = self.library.note(settings.value("notes/open", 0, type=int))
+        if note and note.root == self.root:
+            self.open_note(note.id, settings.value("notes/expanded", False, type=bool))
 
     def build_ui(self):
         shell = QFrame(objectName="windowShell")
@@ -387,12 +404,30 @@ class MainWindow(QMainWindow):
         self.folder_button.setAccessibleName("Choose research paper folder")
         self.folder_button.clicked.connect(self.choose_folder)
         side.addWidget(self.folder_button)
+        tabs = QFrame(objectName="sidebarTabs")
+        tab_row = QHBoxLayout(tabs)
+        tab_row.setContentsMargins(3, 3, 3, 3)
+        tab_row.setSpacing(2)
+        self.sidebar_tabs = QButtonGroup(self)
+        for index, text in enumerate(("All papers", "Notes")):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setAccessibleName(f"Show {text.lower()} in this library")
+            self.sidebar_tabs.addButton(button, index)
+            tab_row.addWidget(button)
+        self.sidebar_tabs.idClicked.connect(self.set_sidebar_tab)
+        side.addWidget(tabs)
+        self.papers_page = QWidget()
+        side_papers = QVBoxLayout(self.papers_page)
+        side_papers.setContentsMargins(0, 0, 0, 0)
+        side_papers.setSpacing(12)
+        side.addWidget(self.papers_page, 1)
         self.search = QLineEdit(objectName="librarySearch")
         self.search.setPlaceholderText("Find a paper…")
         self.search.setAccessibleName("Search library by title, author, filename, or abstract")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.populate)
-        side.addWidget(self.search)
+        side_papers.addWidget(self.search)
         filters = QHBoxLayout()
         filters.setSpacing(6)
         self.sort = QComboBox(objectName="librarySort")
@@ -407,12 +442,12 @@ class MainWindow(QMainWindow):
         self.filter_button = FilterButton()
         self.filter_button.clicked.connect(self.show_filters)
         filters.addWidget(self.filter_button)
-        side.addLayout(filters)
+        side_papers.addLayout(filters)
         self.filter_summary = label("", muted=True, wrap=True)
         self.filter_summary.hide()
-        side.addWidget(self.filter_summary)
+        side_papers.addWidget(self.filter_summary)
         self.count_label = label("ALL PAPERS", "sectionLabel", muted=True)
-        side.addWidget(self.count_label)
+        side_papers.addWidget(self.count_label)
         self.paper_list = QListWidget()
         self.paper_list.setAccessibleName("Research papers")
         self.paper_list.setItemDelegate(PaperDelegate(self))
@@ -424,7 +459,7 @@ class MainWindow(QMainWindow):
         self.paper_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.paper_list.currentItemChanged.connect(self.select_item)
         self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
-        side.addWidget(self.paper_list, 1)
+        side_papers.addWidget(self.paper_list, 1)
         self.seed_list = QListWidget()
         self.seed_list.setItemDelegate(SeedDelegate(self))
         self.seed_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -433,10 +468,43 @@ class MainWindow(QMainWindow):
         self.seed_list.setWordWrap(True)
         self.seed_list.itemChanged.connect(self.seeds_changed)
         self.seed_list.hide()
-        side.addWidget(self.seed_list, 1)
+        side_papers.addWidget(self.seed_list, 1)
         self.list_message = label("", muted=True, wrap=True)
         self.list_message.hide()
-        side.addWidget(self.list_message)
+        side_papers.addWidget(self.list_message)
+        self.notes_page = QWidget()
+        side_notes = QVBoxLayout(self.notes_page)
+        side_notes.setContentsMargins(0, 0, 0, 0)
+        side_notes.setSpacing(12)
+        self.notes_search = QLineEdit(objectName="notesSearch")
+        self.notes_search.setPlaceholderText("Find a note…")
+        self.notes_search.setAccessibleName("Search notes in this library")
+        self.notes_search.setClearButtonEnabled(True)
+        self.notes_search.textChanged.connect(self.populate_notes)
+        side_notes.addWidget(self.notes_search)
+        notes_head = QHBoxLayout()
+        self.notes_count = label("PAGES", "sectionLabel", muted=True)
+        notes_head.addWidget(self.notes_count, 1)
+        self.new_note_button = QPushButton("New page", objectName="quietButton")
+        self.new_note_button.setAccessibleName("Add a note page to this library")
+        self.new_note_button.clicked.connect(self.new_note)
+        notes_head.addWidget(self.new_note_button)
+        side_notes.addLayout(notes_head)
+        self.notes_list = QListWidget()
+        self.notes_list.setAccessibleName("Notes in this library")
+        self.notes_list.setItemDelegate(NoteDelegate(self))
+        self.notes_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.notes_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.notes_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.notes_list.customContextMenuRequested.connect(self.notes_menu)
+        self.notes_list.itemClicked.connect(self.open_note_item)
+        self.notes_list.itemActivated.connect(self.open_note_item)
+        self.notes_list.itemDoubleClicked.connect(lambda item: self.open_note_item(item, True))
+        side_notes.addWidget(self.notes_list, 1)
+        self.notes_message = label("", muted=True, wrap=True)
+        side_notes.addWidget(self.notes_message)
+        self.notes_page.hide()
+        side.addWidget(self.notes_page, 1)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.hide()
@@ -497,13 +565,6 @@ class MainWindow(QMainWindow):
         self.tag_popup.create_requested.connect(self.create_paper_tag)
         self.tag_popup.manage_requested.connect(lambda: self.open_settings(page="tags"))
         self.tag_popup_path = ""
-        self.notes_button = QToolButton(objectName="iconButton")
-        self.notes_button.setCheckable(True)
-        self.notes_button.setToolTip("Your notes")
-        self.notes_button.setAccessibleName("Toggle paper notes")
-        self.notes_button.toggled.connect(self.toggle_notes)
-        self.notes_button.setEnabled(False)
-        row.addWidget(self.notes_button)
         self.chat_button = QPushButton("Ask Anything", objectName="quietButton")
         self.chat_button.setCheckable(True)
         self.chat_button.setAccessibleName("Toggle Ask Anything sidebar")
@@ -513,8 +574,21 @@ class MainWindow(QMainWindow):
         self.reading_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.reading_splitter.setChildrenCollapsible(False)
         self.reading_splitter.setHandleWidth(1)
+        self.notes_splitter = QSplitter(Qt.Orientation.Horizontal, objectName="notesSplitter")
+        self.notes_splitter.setChildrenCollapsible(False)
+        self.notes_splitter.setHandleWidth(6)
+        main_layout.addWidget(self.notes_splitter, 1)
         self.mode_pages = QStackedWidget()
-        main_layout.addWidget(self.mode_pages, 1)
+        self.notes_splitter.addWidget(self.mode_pages)
+        self.note_pane = NotePane(self.library)
+        self.note_pane.link_target = self.current_page_link
+        self.note_pane.placement_requested.connect(self.place_note)
+        self.note_pane.close_requested.connect(self.close_note)
+        self.note_pane.link_activated.connect(self.open_note_link)
+        self.note_pane.saved.connect(self.note_saved)
+        self.note_pane.hide()
+        self.notes_splitter.addWidget(self.note_pane)
+        self.notes_splitter.setStretchFactor(0, 1)
         self.mode_pages.addWidget(self.reading_splitter)
         document_workspace = QWidget()
         document_layout = QVBoxLayout(document_workspace)
@@ -605,19 +679,6 @@ class MainWindow(QMainWindow):
         self.reader.page_changed.connect(self.save_page)
         self.reader.quote_selected.connect(self.add_to_chat)
         self.stack.addWidget(self.reader)
-        self.notes_panel = QWidget()
-        notes_layout = QVBoxLayout(self.notes_panel)
-        notes_layout.setContentsMargins(28, 12, 28, 18)
-        notes_layout.addWidget(label("NOTES", "sectionLabel"))
-        self.notes_edit = QPlainTextEdit()
-        self.notes_edit.setAccessibleName("Notes for the selected paper")
-        self.notes_edit.setPlaceholderText("What would you like to remember?")
-        self.notes_edit.setMinimumHeight(85)
-        self.notes_edit.setMaximumHeight(150)
-        self.notes_edit.textChanged.connect(self.notes_timer.start)
-        notes_layout.addWidget(self.notes_edit)
-        self.notes_panel.hide()
-        document_layout.addWidget(self.notes_panel)
         self.chat = ChatPanel(self.chat_store, self.settings, self.paper_password)
         self.chat.settings_requested.connect(lambda: self.open_settings(page="connections"))
         self.chat.close_requested.connect(lambda: self.chat_button.setChecked(False))
@@ -648,7 +709,8 @@ class MainWindow(QMainWindow):
     def set_workspace(self, mode):
         if mode not in {"reading", "explore"}:
             return
-        self.save_notes()
+        if mode != self.workspace_mode:
+            self.reveal_document()
         self.workspace_mode = mode
         exploring = mode == "explore"
         self.mode_pages.setCurrentWidget(self.explore if exploring else self.reading_splitter)
@@ -665,7 +727,6 @@ class MainWindow(QMainWindow):
             self.filter_button,
             self.tag_button,
             self.bookmark_button,
-            self.notes_button,
             self.chat_button,
         ):
             widget.setVisible(not exploring)
@@ -1029,13 +1090,20 @@ class MainWindow(QMainWindow):
                 icon("search", self.theme.muted), QLineEdit.ActionPosition.LeadingPosition
             )
         self.search_icon.setIcon(icon("search", self.theme.sidebar_muted or self.theme.muted))
+        if not hasattr(self, "notes_search_icon"):
+            self.notes_search_icon = self.notes_search.addAction(
+                icon("search", self.theme.muted), QLineEdit.ActionPosition.LeadingPosition
+            )
+        self.notes_search_icon.setIcon(icon("search", self.theme.sidebar_muted or self.theme.muted))
         self.toggle_button.setIcon(icon("panel", self.theme.muted))
         self.bookmark_button.setIcon(icon("bookmark", self.theme.accent))
         self.tag_button.setIcon(icon("tag", self.theme.muted))
-        self.notes_button.setIcon(icon("note", self.theme.muted))
         self.read_button.setIcon(icon("book", "#ffffff"))
         side_color = self.theme.sidebar_ink or self.theme.accent
         self.folder_button.setIcon(icon("folder", side_color))
+        self.new_note_button.setIcon(icon("plus", side_color))
+        self.note_pane.set_theme(self.theme)
+        self.notes_list.viewport().update()
         self.filter_button.theme = self.theme
         self.filter_button.setIcon(icon("filter", side_color))
         self.filter_button.update()
@@ -1079,8 +1147,9 @@ class MainWindow(QMainWindow):
         else:
             if not self.sidebar.isVisibleTo(self):
                 self.toggle_sidebar()
-            self.search.setFocus()
-            self.search.selectAll()
+            search = self.notes_search if self.sidebar_tabs.checkedId() == 1 else self.search
+            search.setFocus()
+            search.selectAll()
 
     def choose_folder(self):
         if self.worker:
@@ -1101,7 +1170,7 @@ class MainWindow(QMainWindow):
         if not folder.is_dir():
             QMessageBox.warning(self, "Folder unavailable", f"Cannot open folder:\n{folder}")
             return
-        self.save_notes()
+        self.note_pane.flush()
         if not self.reader.close_document():
             return
         self.cancel_enrichment()
@@ -1111,6 +1180,7 @@ class MainWindow(QMainWindow):
         self.folder_button.setText(folder.name or self.root)
         self.folder_button.setToolTip(self.root)
         self.search.clear()
+        self.notes_search.clear()
         self.filter_popup.clear()
         self.reload_library()
         self.start_index()
@@ -1196,10 +1266,10 @@ class MainWindow(QMainWindow):
         self.refresh_tag_catalog()
         path = preferred or (self.current.path if self.current else "")
         if self.current and not any(p.path == self.current.path for p in self.all_papers):
-            self.save_notes()
             if not self.reader.close_document():
                 return
             self.current = None
+        self.load_notes()
         self.populate(preferred=path)
         self.explore.set_library(self.root, self.all_papers)
         self.populate_seeds()
@@ -1287,7 +1357,6 @@ class MainWindow(QMainWindow):
     def select_item(self, item, previous=None, preserve_chat=False):
         if not item:
             return False
-        self.save_notes()
         if not self.reader.close_document():
             self.paper_list.blockSignals(True)
             for index in range(self.paper_list.count()):
@@ -1304,9 +1373,7 @@ class MainWindow(QMainWindow):
         self.current = self.library.get(paper.path) or paper
         self.chat.set_paper(self.current, preserve_conversation=preserve_chat)
         self.settings.setValue("lastPaper", paper.path)
-        self.notes_edit.blockSignals(True)
-        self.notes_edit.setPlainText(self.current.notes)
-        self.notes_edit.blockSignals(False)
+        self.reveal_document()
         self.update_overview()
         self.show_abstract()
         self.overview.verticalScrollBar().setValue(0)
@@ -1344,7 +1411,6 @@ class MainWindow(QMainWindow):
         self.bookmark_button.setChecked(bool(p.bookmarked))
         self.tag_button.setEnabled(True)
         self.update_tag_row()
-        self.notes_button.setEnabled(True)
         self.read_button.setEnabled(Path(p.path).is_file())
         self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
         self.reading_hint.setText(f"Continue on page {p.page + 1}" if p.page else "")
@@ -1360,12 +1426,6 @@ class MainWindow(QMainWindow):
         self.tag_popup.close()
         self.update_tag_row()
         self.read_button.setEnabled(False)
-        self.notes_button.setEnabled(False)
-        self.notes_button.setChecked(False)
-        self.notes_timer.stop()
-        self.notes_edit.blockSignals(True)
-        self.notes_edit.clear()
-        self.notes_edit.blockSignals(False)
         if self.all_papers:
             self.empty_title.setText("No matching papers.")
             self.empty_message.setText("Clear the search or paper filters to choose another paper.")
@@ -1391,7 +1451,7 @@ class MainWindow(QMainWindow):
                 "This PDF has moved or is unavailable. Refresh your library.",
             )
             return
-        self.save_notes()
+        self.reveal_document()
         self.current = self.library.get(self.current.path)
         self.stack.setCurrentWidget(self.reader)
         self.breadcrumb.setText("Library / Reading")
@@ -1507,17 +1567,194 @@ class MainWindow(QMainWindow):
                 self.library.tags(), {t.id for t in paper.tags} if paper else set()
             )
 
-    def toggle_notes(self, visible: bool):
-        self.notes_panel.setVisible(visible and self.current is not None)
-        if visible and self.current:
-            self.notes_edit.setFocus()
-        else:
-            self.save_notes()
+    def set_sidebar_tab(self, index):
+        index = 1 if index == 1 else 0
+        self.sidebar_tabs.button(index).setChecked(True)
+        self.papers_page.setVisible(index == 0)
+        self.notes_page.setVisible(index == 1)
+        self.settings.setValue("sidebar/tab", index)
 
-    def save_notes(self):
-        self.notes_timer.stop()
-        if self.current:
-            self.library.set_reader_state(self.current.path, notes=self.notes_edit.toPlainText())
+    def load_notes(self):
+        """Show this library's notebook, adopting legacy per-paper notes into it once."""
+        for paper in self.all_papers:
+            if paper.notes.strip():
+                self.library.adopt_paper_notes(
+                    self.root, paper.path, paper.title, plain_to_markdown(paper.notes)
+                )
+        opened = self.note_pane.note
+        if opened and opened.root != self.root:
+            recent = max(self.library.notes(self.root), key=lambda n: n.updated, default=None)
+            if recent:
+                self.open_note(recent.id)
+            else:
+                self.close_note()
+        self.populate_notes()
+
+    def populate_notes(self, *_args):
+        notes = self.library.notes(self.root) if self.root else []
+        query = self.notes_search.text().strip().casefold()
+        opened = self.note_pane.note.id if self.note_pane.note else None
+        self.notes_list.clear()
+        section, shown = None, 0
+        for note in notes:
+            if query and query not in f"{note.section} {note.title} {note.body}".casefold():
+                continue
+            if note.section != section:
+                section = note.section
+                header = QListWidgetItem(section)
+                header.setData(Qt.ItemDataRole.UserRole, section)
+                header.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                self.notes_list.addItem(header)
+            item = QListWidgetItem(note.title)
+            item.setData(Qt.ItemDataRole.UserRole, note)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{note.title}, in {note.section}")
+            self.notes_list.addItem(item)
+            if note.id == opened:
+                self.notes_list.setCurrentItem(item)
+            shown += 1
+        self.notes_count.setText(f"PAGES   {len(notes):02d}")
+        self.notes_message.setText(
+            "No matching notes."
+            if notes
+            else "No notes yet. Pages you add here belong to this library."
+            if self.root
+            else "Choose a folder to keep notes."
+        )
+        self.notes_message.setVisible(not shown)
+        self.new_note_button.setEnabled(bool(self.root))
+
+    def open_note_item(self, item, expanded=None):
+        note = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(note, Note):
+            self.open_note(note.id, expanded)
+
+    def open_note(self, note_id, expanded=None):
+        if not self.note_pane.note or self.note_pane.note.id != note_id:
+            note = self.library.note(note_id)
+            if note is None:
+                self.populate_notes()
+                return
+            self.note_pane.open(note)
+        if expanded is None:
+            expanded = self.notes_expanded and not self.note_pane.isHidden()
+        self.place_note(expanded)
+        for index in range(self.notes_list.count()):
+            data = self.notes_list.item(index).data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, Note) and data.id == note_id:
+                self.notes_list.setCurrentRow(index)
+
+    def place_note(self, expanded):
+        """Show the open note beside the document, or across the whole reading area."""
+        if not self.note_pane.isHidden() and not self.notes_expanded:
+            self.notes_sizes = self.notes_splitter.sizes()
+        self.notes_expanded = expanded
+        self.note_pane.set_placement(expanded)
+        self.note_pane.show()
+        self.mode_pages.setVisible(not expanded)
+        if not expanded:
+            self.notes_splitter.setSizes(self.notes_sizes)
+
+    def reveal_document(self):
+        if self.notes_expanded and not self.note_pane.isHidden():
+            self.place_note(False)
+
+    def close_note(self):
+        if not self.note_pane.isHidden() and not self.notes_expanded:
+            self.notes_sizes = self.notes_splitter.sizes()
+        self.note_pane.release()
+        self.note_pane.hide()
+        self.notes_expanded = False
+        self.mode_pages.show()
+        self.notes_list.setCurrentItem(None)
+
+    def note_saved(self):
+        note = self.note_pane.note
+        for index in range(self.notes_list.count()):
+            item = self.notes_list.item(index)
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, Note) and data.id == note.id:
+                item.setData(Qt.ItemDataRole.UserRole, note)
+                item.setText(note.title)
+
+    def new_note(self):
+        if not self.root:
+            return
+        self.note_pane.flush()
+        section = self.note_pane.note.section if self.note_pane.note else "Notes"
+        note = self.library.create_note(self.root, section, "Untitled page")
+        self.notes_search.clear()
+        self.populate_notes()
+        self.open_note(note.id)
+        self.note_pane.title.setFocus()
+        self.note_pane.title.selectAll()
+
+    def notes_menu(self, position):
+        item = self.notes_list.itemAt(position)
+        if not item:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self)
+        if isinstance(data, Note):
+            menu.addAction("Open beside paper", lambda: self.open_note(data.id, False))
+            menu.addAction("Open expanded", lambda: self.open_note(data.id, True))
+            menu.addSeparator()
+            menu.addAction("Move to section…", lambda: self.move_note(data))
+            menu.addAction("Delete page…", lambda: self.delete_note(data))
+        else:
+            menu.addAction("Rename section…", lambda: self.rename_note_section(data))
+        menu.exec(self.notes_list.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
+    def move_note(self, note):
+        self.note_pane.flush()
+        sections = sorted({n.section for n in self.library.notes(self.root)}, key=str.casefold)
+        name, ok = QInputDialog.getItem(
+            self,
+            "Move page",
+            "Section (pick one or type a new name):",
+            sections,
+            sections.index(note.section) if note.section in sections else 0,
+            True,
+        )
+        if ok and name.strip() and name.strip() != note.section:
+            self.library.save_note(note.id, section=name.strip())
+            self.note_pane.refresh()
+            self.populate_notes()
+
+    def rename_note_section(self, section):
+        name, ok = QInputDialog.getText(self, "Rename section", "Section name:", text=section)
+        if ok and name.strip() and name.strip() != section:
+            self.note_pane.flush()
+            self.library.rename_section(self.root, section, name.strip())
+            self.note_pane.refresh()
+            self.populate_notes()
+
+    def delete_note(self, note):
+        answer = QMessageBox.question(
+            self, "Delete page", f"Delete “{note.title}”? Its text and drawings can’t be recovered."
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.note_pane.note and self.note_pane.note.id == note.id:
+            self.note_pane.discard()
+            self.close_note()
+        self.library.delete_note(note.id)
+        self.populate_notes()
+
+    def open_note_link(self, href):
+        target = parse_page_link(href)
+        if target:
+            self.open_source_citation(*target)
+        elif QUrl(href).scheme() in {"http", "https"}:
+            QDesktopServices.openUrl(QUrl(href))
+
+    def current_page_link(self):
+        if not self.current or self.stack.currentWidget() is not self.reader:
+            return None
+        page = self.reader.page.value() - 1
+        words = self.current.title.split()
+        short = " ".join(words[:4]) + ("…" if len(words) > 4 else "")
+        return self.current.path, page, f"{short} · p.{page + 1}"
 
     def save_page(self, path: str, page: int):
         self.library.set_reader_state(path, page=page)
@@ -1577,11 +1814,16 @@ class MainWindow(QMainWindow):
             self.cancel_index()
             event.ignore()
             return
-        self.save_notes()
+        self.note_pane.flush()
         if not self.reader.close_document():
             self.closing = False
             event.ignore()
             return
+        if not self.note_pane.isHidden() and not self.notes_expanded:
+            self.notes_sizes = self.notes_splitter.sizes()
+        self.settings.setValue("notes/sizes", self.notes_sizes)
+        self.settings.setValue("notes/open", self.note_pane.note.id if self.note_pane.note else 0)
+        self.settings.setValue("notes/expanded", self.notes_expanded)
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())
         self.settings.setValue("chat/splitter", self.reading_splitter.saveState())
