@@ -3,7 +3,9 @@
 import json
 import math
 import re
-import sqlite3
+import threading
+import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -12,6 +14,7 @@ from PySide6.QtCore import (
     QLocale,
     QMarginsF,
     QMimeData,
+    QObject,
     QPointF,
     QRect,
     QRectF,
@@ -151,6 +154,91 @@ def touches(stroke, x, y, radius=6) -> bool:
     return False
 
 
+class NoteSaver(QObject):
+    """Writes note edits on a background thread so large drawings never block the UI.
+
+    Edits queued while a write runs are merged per note, and the next batch is written in one
+    transaction, so only each note's latest state reaches the database.
+    """
+
+    saved = Signal(int, object, float)
+    failed = Signal(int, str)
+    encode = json.JSONEncoder(separators=(",", ":")).encode
+
+    def __init__(self, library, parent=None):
+        super().__init__(parent)
+        self.library, self.pending, self.writing, self.encoded = library, {}, {}, {}
+        self.running, self.lock = False, threading.Condition()
+
+    def save(self, note_id, **values):
+        with self.lock:
+            self.pending.setdefault(note_id, {}).update(values)
+            self.lock.notify_all()
+            if not self.running:
+                self.running = True
+                threading.Thread(target=self.run, name="note-saver", daemon=True).start()
+
+    def wait(self, note_id=None, timeout=15) -> bool:
+        """Block until queued edits (to one note, or all) are written; False on timeout."""
+
+        def done():
+            if note_id is None:
+                return not self.pending and not self.writing
+            return note_id not in self.pending and note_id not in self.writing
+
+        with self.lock:
+            return self.lock.wait_for(done, timeout)
+
+    def ink_json(self, strokes) -> str:
+        # Finished strokes are never mutated, so each is encoded once and reused. Holding the
+        # stroke in the cache keeps its id from being recycled for a new stroke.
+        cache, parts = {}, []
+        for stroke in strokes:
+            hit = self.encoded.get(id(stroke))
+            text = hit[1] if hit and hit[0] is stroke else self.encode(stroke)
+            cache[id(stroke)] = (stroke, text)
+            parts.append(text)
+        self.encoded = cache
+        return f"[{','.join(parts)}]"
+
+    def run(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.running = False
+                    return
+                self.writing, self.pending = self.pending, {}
+            batch = self.writing
+            try:
+                for values in batch.values():
+                    if isinstance(values.get("ink"), list):
+                        values["ink"] = self.ink_json(values["ink"])
+                with self.library.connect() as db:
+                    changed = [
+                        note_id
+                        for note_id, values in batch.items()
+                        if self.library.save_note(note_id, connection=db, **values)
+                    ]
+            except Exception as error:
+                # Keep the edits, newer ones winning, and retry on the next edit or shortly.
+                with self.lock:
+                    for note_id, values in batch.items():
+                        self.pending[note_id] = values | self.pending.get(note_id, {})
+                    self.writing = {}
+                    self.lock.notify_all()
+                for note_id in batch:
+                    self.failed.emit(note_id, str(error))
+                with self.lock:
+                    self.lock.wait(2)
+                continue
+            stamp = time.time()
+            with self.lock:
+                self.writing = {}
+                self.lock.notify_all()
+            for note_id in changed:
+                self.saved.emit(note_id, batch[note_id], stamp)
+
+
 class InkLayer(QWidget):
     """Transparent drawing surface over the note text; mouse-transparent while typing."""
 
@@ -174,6 +262,10 @@ class InkLayer(QWidget):
     def load(self, strokes):
         self.strokes, self.history, self.current = strokes, [], None
         self.update()
+
+    def snapshot(self) -> list[dict]:
+        """The strokes as they are now; only the one being drawn still changes, so it is copied."""
+        return [dict(s, p=list(s["p"])) if s is self.current else s for s in self.strokes]
 
     def bottom(self) -> float:
         return max((y + s["w"] for s in self.strokes for _x, y in s["p"]), default=0)
@@ -506,13 +598,15 @@ class NotePane(QFrame):
     placement_requested = Signal(bool)
     close_requested = Signal()
     link_activated = Signal(str)
-    saved = Signal()
 
     def __init__(self, library, parent=None):
         super().__init__(parent)
         self.setObjectName("notePane")
         self.setMinimumWidth(300)
         self.library, self.note, self.dirty, self.loading = library, None, set(), False
+        self.saver = NoteSaver(library, self)
+        self.saver.saved.connect(self.written)
+        self.saver.failed.connect(self.write_failed)
         self.link_target = lambda: None
         self.timer = QTimer(self, singleShot=True, interval=500)
         self.timer.timeout.connect(self.flush)
@@ -650,6 +744,7 @@ class NotePane(QFrame):
             self.timer.start()
 
     def flush(self):
+        """Queue the unsaved parts for the background writer; this never waits on the database."""
         self.timer.stop()
         if not self.note or not self.dirty:
             return
@@ -659,18 +754,18 @@ class NotePane(QFrame):
         if "body" in self.dirty:
             values["body"] = note_math.to_markdown(self.page.text.document())
         if "ink" in self.dirty:
-            values["ink"] = json.dumps(self.page.ink.strokes, separators=(",", ":"))
-        try:
-            changed = self.library.save_note(self.note.id, **values)
-        except sqlite3.Error as error:
-            # Keep the edits marked dirty so the next change retries the save.
-            self.meta.setText(f"Not saved: {error}")
-            return
+            values["ink"] = self.page.ink.snapshot()
+        self.saver.save(self.note.id, **values)
         self.dirty.clear()
-        if changed:
-            self.note = self.library.note(self.note.id) or self.note
-            self.meta.setText(f"Edited {edited(self.note.updated)}")
-            self.saved.emit()
+
+    def written(self, note_id, values, stamp):
+        if self.note and self.note.id == note_id:
+            self.note = replace(self.note, **values, updated=stamp)
+            self.meta.setText(f"Edited {edited(stamp)}")
+
+    def write_failed(self, note_id, error):
+        if self.note and self.note.id == note_id:
+            self.meta.setText(f"Not saved yet, retrying: {error}")
 
     def export_pdf(self):
         if not self.note:

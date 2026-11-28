@@ -1,5 +1,7 @@
 import re
+import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -10,7 +12,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from papercraft import note_math
 from papercraft.indexing import index_folder
-from papercraft.notebook import load_strokes, page_link, parse_page_link, touches
+from papercraft.notebook import NotePane, load_strokes, page_link, parse_page_link, touches
 from papercraft.window import MainWindow
 
 
@@ -36,6 +38,51 @@ def test_page_links_strokes_and_eraser_hits():
         {"c": "#000", "w": 2, "p": [[1, 2]]}
     ]
     assert load_strokes("not json") == [] and load_strokes('{"p": 1}') == []
+
+
+def test_ink_saves_in_background_batches(qtbot, library, monkeypatch, tmp_path):
+    note = library.create_note(str(tmp_path), "Notes", "Sketch")
+    pane = NotePane(library)
+    qtbot.addWidget(pane)
+    pane.open(note)
+    ink, gate, writes, save_note = pane.page.ink, threading.Event(), [], library.save_note
+
+    def slow_save(note_id, **values):
+        writes.append(values.get("ink"))
+        assert gate.wait(5)
+        if len(writes) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return save_note(note_id, **values)
+
+    monkeypatch.setattr(library, "save_note", slow_save)
+
+    def draw(n):
+        ink.current = {"c": "#000", "w": 2, "p": [[n, n]]}
+        ink.strokes.append(ink.current)
+        pane.mark("ink")
+        pane.flush()
+
+    # The UI only queues; edits made while a write is stuck are merged into one next batch.
+    draw(1)
+    qtbot.waitUntil(lambda: len(writes) == 1)
+    for n in range(2, 6):
+        draw(n)
+    assert len(writes) == 1 and not pane.saver.wait(timeout=0)
+    # The stroke still being drawn was copied when queued, so later points don't race the write.
+    ink.current["p"].append([9, 9])
+    assert pane.saver.pending[note.id]["ink"][-1]["p"] == [[5, 5]]
+    ink.current["p"].pop()
+    gate.set()
+    # The merged batch fails once and is kept, then retried as soon as there is a new edit.
+    qtbot.waitUntil(lambda: pane.meta.text().startswith("Not saved yet"))
+    draw(6)
+    assert pane.saver.wait()
+    assert len(writes) == 3
+    assert [s["p"] for s in load_strokes(library.note(note.id).ink)] == [
+        [[n, n]] for n in range(1, 7)
+    ]
+    qtbot.waitUntil(lambda: pane.meta.text().startswith("Edited"))
+    assert pane.note.ink == library.note(note.id).ink
 
 
 def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
@@ -94,6 +141,7 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     window.set_folder(other)
     qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
     assert window.note_pane.isHidden() and window.notes_list.count() == 0
+    assert window.note_pane.saver.wait()
     saved = library.note(note.id)
     assert saved.title == "Reading log" and "#page=3" in saved.body
     assert load_strokes(saved.ink)[0]["p"] == [[30, 40], [90, 60]]
@@ -153,6 +201,7 @@ def test_note_latex_renders_edits_copies_and_saves(qtbot, library, tmp_path):
     assert "\\(a_1\\)" in mime.text() and "\\begin{align}\na &= b" in mime.text()
     note = window.note_pane.note
     window.close_note()
+    assert window.note_pane.saver.wait()
     body = library.note(note.id).body
     text.clear()
     window.open_note(note.id)

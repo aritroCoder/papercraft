@@ -1,6 +1,7 @@
 """The native desktop library and abstract workspace."""
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl
@@ -586,7 +587,7 @@ class MainWindow(QMainWindow):
         self.note_pane.placement_requested.connect(self.place_note)
         self.note_pane.close_requested.connect(self.close_note)
         self.note_pane.link_activated.connect(self.open_note_link)
-        self.note_pane.saved.connect(self.note_saved)
+        self.note_pane.saver.saved.connect(self.note_saved)
         self.note_pane.hide()
         self.notes_splitter.addWidget(self.note_pane)
         self.notes_splitter.setStretchFactor(0, 1)
@@ -1631,6 +1632,7 @@ class MainWindow(QMainWindow):
 
     def open_note(self, note_id, expanded=None):
         if not self.note_pane.note or self.note_pane.note.id != note_id:
+            self.note_pane.saver.wait(note_id)
             note = self.library.note(note_id)
             if note is None:
                 self.populate_notes()
@@ -1668,12 +1670,12 @@ class MainWindow(QMainWindow):
         self.mode_pages.show()
         self.notes_list.setCurrentItem(None)
 
-    def note_saved(self):
-        note = self.note_pane.note
+    def note_saved(self, note_id, values, stamp):
         for index in range(self.notes_list.count()):
             item = self.notes_list.item(index)
             data = item.data(Qt.ItemDataRole.UserRole)
-            if isinstance(data, Note) and data.id == note.id:
+            if isinstance(data, Note) and data.id == note_id:
+                note = replace(data, **values, updated=stamp)
                 item.setData(Qt.ItemDataRole.UserRole, note)
                 item.setText(note.title)
 
@@ -1816,6 +1818,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.note_pane.flush()
+        self.note_pane.saver.wait()
         if not self.reader.close_document():
             self.closing = False
             event.ignore()

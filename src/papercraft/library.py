@@ -323,11 +323,11 @@ class Library:
             ).lastrowid
         return Note(note_id, root, section, title, body, "[]", now)
 
-    def save_note(self, note_id: int, **values) -> bool:
+    def save_note(self, note_id: int, *, connection=None, **values) -> bool:
         if not values or not values.keys() <= {"section", "title", "body", "ink"}:
             raise ValueError("Only note content can be updated")
         columns = ",".join(f"{key}=?" for key in values)
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             result = db.execute(
                 f"UPDATE notes SET {columns},updated=? WHERE id=?",
                 (*values.values(), time.time(), note_id),
