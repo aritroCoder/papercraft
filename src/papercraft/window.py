@@ -577,7 +577,8 @@ class MainWindow(QMainWindow):
         self.notes_splitter = QSplitter(Qt.Orientation.Horizontal, objectName="notesSplitter")
         self.notes_splitter.setChildrenCollapsible(False)
         self.notes_splitter.setHandleWidth(6)
-        main_layout.addWidget(self.notes_splitter, 1)
+        self.reading_splitter.addWidget(self.notes_splitter)
+        main_layout.addWidget(self.reading_splitter, 1)
         self.mode_pages = QStackedWidget()
         self.notes_splitter.addWidget(self.mode_pages)
         self.note_pane = NotePane(self.library)
@@ -589,12 +590,11 @@ class MainWindow(QMainWindow):
         self.note_pane.hide()
         self.notes_splitter.addWidget(self.note_pane)
         self.notes_splitter.setStretchFactor(0, 1)
-        self.mode_pages.addWidget(self.reading_splitter)
         self.document_workspace = QWidget()
         document_layout = QVBoxLayout(self.document_workspace)
         document_layout.setContentsMargins(0, 0, 0, 0)
         document_layout.setSpacing(0)
-        self.reading_splitter.addWidget(self.document_workspace)
+        self.mode_pages.addWidget(self.document_workspace)
         self.stack = QStackedWidget()
         document_layout.addWidget(self.stack, 1)
         self.empty = QWidget()
@@ -713,7 +713,8 @@ class MainWindow(QMainWindow):
             self.reveal_document()
         self.workspace_mode = mode
         exploring = mode == "explore"
-        self.mode_pages.setCurrentWidget(self.explore if exploring else self.reading_splitter)
+        self.mode_pages.setCurrentWidget(self.explore if exploring else self.document_workspace)
+        self.chat.setVisible(not exploring and self.chat_button.isChecked())
         self.mode_button.setText("Explore" if exploring else "Reading")
         self.mode_button.setIcon(
             icon("tree" if exploring else "book", self.theme.sidebar_ink or self.theme.accent)
@@ -842,7 +843,6 @@ class MainWindow(QMainWindow):
         if visible and self.workspace_mode == "explore":
             self.set_workspace("reading")
         self.chat.setVisible(visible)
-        self.layout_note()
         self.settings.setValue("chat/visible", visible)
         if visible:
             if self.width() < 1150:
@@ -1651,23 +1651,9 @@ class MainWindow(QMainWindow):
         self.notes_expanded = expanded
         self.note_pane.set_placement(expanded)
         self.note_pane.show()
-        self.layout_note()
+        self.mode_pages.setVisible(not expanded)
         if not expanded:
             self.notes_splitter.setSizes(self.notes_sizes)
-
-    def layout_note(self):
-        """An expanded note covers the document but keeps an open chat sidebar beside it."""
-        expanded = self.notes_expanded and not self.note_pane.isHidden()
-        chat = expanded and not self.chat.isHidden() and self.workspace_mode == "reading"
-        width = self.chat.width() if self.chat.isVisible() else 360
-        self.document_workspace.setVisible(not expanded)
-        self.mode_pages.setVisible(not expanded or chat)
-        # The hidden explore page would otherwise hold the chat column at its own minimum width.
-        self.mode_pages.setMinimumWidth(self.chat.minimumWidth() if chat else 0)
-        self.notes_splitter.setStretchFactor(0, int(not expanded))
-        self.notes_splitter.setStretchFactor(1, int(expanded))
-        if chat:
-            self.notes_splitter.setSizes([width, max(self.notes_splitter.width() - width, 1)])
 
     def reveal_document(self):
         if self.notes_expanded and not self.note_pane.isHidden():
@@ -1679,7 +1665,7 @@ class MainWindow(QMainWindow):
         self.note_pane.release()
         self.note_pane.hide()
         self.notes_expanded = False
-        self.layout_note()
+        self.mode_pages.show()
         self.notes_list.setCurrentItem(None)
 
     def note_saved(self):
