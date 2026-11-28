@@ -211,6 +211,13 @@ def test_stuck_note_saves_block_stale_reopen_and_first_close(qtbot, library, tmp
     assert window.note_pane.note is None and window.note_pane.isHidden()
     window.close()
     assert window.isVisible() and "Close again" in window.statusBar().currentMessage()
+    # Permission to drop unsaved notes lasts for one close attempt only.
+    vetoes = [False]
+    window.reader.close_document = lambda: vetoes.pop() if vetoes else True
+    window.close()
+    assert window.isVisible() and not window.drop_unsaved_notes
+    window.close()
+    assert window.isVisible()
     window.close()
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=10000)
 

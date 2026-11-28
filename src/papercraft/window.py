@@ -1826,6 +1826,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Notes are not saved yet. Close again to quit anyway.")
             event.ignore()
             return
+        self.drop_unsaved_notes = False
         if not self.reader.close_document():
             self.closing = False
             event.ignore()
