@@ -513,43 +513,31 @@ and engine-memory limits.
 
 ## Installers and releases
 
-The [desktop workflow](.github/workflows/desktop.yml) tests and packages these targets:
+Installers are built locally on each target platform (see [Build locally](#build-locally));
+the repository has no hosted CI.
 
-| Platform | Output | Build runner |
-| --- | --- | --- |
-| Windows 10/11, x64 | Per-user `.exe` installer with uninstall and shortcuts | Windows 2022 |
-| macOS 14+, Apple Silicon | `.dmg` with an Applications shortcut | macOS 15 ARM64 |
-| macOS 14+, Intel | Separate x64 `.dmg` | macOS 15 Intel |
-| Linux x64, Ubuntu 22.04+ / comparable glibc desktop | `.deb` and portable `.tar.gz` | Ubuntu 22.04 |
+| Platform | Output |
+| --- | --- |
+| Windows 10/11, x64 | Per-user `.exe` installer with uninstall and shortcuts |
+| macOS 14+, Apple Silicon | `.dmg` with an Applications shortcut |
+| macOS 14+, Intel | Separate x64 `.dmg` |
+| Linux x64, Ubuntu 22.04+ / comparable glibc desktop | `.deb` and portable `.tar.gz` |
 
-Pushes to `main`, pull requests, and manual workflow runs produce downloadable
-GitHub Actions artifacts. Every job installs the locked dependencies, runs lint,
-format checks, and tests, builds the standalone app, and smoke-tests actual PDF
-rendering from the frozen executable. Windows also silently installs, tests,
-and uninstalls the `.exe`; Linux verifies the staged package payload; macOS
-verifies the generated DMG. Each artifact includes a SHA-256 checksum.
+The packaging script smoke-tests PDF rendering from the frozen executable. On
+Windows it also silently installs, tests, and uninstalls the `.exe`; on Linux it
+verifies the staged package payload; on macOS it verifies the generated DMG. Each
+installer gets a SHA-256 checksum.
 
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
-such as `v0.0.1-rc1`. Release-candidate tags (`vX.Y.Z-rcN`) publish as
-GitHub prereleases; stable tags (`vX.Y.Z`) publish as ordinary releases. After **all four platforms pass**, the workflow publishes the
-installers to a GitHub Release. The release job alone receives repository-content
-write permission; ordinary builds use read-only permissions. A rerun replaces
-assets for that tag.
-
-After a successful desktop workflow (including release publication on tags),
-the [cleanup workflow](.github/workflows/cleanup.yml) deletes older completed
-runs of that desktop workflow, including their logs and Actions artifacts.
-It keeps the successful run that triggered cleanup and any newer or active runs.
-Failed builds do not trigger cleanup, so the last working build survives.
-Published releases, release assets, and tags are preserved. Cleanup has only
-Actions write permission and runs without checking out repository code.
+such as `v0.0.1-rc1`. Build the installers on each platform, then attach them and
+their checksums to a GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`).
 
 **Signing:** Windows Authenticode certificates and Apple Developer signing /
 notarization credentials are not configured. Current builds are suitable for
 development distribution, not a signed public release. macOS bundles use
 PyInstaller's default ad-hoc signing; they are not notarized. Platform trust
-prompts may appear. No certificates or other secrets are needed to run CI.
+prompts may appear.
 
 ## Build locally
 
