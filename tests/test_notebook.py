@@ -6,14 +6,14 @@ import threading
 from pathlib import Path
 
 from pypdf import PdfReader
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
-from PySide6.QtGui import QGuiApplication, QMouseEvent, QTextCursor
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QMouseEvent, QPainter, QTextCursor
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from papercraft import note_math
 from papercraft.indexing import index_folder
-from papercraft.notebook import NotePane, load_strokes, page_link, parse_page_link, touches
+from papercraft.notebook import InkPage, NotePane, load_strokes, page_link, parse_page_link, touches
 from papercraft.window import MainWindow
 
 
@@ -84,6 +84,40 @@ def test_ink_saves_in_background_batches(qtbot, library, monkeypatch, tmp_path):
     ]
     qtbot.waitUntil(lambda: pane.meta.text().startswith("Edited"))
     assert pane.note.ink == library.note(note.id).ink
+
+
+def test_eraser_and_repaints_stay_local(qtbot):
+    page = InkPage()
+    qtbot.addWidget(page)
+    ink = page.ink
+    ink.resize(800, 800)
+    diagonal = {"c": "#000000", "w": 2, "p": [[0, 0], [100, 100]]}
+    far = {"c": "#000000", "w": 2, "p": [[500, 500], [600, 500]]}
+    ink.load([diagonal, far])
+    repainted = []
+    ink.update = lambda *args: repainted.append(args)
+    # Inside the diagonal's bounding box but well off its line: nothing is erased.
+    ink.erase(QPointF(90, 10))
+    assert ink.strokes == [diagonal, far] and not repainted
+    ink.erase(QPointF(52, 50))
+    assert ink.strokes == [far] and len(repainted) == 1
+    assert repainted[0][0].contains(QRect(0, 0, 100, 100))
+    assert not repainted[0][0].intersects(QRect(500, 499, 100, 2))
+
+    # Painting an area skips strokes outside it; a full paint (PDF export) draws them all.
+    def ink_at(area, x, y):
+        image = QImage(800, 800, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.white)
+        ink.paint(QPainter(image), area)
+        return image.pixelColor(x, y) != QColor(Qt.GlobalColor.white)
+
+    assert ink_at(None, 550, 500) and not ink_at(QRectF(0, 0, 200, 200), 550, 500)
+    # A highlighter dot's antialiased edge, past half its width, still counts as its area.
+    ink.load([{"c": "#000000", "w": 16, "hl": True, "p": [[300, 300]]}])
+    assert ink_at(QRectF(308, 290, 20, 20), 308, 300)
+    # PDF page breaks use the exact ink bottom, not the padded paint bounds.
+    ink.load([{"c": "#000000", "w": 2.2, "p": [[45, 1036], [50, 2052.8]]}])
+    assert ink.bottom() == 2052.8 + 2.2
 
 
 def test_big_drawings_load_in_background(qtbot, library, tmp_path):

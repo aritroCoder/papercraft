@@ -9,7 +9,6 @@ import threading
 import time
 from dataclasses import replace
 from itertools import chain
-from operator import itemgetter
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -76,6 +75,7 @@ from papercraft.widgets import FlowLayout
 
 PENS = (("Blue pen", "#3569ce"), ("Red pen", "#bd5148"), ("Graphite pen", "#30392b"))
 HIGHLIGHTER = "#f4d958"
+ERASER = 6
 UNTITLED = "Untitled page"
 # Lasso selection handles as fractions of its box, and the arrow keys that nudge ink.
 HANDLES = [(fx, fy) for fy in (0, 0.5, 1) for fx in (0, 0.5, 1) if (fx, fy) != (0.5, 0.5)]
@@ -193,7 +193,7 @@ def stroke_path(points) -> QPainterPath:
     return path
 
 
-def touches(stroke, x, y, radius=6) -> bool:
+def touches(stroke, x, y, radius=ERASER) -> bool:
     reach = radius + stroke["w"] / 2
     points = stroke["p"]
     for (x0, y0), (x1, y1) in zip(points, points[1:] or points, strict=False):
@@ -336,7 +336,7 @@ class InkLayer(QWidget):
     def __init__(self, parent, text):
         super().__init__(parent)
         self.text = text
-        self.strokes, self.history, self.current, self.bottoms = [], [], None, {}
+        self.strokes, self.history, self.current, self.shapes = [], [], None, {}
         self.selected, self.blocks, self.ink_box = [], [], QRectF()
         self.lasso, self.drag, self.ghosts, self.transform = None, None, [], QTransform()
         self.color = PENS[0][1]
@@ -354,8 +354,28 @@ class InkLayer(QWidget):
         )
 
     def load(self, strokes):
-        self.strokes, self.history, self.current = strokes, [], None
+        self.strokes, self.history, self.current, self.shapes = strokes, [], None, {}
         self.deselect()
+
+    def shape(self, stroke) -> list:
+        """[stroke, painted bounds, path or None until first painted, ink bottom] for a stroke.
+
+        Finished strokes never change, so theirs are kept until the next load. Holding the
+        stroke keeps its id from being recycled for a new one.
+        """
+        if hit := self.shapes.get(id(stroke)):
+            return hit
+        # Antialiasing and a dot's 0.1 px tail reach past the pen; padding also keeps
+        # zero-width strokes from having empty bounds.
+        bottom = max(p[1] for p in stroke["p"]) + stroke["w"]
+        hit = [stroke, stroke_rect(stroke).adjusted(-2, -2, 2, 2), None, bottom]
+        if stroke is not self.current:
+            self.shapes[id(stroke)] = hit
+        return hit
+
+    def repaint_rect(self, rect):
+        # Antialiasing reaches past the pen.
+        self.update(rect.toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def set_selection(self, strokes=(), blocks=()):
         self.selected, self.blocks, self.ink_box = list(strokes), list(blocks), QRectF()
@@ -565,20 +585,7 @@ class InkLayer(QWidget):
         return [dict(s, p=list(s["p"])) if s is self.current else s for s in self.strokes]
 
     def bottom(self) -> float:
-        # Finished strokes never change, so each one's lowest point is measured once. Holding
-        # the stroke in the cache keeps its id from being recycled for a new stroke.
-        cache, lowest = {}, 0
-        for stroke in self.strokes:
-            hit = self.bottoms.get(id(stroke))
-            if hit and hit[0] is stroke and stroke is not self.current:
-                y = hit[1]
-            else:
-                y = max(map(itemgetter(1), stroke["p"])) + stroke["w"]
-            if stroke is not self.current:
-                cache[id(stroke)] = (stroke, y)
-            lowest = max(lowest, y)
-        self.bottoms = cache
-        return lowest
+        return max([0, *(self.shape(s)[3] for s in self.strokes)])
 
     def undo_move(self) -> bool:
         """Undo the latest ink edit when the text's latest edit is a lasso move it made.
@@ -602,12 +609,22 @@ class InkLayer(QWidget):
             self.changed.emit()
 
     def erase(self, point):
-        self.strokes = [s for s in self.strokes if not touches(s, point.x(), point.y())]
-        self.update()
+        # Only strokes whose bounds are within reach get the exact, per-segment test.
+        x, y, kept, gone = point.x(), point.y(), [], QRectF()
+        for stroke in self.strokes:
+            bounds = self.shape(stroke)[1]
+            reach = bounds.adjusted(-ERASER, -ERASER, ERASER, ERASER)
+            if reach.contains(point) and touches(stroke, x, y, ERASER):
+                gone = gone.united(bounds)
+            else:
+                kept.append(stroke)
+        if not gone.isNull():
+            self.strokes = kept
+            self.update(gone.toAlignedRect())
 
-    def paintEvent(self, _event):
+    def paintEvent(self, event):
         painter = QPainter(self)
-        self.paint(painter)
+        self.paint(painter, QRectF(event.rect()))
         self.paint_selection(painter)
 
     def paint_selection(self, painter):
@@ -644,10 +661,17 @@ class InkLayer(QWidget):
                 center = QPointF(box.left() + fx * box.width(), box.top() + fy * box.height())
                 painter.drawEllipse(center, 4, 4)
 
-    def paint(self, painter):
+    def paint(self, painter, area=None):
+        """Draw the strokes that meet area, or all of them."""
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         moving = {id(s) for s in self.selected} if self.drag else set()
         for stroke in self.strokes:
+            # Strokes being dragged are drawn transformed, so their cached shape doesn't apply.
+            shape = None if id(stroke) in moving else self.shape(stroke)
+            if shape and area is not None and not shape[1].intersects(area):
+                continue
+            if shape and shape[2] is None:
+                shape[2] = stroke_path(stroke["p"])
             color = QColor(stroke["c"])
             highlighter = bool(stroke.get("hl"))
             if highlighter:
@@ -667,10 +691,10 @@ class InkLayer(QWidget):
                     Qt.PenJoinStyle.RoundJoin,
                 )
             )
-            points = stroke["p"]
-            if id(stroke) in moving:
-                points = [self.transform.map(x, y) for x, y in points]
-            painter.drawPath(stroke_path(points))
+            if shape:
+                painter.drawPath(shape[2])
+            else:
+                painter.drawPath(stroke_path([self.transform.map(x, y) for x, y in stroke["p"]]))
 
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
@@ -699,7 +723,7 @@ class InkLayer(QWidget):
         if highlighter:
             self.current["hl"] = True
         self.strokes.append(self.current)
-        self.update()
+        self.repaint_rect(stroke_rect(self.current))
 
     def mouseMoveEvent(self, event):
         point, pressed = event.position(), event.buttons() & Qt.MouseButton.LeftButton
@@ -735,7 +759,8 @@ class InkLayer(QWidget):
             x, y = self.current["p"][-1]
             if math.hypot(point.x() - x, point.y() - y) >= 1.5:
                 self.current["p"].append([round(point.x(), 1), round(point.y(), 1)])
-                self.update()
+                # A new point only reshapes the path around the last three points.
+                self.repaint_rect(stroke_rect(dict(self.current, p=self.current["p"][-3:])))
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
@@ -910,6 +935,9 @@ class InkPage(QScrollArea):
         self.canvas.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.text = NoteText(self.canvas)
         self.ink = InkLayer(self.canvas, self.text)
+        # Growing the page then repaints only the new strip, not every stroke on screen.
+        for widget in self.canvas, self.ink:
+            widget.setAttribute(Qt.WidgetAttribute.WA_StaticContents)
         self.text.paired_undo = self.ink.undo_move
         self.setWidget(self.canvas)
         self.text.document().documentLayout().documentSizeChanged.connect(self.fit)
@@ -919,7 +947,9 @@ class InkPage(QScrollArea):
     def fit(self, *_args):
         width, visible = self.viewport().width(), self.viewport().height()
         document = self.text.document()
-        document.setTextWidth(width)
+        if document.textWidth() != width:
+            # Even an unchanged width relays out and repaints the text, and with it all ink.
+            document.setTextWidth(width)
         text_height = math.ceil(document.size().height())
         height = max(visible, text_height + 80, math.ceil(self.ink.bottom()) + 240)
         self.text.setGeometry(0, 0, width, max(text_height, visible))
