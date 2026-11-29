@@ -312,11 +312,11 @@ def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
     assert window.chat.isVisible() and left(window.note_pane) < left(window.chat)
     window.chat_button.setChecked(False)
     # ...and give the document back whenever a paper is chosen.
-    window.paper_list.setCurrentRow(1)
+    window.paper_list.setCurrentRow(3)
     assert window.mode_pages.isVisible() and window.note_pane.note.id == note.id
 
     # Page links jump the reader to that page of the paper.
-    window.paper_list.setCurrentRow(0)
+    window.paper_list.setCurrentRow(2)
     window.read_paper()
     qtbot.waitUntil(lambda: window.reader.document.status() == QPdfDocument.Status.Ready)
     window.reader.jump(2)

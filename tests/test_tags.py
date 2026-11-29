@@ -155,7 +155,8 @@ def check_tag(picker, tag, checked=True):
 
 
 def titles(window):
-    return {window.paper_list.item(i).text() for i in range(window.paper_list.count())}
+    items = [window.paper_list.item(i) for i in range(window.paper_list.count())]
+    return {item.text() for item in items if item.data(Qt.ItemDataRole.UserRole)}
 
 
 @pytest.mark.parametrize("count", [3, 40, 125])

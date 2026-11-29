@@ -358,9 +358,9 @@ def test_cancel_switch_and_source_citation_preserve_paper(
     initial = window.current.path
     window.reader.view.commit_annotations([ink()])
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Cancel)
-    window.paper_list.setCurrentRow(1)
+    window.paper_list.setCurrentRow(3)
     assert window.current.path == initial
-    assert window.paper_list.currentRow() == 0
+    assert window.paper_list.currentRow() == 2
     window.open_source_citation(str(second), 1)
     assert window.current.path == initial
     assert window.reader.path == initial

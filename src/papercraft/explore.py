@@ -1,5 +1,6 @@
 """Native Shared roots workspace: citation graph, paper preview, and folder imports."""
 
+from dataclasses import replace
 from datetime import datetime
 from math import ceil
 from pathlib import Path
@@ -28,8 +29,8 @@ from papercraft.enrichment import save_discovered_metadata
 from papercraft.icons import icon
 from papercraft.incoming_citations import paper_identities
 from papercraft.metadata_limits import SHARED_SCHEDULER
-from papercraft.paper_import import import_seed
-from papercraft.paper_preview import PaperPreview
+from papercraft.paper_import import import_paper
+from papercraft.paper_preview import PaperPreview, shelf_menu
 from papercraft.reference_filters import incoming_counts, matches_query
 from papercraft.reference_maps import library_fingerprint
 from papercraft.reference_view import ReferenceView
@@ -86,6 +87,7 @@ class ExploreTask(QRunnable):
 class ExplorePanel(QWidget):
     reading_requested = Signal(str)
     library_changed = Signal(str)
+    shelf_requested = Signal(str, bool)
     metadata_changed = Signal(str)
     idle = Signal()
     busy_changed = Signal(bool)
@@ -109,6 +111,8 @@ class ExplorePanel(QWidget):
         self.pending_selection = ""
         self.job = None
         self.importing = False
+        self.import_as_seed = False
+        self.import_identity = ""
         self.indexing = False
         self.saved_map = None
         self.build_context = None
@@ -252,11 +256,12 @@ class ExplorePanel(QWidget):
         self.preview_button = QPushButton("Preview", objectName="quietButton")
         self.preview_button.clicked.connect(self.preview_paper)
         details.addWidget(self.preview_button)
-        self.add_button = QPushButton("Add as seed", objectName="primary")
-        self.add_button.clicked.connect(self.add_seed)
+        self.add_button = QPushButton("Add", objectName="primary")
+        self.add_menu = shelf_menu(self.add_button, lambda seed: self.add_paper(seed=seed))
+        self.add_button.clicked.connect(self.move_selected)
         details.addWidget(self.add_button)
         self.local_button = QPushButton("Choose local PDF…", objectName="quietButton")
-        self.local_button.clicked.connect(lambda: self.add_seed(local=True))
+        shelf_menu(self.local_button, lambda seed: self.add_paper(local=True, seed=seed))
         details.addWidget(self.local_button)
         self.doi_button = QPushButton("Link DOI…", objectName="quietButton")
         self.doi_button.clicked.connect(self.link_doi)
@@ -328,12 +333,13 @@ class ExplorePanel(QWidget):
             None if latest else self.depth.currentIndex() + 1,
             self.selected_parent_depth(),
         )
+        if latest and saved and saved.seeds & {p.path for p in self.papers} != self.seeds:
+            # The latest map was built from other seeds; look for one matching the Seed shelf.
+            return self.restore_map()
         if not saved:
             return False
         self.saved_map = saved
         if latest:
-            paths = {paper.path for paper in self.papers}
-            self.seeds = saved.seeds & paths
             self.restore_depths(saved.graph)
         self.show_graph(saved.graph, fit=True)
         self.saved_status()
@@ -367,16 +373,18 @@ class ExplorePanel(QWidget):
             self.view.reset_column_options()
         if same_root and old == new:
             return
-        old_paths = {p.path for p in self.papers} if same_root else set()
         self.root, self.papers = root, list(papers)
-        paths = {p.path for p in papers}
-        self.seeds = (self.seeds & paths if same_root else set()) | (paths - old_paths)
+        self.seeds = {p.path for p in papers if p.seed}
         if same_root and self.saved_map:
             self.saved_status()
         elif not self.restore_map(latest=True):
             self.saved_map = None
             self.show_seed_graph()
-            self.set_status("Choose seeds and Build map to discover their references.")
+            self.set_status(
+                "Build map to discover the references of your Seed papers."
+                if self.seeds
+                else "Move papers to Seed in the sidebar, then Build map to explore them."
+            )
         self.refresh_controls()
 
     def show_seed_graph(self):
@@ -408,7 +416,11 @@ class ExplorePanel(QWidget):
         if self.restore_map():
             return
         self.show_seed_graph()
-        self.set_status("Seed selection changed. Build map to follow these references.")
+        self.set_status(
+            "Seed papers changed. Build map to follow these references."
+            if self.seeds
+            else "Move papers to Seed in the sidebar, then Build map to explore them."
+        )
         self.refresh_controls()
 
     def depth_changed(self):
@@ -575,8 +587,17 @@ class ExplorePanel(QWidget):
                 else "Partial map · select a paper to inspect its references or retry."
             )
         elif result is not None and importing:
+            node = self.graph.nodes.get(self.import_identity)
+            if node and not self.import_as_seed:
+                # No rebuild follows a Survey import, so link the card to its new PDF here.
+                self.graph.nodes[node.id] = replace(node, local_paths=(result.path,))
+                self.show_graph(self.graph)
             self.library_changed.emit(result.path)
-            self.set_status("Added to your folder and indexed as a seed.")
+            self.set_status(
+                "Added to your folder as a Seed paper."
+                if self.import_as_seed
+                else "Added to your folder as a Survey paper. The map is unchanged."
+            )
         self.build_context = None
         if error:
             self.set_status(error)
@@ -594,8 +615,13 @@ class ExplorePanel(QWidget):
                 self.expand_selected()
                 return
         self.idle.emit()
-        # Import explicitly requests a new seed, so refresh its new reference neighborhood.
-        if result is not None and importing and not getattr(self.window(), "closing", False):
+        # A new seed explicitly asks for its reference neighborhood; Survey papers are not mapped.
+        if (
+            result is not None
+            and importing
+            and self.import_as_seed
+            and not getattr(self.window(), "closing", False)
+        ):
             QTimer.singleShot(0, self, lambda: self.build_map(rebuild=True))
 
     def cancel(self):
@@ -708,7 +734,7 @@ class ExplorePanel(QWidget):
         paper = self.graph.nodes.get(self.selected)
         busy = self.job is not None or self.indexing
         self.preview_button.setEnabled(paper is not None)
-        self.add_button.setEnabled(bool(paper and not paper.local_paths and self.root) and not busy)
+        self.add_button.setEnabled(bool(paper and self.root) and not busy)
         self.local_button.setEnabled(self.add_button.isEnabled())
         self.local_button.setVisible(bool(paper and not paper.local_paths and paper.pdf_url))
         self.doi_button.setVisible(
@@ -833,14 +859,21 @@ class ExplorePanel(QWidget):
         )
         if paper.citation:
             self.citation_text.setText("Bibliography entry\n" + paper.citation)
-        self.add_button.setText("In your folder" if paper.local_paths else "Add as seed")
+        seed = any(path in self.seeds for path in paper.local_paths)
+        # Folder papers move between shelves on click; others choose a shelf from the menu.
+        self.add_button.setMenu(None if paper.local_paths else self.add_menu)
+        self.add_button.setText(
+            ("Move to Survey" if seed else "Move to Seed") if paper.local_paths else "Add"
+        )
         self.preview_button.setText("Preview in Reading" if paper.local_paths else "Preview")
         self.import_hint.setText(
-            "Already in the folder and included as a seed."
+            "In your folder as a Seed paper."
+            if seed
+            else "In your folder as a Survey paper. Explore doesn’t map it."
             if paper.local_paths
-            else "Adds the open-access PDF to your folder and indexes it as a seed."
+            else "Adds the open-access PDF to your folder as a Seed or Survey paper."
             if paper.pdf_url
-            else "Choose a local PDF to copy into this folder and use as a seed."
+            else "Choose a local PDF to copy into this folder as a Seed or Survey paper."
         )
 
     def preview_paper(self):
@@ -858,13 +891,21 @@ class ExplorePanel(QWidget):
             can_add=self.job is None and not self.indexing and bool(self.root),
         )
         dialog.add_requested.connect(
-            lambda path: self.add_seed(identity=paper.id, source=Path(path) if path else None)
+            lambda path, seed: self.add_paper(
+                identity=paper.id, source=Path(path) if path else None, seed=seed
+            )
         )
         dialog.exec()
         dialog.reader.close_document(force=True)
         dialog.deleteLater()
 
-    def add_seed(self, checked=False, *, local=False, identity=None, source=None):
+    def move_selected(self):
+        paper = self.graph.nodes.get(self.selected)
+        if paper and paper.local_paths and not self.job:
+            path = paper.local_paths[0]
+            self.shelf_requested.emit(path, path not in self.seeds)
+
+    def add_paper(self, *, local=False, identity=None, source=None, seed=False):
         paper = self.graph.nodes.get(identity or self.selected)
         if not paper or paper.local_paths or self.job or self.indexing or not self.root:
             return
@@ -879,13 +920,16 @@ class ExplorePanel(QWidget):
                 return
             source = Path(path)
         folder = Path(self.root)
+        self.import_as_seed = seed
+        self.import_identity = paper.id
         self.start_task(
-            lambda cancel, _progress: import_seed(
+            lambda cancel, _progress: import_paper(
                 paper,
                 folder,
                 self.store,
                 cancel,
                 source=source,
+                seed=seed,
             ),
             importing=True,
         )

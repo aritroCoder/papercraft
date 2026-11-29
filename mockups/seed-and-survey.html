@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Papercraft · Seed and Survey shelves</title>
+<style>
+:root{--font:Inter,-apple-system,"Segoe UI",Arial,sans-serif;--serif:Georgia,"Noto Serif",serif}
+*{box-sizing:border-box}
+body{margin:0;background:#ececea;font:13px/1.45 var(--font);color:#222;padding:18px}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:2px solid #6d8cff;outline-offset:2px}
+svg.i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.controls{max-width:1240px;margin:0 auto 12px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
+.controls h1{font-size:18px;margin:0;letter-spacing:-.4px}.controls p{margin:2px 0 0;color:#666;font-size:12px}
+.seg{display:inline-flex;border:1px solid #ccc;border-radius:7px;overflow:hidden;background:#fff}
+.seg button{border:0;background:none;padding:6px 11px;font-size:12px}.seg button+button{border-left:1px solid #ddd}
+.seg button[aria-pressed=true]{background:#222;color:#fff}
+.app{--r:6px;max-width:1240px;margin:0 auto;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;overflow:hidden;position:relative;box-shadow:0 10px 40px #0001}
+.titlebar{height:34px;display:flex;align-items:center;padding:0 14px;gap:10px;background:var(--side);color:var(--smuted);border-bottom:1px solid var(--line);font-size:11px}
+.titlebar b{color:var(--sink);font-weight:600}
+.work{display:grid;grid-template-columns:272px minmax(0,1fr);height:680px}
+/* sidebar */
+.side{background:var(--side);color:var(--sink);border-right:1px solid var(--line);padding:16px 12px 10px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.mode{display:flex;align-items:center;gap:8px;font:600 15px var(--font);padding:4px 6px}
+.mode .i{width:17px;height:17px;color:var(--saccent)}
+.folderbtn{display:flex;align-items:center;gap:8px;border:1px solid var(--sline);background:var(--spanel);border-radius:var(--r);padding:9px 10px;font-size:12px;text-align:left}
+.tabs{display:flex;gap:2px;padding:3px;border:1px solid var(--sline);border-radius:var(--r)}
+.tabs button{flex:1;border:0;background:none;padding:5px;border-radius:calc(var(--r) - 2px);font-size:12px;color:var(--smuted)}
+.tabs button[aria-pressed=true]{background:var(--spanel);color:var(--sink)}
+.search{display:flex;align-items:center;gap:7px;border:1px solid var(--sline);border-radius:var(--r);padding:7px 9px;color:var(--smuted);background:var(--spanel)}
+.search input{border:0;outline:0;background:none;width:100%;color:var(--sink);font-size:12px}
+.search input::placeholder{color:var(--smuted)}
+.shelves{flex:1;overflow:auto;margin:0 -4px;padding:0 4px}
+.group{margin-top:6px}
+.ghead{display:flex;align-items:center;gap:6px;width:100%;border:0;background:none;padding:7px 4px;font-size:10px;letter-spacing:1.3px;text-transform:uppercase;color:var(--smuted);font-weight:600}
+.ghead .i{width:12px;height:12px;transition:transform .15s}.ghead[aria-expanded=false] .i{transform:rotate(-90deg)}
+.ghead .n{margin-left:auto;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+.ghead .sub{text-transform:none;letter-spacing:0;font-weight:400;opacity:.8}
+.row{position:relative;display:flex;align-items:flex-start;gap:8px;border:1px solid transparent;border-radius:var(--r);padding:9px 8px;cursor:pointer}
+.row:hover{background:var(--spanel)}
+.row.sel{background:var(--ssel);border-color:color-mix(in srgb,var(--saccent) 18%,transparent)}
+.row.flash{animation:flash 1.6s}
+@keyframes flash{0%,40%{background:color-mix(in srgb,var(--saccent) 28%,transparent)}}
+.row .t{font-size:12px;line-height:1.45;font-weight:550;display:block}
+.row .m{font-size:10px;color:var(--smuted);margin-top:4px;display:block}
+.row .body{flex:1;min-width:0}
+.row .more{opacity:0;border:0;background:none;color:var(--smuted);padding:2px 4px;border-radius:4px}
+.row:hover .more,.row:focus-within .more,.row .more[aria-expanded=true]{opacity:1}
+.row .more:hover{background:var(--sline)}
+.survey-group .row .t{font-weight:450}
+.empty{font-size:11px;color:var(--smuted);padding:6px 8px 10px;line-height:1.55}
+.sidefoot{border-top:1px solid var(--sline);padding-top:9px;font-size:10px;color:var(--smuted);display:flex;gap:6px;align-items:center}
+.sidefoot i{width:6px;height:6px;border-radius:50%;background:var(--saccent)}
+/* main */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.crumb{height:46px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 22px;font-size:11px;color:var(--muted);gap:10px}
+.crumb b{color:var(--ink);font-weight:500}
+.overview{padding:34px 44px;overflow:auto}
+.eyebrow{font-size:10px;letter-spacing:1.6px;text-transform:uppercase;color:var(--accent);font-weight:600}
+.overview h2{font:400 34px/1.15 var(--title);letter-spacing:-1px;margin:14px 0 12px;max-width:640px}
+.authors{color:var(--muted);font-size:12px}
+.shelfline{display:flex;align-items:center;gap:12px;margin-top:20px;flex-wrap:wrap}
+.shelfline .lbl{font-size:11px;color:var(--muted)}
+.pick{display:inline-flex;border:1px solid var(--line);border-radius:var(--r);padding:2px;background:var(--paper)}
+.pick button{border:0;background:none;padding:5px 11px;border-radius:calc(var(--r) - 2px);font-size:12px;display:flex;gap:6px;align-items:center;color:var(--muted)}
+.pick button[aria-checked=true]{background:var(--sel);color:var(--ink);font-weight:550}
+.shelfline .note{font-size:11px;color:var(--muted)}
+.abstract{margin-top:24px;padding-top:20px;border-top:1px solid var(--line);font:15px/1.8 var(--body);max-width:660px}
+.primary{background:var(--accent);color:var(--inverse);border:1px solid var(--accent);border-radius:var(--r);padding:9px 14px;font-size:12px;font-weight:550;display:inline-flex;align-items:center;gap:7px}
+.quiet{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:8px 12px;font-size:12px;display:inline-flex;align-items:center;gap:7px;color:var(--ink)}
+.quiet[disabled],.primary[disabled]{opacity:.55;cursor:default}
+/* explore */
+.etool{height:46px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 16px;font-size:11px;color:var(--muted)}
+.etool .primary{padding:6px 11px}
+.etool select{font-size:11px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);padding:4px}
+.legend{margin-left:auto;display:flex;gap:12px;align-items:center}
+.legend span{display:flex;gap:5px;align-items:center}
+.sw{width:11px;height:11px;border-radius:3px;border:1px solid var(--accent);background:var(--paper)}
+.sw.seed{background:var(--accent)}.sw.survey{border-style:dashed}
+.esplit{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 300px;min-height:0}
+.canvas{position:relative;overflow:auto;background:var(--bg)}
+.canvas svg{display:block;width:100%;max-width:720px;height:auto}
+.node{cursor:pointer}
+.node rect{fill:var(--paper);stroke:var(--line);stroke-width:1}
+.node text{fill:var(--ink);font-size:10.5px;font-family:var(--font)}
+.node .y{fill:var(--muted);font-size:9px}
+.node.seed rect{fill:var(--accent);stroke:var(--accent)}.node.seed text{fill:var(--inverse)}.node.seed .y{fill:var(--inverse);opacity:.75}
+.node.survey rect{stroke:var(--accent);stroke-dasharray:4 3;stroke-width:1.3}
+.node.sel rect{stroke:var(--accent);stroke-width:2.4}
+.node.sel.seed rect{stroke:var(--ink)}
+.node:focus-visible{outline:none}.node:focus-visible rect{stroke:#6d8cff;stroke-width:2.5}
+.edge{stroke:var(--line);stroke-width:1.2;fill:none}
+.emptymap{grid-column:1/-1;align-self:center;justify-self:center;max-width:380px;text-align:center;color:var(--muted);padding:24px}
+.emptymap .ic{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;background:var(--sel);color:var(--accent)}
+.emptymap h3{font:550 17px var(--title);color:var(--ink);margin:12px 0 6px}.emptymap p{margin:0;font-size:12px;line-height:1.6}
+.colhead{fill:var(--muted);font-size:9px;letter-spacing:1.4px;font-family:var(--font)}
+.inspector{border-left:1px solid var(--line);background:var(--paper);padding:16px;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.inspector .lvl{font-size:10px;letter-spacing:1.3px;color:var(--muted);text-transform:uppercase}
+.inspector h3{font:550 17px/1.3 var(--title);margin:0}
+.inspector .meta{font-size:11px;color:var(--muted);white-space:pre-line}
+.inspector .abs{font-size:12px;line-height:1.65}
+.inspector .prov{font-size:11px;color:var(--muted);white-space:pre-line}
+.inspector .btns{display:flex;flex-direction:column;gap:7px}
+.inspector .btns>*{width:100%;justify-content:center}
+.hint{font-size:11px;color:var(--muted);line-height:1.5}
+.status{font-size:11px;color:var(--accent);display:flex;gap:7px;align-items:center}
+.spin{width:11px;height:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+/* add chooser */
+.addwrap{position:relative}
+.addwrap>.primary{width:100%;justify-content:center}
+.addwrap>.primary .caret{margin-left:2px;opacity:.85}
+.menu{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:20;background:var(--paper);border:1px solid var(--line);border-radius:calc(var(--r) + 2px);box-shadow:0 12px 32px #0002;padding:5px;min-width:250px}
+.menu.up{top:auto;bottom:calc(100% + 6px)}
+.dialog .menu{right:auto;width:290px}
+.menu .mh{font-size:10px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);padding:6px 8px 4px}
+.menu button{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;border:0;background:none;border-radius:var(--r);padding:9px 8px}
+.menu button:hover,.menu button:focus-visible{background:var(--sel);outline:none}
+.menu .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;background:var(--sel);color:var(--accent);flex:none}
+.menu button:hover .ic,.menu button:focus-visible .ic{background:var(--accent);color:var(--inverse)}
+.menu b{display:block;font-size:12.5px;font-weight:600}
+.menu small{display:block;font-size:11px;color:var(--muted);line-height:1.45;margin-top:2px}
+.menu .mf{border-top:1px solid var(--line);margin-top:4px;padding:7px 8px 4px;font-size:10.5px;color:var(--muted)}
+.rowmenu{position:absolute;right:6px;top:30px;z-index:20;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 10px 26px #0002;padding:4px;width:190px}
+.rowmenu button{display:flex;gap:8px;align-items:center;width:100%;border:0;background:none;text-align:left;padding:7px 8px;border-radius:4px;font-size:12px}
+.rowmenu button:hover,.rowmenu button:focus-visible{background:var(--sel);outline:none}
+/* preview dialog */
+.scrim{position:absolute;inset:0;background:#0003;z-index:10;display:grid;place-items:center}
+.dialog{width:min(720px,92%);height:560px;background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #0003;display:flex;flex-direction:column;overflow:hidden}
+.dialog .dt{display:flex;gap:2px;padding:10px 14px 0;border-bottom:1px solid var(--line)}
+.dialog .dt span{padding:7px 12px;font-size:12px;color:var(--muted);border-bottom:2px solid transparent}
+.dialog .dt span.on{color:var(--ink);border-color:var(--accent)}
+.dialog .db{flex:1;overflow:auto;padding:22px 26px}
+.dialog .db h3{font:400 24px/1.2 var(--title);margin:0 0 8px}
+.dialog .db .meta{font-size:11px;color:var(--muted);margin-bottom:14px}
+.dialog .db p{font:14px/1.75 var(--body);margin:0}
+.dialog .df{border-top:1px solid var(--line);padding:12px 14px;display:flex;align-items:center;gap:10px}
+.dialog .df .stat{font-size:11px;color:var(--muted);flex:1}
+.toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:8px;font-size:12px;z-index:30;box-shadow:0 8px 24px #0003;display:flex;gap:12px;align-items:center;max-width:90%}
+.toast button{border:0;background:none;color:inherit;text-decoration:underline;font-size:12px;padding:0}
+.foot{max-width:1240px;margin:10px auto 0;color:#666;font-size:11.5px;line-height:1.6}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:900px){.work{grid-template-columns:220px minmax(0,1fr)}.esplit{grid-template-columns:minmax(0,1fr) 250px}.overview{padding:24px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="controls">
+  <div><h1>Seed and Survey shelves</h1><p>Every library paper sits on one shelf. Seeds drive the citation map; Survey papers are kept for the literature review and never change the map.</p></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <div class="seg" id="views" role="group" aria-label="Mockup view"></div>
+    <div class="seg" id="themes" role="group" aria-label="Theme"></div>
+  </div>
+</div>
+<section class="app" id="app" aria-label="Papercraft mockup"></section>
+<p class="foot">Try: in <b>Explore</b>, select a paper that isn't in your folder and press <b>Add</b>, then pick a shelf. Hover a sidebar row and use <b>⋯</b> to move it between shelves, or use the shelf switch on a paper's overview. Click <b>Research papers</b> to simulate opening a folder: every PDF starts in Survey and Explore stays empty until you move papers to Seed. Downloads, indexing, and map rebuilds are simulated; all papers are fictional.</p>
+<div class="sr" aria-live="polite" id="live"></div>
+<script>
+const THEMES={
+ Fieldnotes:{bg:'#f8f7f1',side:'#eeeee4',paper:'#fffef9',ink:'#30392b',muted:'#737b69',line:'#dedfd1',accent:'#526744',sel:'#e0e6d6',serif:1,r:6},
+ Margin:{bg:'#fcfcff',side:'#f2f5fc',paper:'#ffffff',ink:'#183c78',muted:'#6c7e9e',line:'#dce4f3',accent:'#3569ce',sel:'#e4edff',serif:1,r:12},
+ Moss:{bg:'#dfe5dc',side:'#263e34',paper:'#f8f8ef',ink:'#2b4438',muted:'#718272',line:'#d5ddcf',accent:'#365f46',sel:'#e3e9d7',sink:'#eef1e5',smuted:'#aebfae',ssel:'#3b5544',sline:'#43594a',spanel:'#304b3c',saccent:'#cedcaf',serif:1,r:14},
+ Prism:{bg:'#f0edf8',side:'#f8f6fd',paper:'#ffffff',ink:'#3d3457',muted:'#857a98',line:'#e3dced',accent:'#7660ab',sel:'#e9e1f6',serif:0,r:12},
+ Still:{bg:'#ffffff',side:'#fafafa',paper:'#ffffff',ink:'#27272b',muted:'#85858b',line:'#ededf0',accent:'#36373c',sel:'#eeeeef',serif:0,r:5}
+};
+const IC={tree:'<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.5 8 11 15.8M16.5 8 13 15.8"/>',book:'<path d="M3 4h6a3 3 0 0 1 3 3v14a4 4 0 0 0-4-3H3z"/><path d="M21 4h-6a3 3 0 0 0-3 3v14a4 4 0 0 1 4-3h5z"/>',shelf:'<path d="M6 3h12v18l-6-4-6 4z"/>',folder:'<path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',down:'<path d="m6 9 6 6 6-6"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',plus:'<path d="M12 5v14M5 12h14"/>',move:'<path d="M4 12h14m-5-5 5 5-5 5"/>',arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',check:'<path d="m5 12 4 4L19 6"/>'};
+const ic=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// Library papers: shelf is 'seed' or 'survey'. Map nodes reference library papers by `lib`.
+const lib=[
+ {id:'a',title:'Attention beyond the context window',authors:'Maya Chen, Elias Weber & Noor Patel',year:2025,pages:18,shelf:'seed',abs:'Long documents ask more of language models than a larger memory. We introduce a hierarchical attention mechanism that carries a compact representation of earlier context into each new segment, separating local reasoning from long-range retrieval.'},
+ {id:'b',title:'When retrieval becomes memory',authors:'Elias Weber, Ana Costa & David Kim',year:2024,pages:24,shelf:'seed',abs:'We study a document retrieval system that maintains a small, evolving record of prior searches and integrates this history into subsequent retrieval decisions, distinguishing stable interests from temporary context.'},
+ {id:'c',title:'Small models, deeper reasoning',authors:'Sofia Laurent & Jun Park',year:2025,pages:12,shelf:'seed',abs:'We combine a lightweight verifier with a sequence of short deliberation passes, allowing a compact model to revisit uncertain decisions on symbolic and multi-step tasks.'},
+ {id:'d',title:'A visual grammar for scientific ideas',authors:'Noor Patel & Luca Romano',year:2024,pages:16,shelf:'survey',abs:'We present a visual grammar for describing relationships, uncertainty, and changes of scale in research figures, and examine where readers’ interpretations diverge.'},
+ {id:'e',title:'The shape of a useful explanation',authors:'Ana Costa & Sofia Laurent',year:2023,pages:10,shelf:'survey',abs:'This study explores how the structure and timing of explanations influence their usefulness in assisted decision-making, comparing summaries, worked examples, and interactive evidence views.'},
+ {id:'f',title:'Benchmarks that age well',authors:'Isabel Torres & David Kim',year:2022,pages:21,shelf:'survey',abs:'A survey of evaluation suites in language modelling and the properties that keep a benchmark informative as models improve: contamination resistance, graded difficulty, and transparent scoring.'},
+ {id:'g',title:'Annotating disagreement in peer review',authors:'Luca Romano & Hana Ito',year:2026,pages:9,shelf:'survey',isNew:true,abs:'A dataset of reviewer disagreements with span-level annotations, and an analysis of which disagreements editors resolve, ignore, or escalate.'}
+];
+const nodes=[
+ {id:'n1',lib:'a',lvl:0},{id:'n2',lib:'b',lvl:0},{id:'n3',lib:'c',lvl:0},
+ {id:'n4',title:'Sparse routing for long documents',authors:'Hana Ito, Maya Chen',year:2022,venue:'TACL',doi:'10.0000/tacl.2022.0412',pdf:true,lvl:1,abs:'We route each token to a small subset of attention heads selected by a learned router, letting a model process documents several times longer than its dense context at the same cost.'},
+ {id:'n5',title:'Memory-augmented retrieval at scale',authors:'R. Osei, Elias Weber',year:2021,venue:'SIGIR',doi:'10.0000/sigir.2021.188',pdf:true,lvl:1,abs:'A retrieval architecture with a persistent, updatable memory of past queries, evaluated on long research sessions with topic drift.'},
+ {id:'n6',lib:'e',lvl:1},
+ {id:'n7',title:'Verifier-guided decoding',authors:'Jun Park, L. Moreau',year:2023,venue:'NeurIPS',doi:'10.0000/neurips.2023.771',pdf:false,lvl:1,abs:'Decoding with an auxiliary verifier that scores partial reasoning chains, pruning branches the verifier considers unlikely to reach a correct answer.'},
+ {id:'n8',title:'Contrastive views without labels',authors:'P. Alvarez, Isabel Torres',year:2020,venue:'ICML',doi:'10.0000/icml.2020.93',pdf:true,lvl:2,abs:'An analysis of how augmentation choices determine what contrastive representations retain, with implications for data-efficient learning.'},
+ {id:'n9',title:'Positional encodings revisited',authors:'K. Nair',year:2019,venue:'ACL',doi:'10.0000/acl.2019.55',pdf:true,lvl:2,abs:'A comparison of absolute, relative, and rotary positional encodings on long-range dependency benchmarks.'}
+];
+const edges=[['n1','n4'],['n1','n6'],['n2','n5'],['n2','n6'],['n3','n7'],['n4','n9'],['n5','n8'],['n7','n8']];
+
+let view='library',theme='Fieldnotes',selLib='a',selNode='n4',open={seed:true,survey:true},query='',menu=null,rowMenu=null,adding=null,toastT,dialog=false;
+const app=document.getElementById('app');
+const say=s=>document.getElementById('live').textContent=s;
+const L=id=>lib.find(p=>p.id===id);
+const info=n=>n.lib?{...L(n.lib),...n}:n;
+const shelfOf=n=>n.lib?L(n.lib).shelf:null;
+const seeds=()=>lib.filter(p=>p.shelf==='seed');
+const visible=()=>nodes.filter(n=>n.lvl>0||shelfOf(n)==='seed');
+
+function applyTheme(){const t=THEMES[theme],s=app.style;for(const[k,v]of Object.entries({bg:t.bg,side:t.side,paper:t.paper,ink:t.ink,muted:t.muted,line:t.line,accent:t.accent,sel:t.sel,sink:t.sink||t.ink,smuted:t.smuted||t.muted,ssel:t.ssel||t.sel,sline:t.sline||t.line,spanel:t.spanel||t.paper,saccent:t.saccent||t.accent,inverse:'#fff',r:t.r+'px',title:t.serif?'var(--serif)':'var(--font)',body:t.serif?'var(--serif)':'var(--font)'}))s.setProperty('--'+k,v)}
+
+function sidebar(){
+  const exploring=view!=='library';
+  const q=query.toLowerCase(),match=p=>!q||`${p.title} ${p.authors} ${p.year}`.toLowerCase().includes(q);
+  const group=(shelf,label,sub)=>{
+    const items=lib.filter(p=>p.shelf===shelf&&match(p));
+    const rows=items.map(p=>{
+      const inMap=seeds().length&&visible().find(n=>n.lib===p.id);
+      const meta=(p.isNew?'new in folder · ':'')+(shelf==='seed'?`${p.pages} pages · seed${exploring?' · in map':''}`:`${p.pages} pages · survey${exploring?(inMap?' · cited in map':' · not mapped'):''}`);
+      const selected=exploring?inMap&&inMap.id===selNode:p.id===selLib;
+      return `<div class="row ${selected?'sel':''} ${p.flash?'flash':''}" data-lib="${p.id}" tabindex="0" role="button" aria-label="${esc(p.title)}, ${shelf}"><span class="body"><span class="t">${esc(p.title)}</span><span class="m">${meta}</span></span><button class="more" data-rowmenu="${p.id}" aria-haspopup="menu" aria-expanded="${rowMenu===p.id}" aria-label="Shelf options for ${esc(p.title)}">${ic('more')}</button>${rowMenu===p.id?`<div class="rowmenu" role="menu"><button role="menuitem" data-move="${p.id}">${ic('move')}Move to ${shelf==='seed'?'Survey':'Seed'}</button></div>`:''}</div>`}).join('');
+    const empty=shelf==='seed'?'No seeds yet. Move papers here from Survey (⋯ → Move to Seed) to map their citations in Explore.':'Nothing here. PDFs found in your folder land here first, and Add → Survey in Explore keeps papers here.';
+    return `<div class="group ${shelf}-group"><button class="ghead" data-toggle="${shelf}" aria-expanded="${open[shelf]}">${ic('down')}${label} <span class="sub">· ${sub}</span><span class="n">${String(lib.filter(p=>p.shelf===shelf).length).padStart(2,'0')}</span></button>${open[shelf]?(rows||`<div class="empty">${q?'No matching papers.':empty}</div>`):''}</div>`;
+  };
+  return `<aside class="side" aria-label="Library"><div class="mode">${ic(exploring?'tree':'book')}${exploring?'Explore':'Reading'}</div><button class="folderbtn" data-folder title="Simulates opening a folder">${ic('folder')}<span style="flex:1">Research papers</span>${ic('down')}</button><div class="tabs"><button aria-pressed="true">Papers</button><button aria-pressed="false">Notes</button></div><label class="search">${ic('search')}<input id="q" type="search" placeholder="Find a paper…" aria-label="Search both shelves" value="${esc(query)}"></label><div class="shelves">${group('seed','Seed','maps citations')}${group('survey','Survey','for your review')}</div><div class="sidefoot"><i></i>${lib.length} PDFs · ${seeds().length} seeds · ${lib.length-seeds().length} survey</div></aside>`;
+}
+
+function overview(){
+  const p=L(selLib);
+  return `<div class="main"><div class="crumb">Library / <b>Paper overview</b></div><div class="overview"><div class="eyebrow">${p.shelf==='seed'?'Seed paper':'Survey paper'}</div><h2>${esc(p.title)}</h2><div class="authors">${esc(p.authors)} · ${p.year} · ${p.pages} pages</div>
+  <div class="shelfline"><span class="lbl">Shelf</span><div class="pick" role="radiogroup" aria-label="Shelf for this paper"><button role="radio" aria-checked="${p.shelf==='seed'}" data-set="seed">${ic('tree')}Seed</button><button role="radio" aria-checked="${p.shelf==='survey'}" data-set="survey">${ic('shelf')}Survey</button></div><span class="note">${p.shelf==='seed'?'Explore maps this paper’s references and citations.':'Kept for your literature survey. Explore won’t map it.'}</span></div>
+  <p class="abstract">${esc(p.abs)}</p><div style="margin-top:22px"><button class="primary">${ic('book')}Read paper${ic('arrow')}</button></div></div></div>`;
+}
+
+function mapSvg(){
+  const cols={0:30,1:260,2:490},W=190,H=46,pos={};
+  [0,1,2].forEach(l=>visible().filter(n=>n.lvl===l).forEach((n,i)=>pos[n.id]={x:cols[l],y:60+i*(l===0?120:l===1?92:150)+(l===2?60:0)}));
+  const e=edges.filter(([a,b])=>pos[a]&&pos[b]).map(([a,b])=>{const A=pos[a],B=pos[b];return `<path class="edge" d="M${A.x+W} ${A.y+H/2} C ${A.x+W+20} ${A.y+H/2}, ${B.x-20} ${B.y+H/2}, ${B.x} ${B.y+H/2}"/>`}).join('');
+  const nd=visible().map(n=>{const p=info(n),s=shelfOf(n),{x,y}=pos[n.id],t=p.title.length>30?p.title.slice(0,29)+'…':p.title;
+    return `<g class="node ${s||''} ${n.id===selNode?'sel':''}" data-node="${n.id}" tabindex="0" role="button" aria-label="${esc(p.title)}${s?', in '+s:''}"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="7"/><text x="${x+10}" y="${y+19}">${esc(t)}</text><text class="y" x="${x+10}" y="${y+34}">${p.year}${s==='survey'?' · in Survey':s==='seed'?' · seed':''}</text></g>`}).join('');
+  return `<svg width="720" height="520" viewBox="0 0 720 520" aria-label="Citation map"><text class="colhead" x="30" y="36">SEEDS · LEVEL 0</text><text class="colhead" x="260" y="36">LEVEL 1</text><text class="colhead" x="490" y="36">LEVEL 2</text>${e}${nd}</svg>`;
+}
+
+function addChooser(up){
+  return `<div class="menu ${up?'up':''}" role="menu" aria-label="Add to shelf"><div class="mh">Add to</div>
+  <button role="menuitem" data-add="seed"><span class="ic">${ic('tree')}</span><span><b>Seed</b><small>Map its references and citations. The map rebuilds around ${seeds().length+1} seeds.</small></span></button>
+  <button role="menuitem" data-add="survey"><span class="ic">${ic('shelf')}</span><span><b>Survey</b><small>Keep it for your literature survey. The map stays as it is.</small></span></button>
+  <div class="mf">Downloads the PDF into your folder. You can switch shelves later.</div></div>`;
+}
+
+function inspector(){
+  const n=nodes.find(n=>n.id===selNode),p=info(n),s=shelfOf(n);
+  const parents=edges.filter(([,b])=>b===n.id).map(([a])=>info(nodes.find(x=>x.id===a)).title);
+  let action;
+  if(adding&&adding.node===n.id)action=`<div class="status"><span class="spin"></span>${adding.shelf==='seed'?'Adding PDF and rebuilding the map…':'Adding PDF to your Survey shelf…'}</div>`;
+  else if(s)action=`<button class="quiet" disabled>${ic('check')}In ${s==='seed'?'Seed':'Survey'}</button><button class="quiet" data-move="${n.lib}">${ic('move')}Move to ${s==='seed'?'Survey':'Seed'}</button>`;
+  else action=`<div class="addwrap"><button class="primary" id="addbtn" aria-haspopup="menu" aria-expanded="${menu==='inspector'}">${ic('plus')}Add<span class="caret">${ic('down')}</span></button>${menu==='inspector'?addChooser(true):''}</div><button class="quiet">Choose local PDF…</button>`;
+  const hint=s==='seed'?'In your folder and used as a seed.':s==='survey'?'In your folder on the Survey shelf. It appears here because a seed cites it, but it isn’t expanded.':p.pdf?'Adds the open-access PDF to your folder. You’ll choose Seed or Survey.':'No open PDF found. Add asks for a shelf, then a local PDF.';
+  return `<div class="inspector"><div class="lvl">Selected paper · level ${n.lvl}</div><h3>${esc(p.title)}</h3><div class="meta">${esc([p.authors,p.year,p.venue,p.doi].filter(Boolean).join('\n'))}</div><div class="abs">${esc(p.abs)}</div>${parents.length?`<div class="prov">Referenced by\n${esc(parents.join('\n'))}</div>`:''}<div class="btns">${n.lvl>0&&s!=='survey'?'<button class="quiet">Expand references</button>':''}<button class="quiet" data-preview>${s?'Preview in Reading':'Preview'}</button>${action}</div><div class="hint">${hint}</div></div>`;
+}
+
+function explore(){
+  const none=!seeds().length;
+  const body=none?`<div class="emptymap"><span class="ic">${ic('tree')}</span><h3>No seed papers yet</h3><p>Explore maps citations from Seed papers only. Survey papers are never mapped. Move the papers you want to start from to Seed with ⋯ → Move to Seed in the sidebar.</p></div>`:`<div class="canvas">${mapSvg()}</div>${inspector()}`;
+  return `<div class="main"><div class="crumb">Library / <b>Explore</b></div><div class="etool"><button class="primary" ${none?'disabled':''}>${ic('tree')}Build map</button><select aria-label="Depth"><option>Depth 2</option></select><label><input type="checkbox"> Show parents</label><div class="legend"><span><i class="sw seed"></i>Seed</span><span><i class="sw survey"></i>In Survey</span><span><i class="sw"></i>Not in folder</span></div></div><div class="esplit">${body}</div></div>`;
+}
+
+function previewDialog(){
+  const n=nodes.find(n=>n.id===selNode),p=info(n),s=shelfOf(n);
+  const busy=adding&&adding.node===n.id;
+  const act=busy?`<div class="status"><span class="spin"></span>Adding…</div>`:s?`<button class="quiet" disabled>${ic('check')}In ${s==='seed'?'Seed':'Survey'}</button>`:`<div class="addwrap"><button class="primary" id="addbtn" aria-haspopup="menu" aria-expanded="${menu==='dialog'}">${ic('plus')}Add<span class="caret">${ic('down')}</span></button>${menu==='dialog'?addChooser(true):''}</div>`;
+  return `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Preview ${esc(p.title)}"><div class="dt"><span>PDF</span><span class="on">Abstract and details</span></div><div class="db"><h3>${esc(p.title)}</h3><div class="meta">${esc([p.authors,p.year,p.venue,p.doi].filter(Boolean).join(' · '))}</div><p>${esc(p.abs)}</p></div><div class="df">${act}<span class="stat">${s?'Already in your folder.':'PDF preview · use Add to keep it in your library.'}</span><button class="quiet" data-close>Close</button></div></div></div>`;
+}
+
+function render(){
+  applyTheme();
+  const exploring=view!=='library';
+  if(exploring&&!visible().find(n=>n.id===selNode))selNode='n4';
+  app.innerHTML=`<div class="titlebar"><b>Papercraft</b><span>· Research papers</span></div><div class="work">${sidebar()}${exploring?explore():overview()}</div>${view==='preview'?previewDialog():''}`;
+  if(menu)app.querySelector('.menu [role=menuitem]')?.focus();
+  if(rowMenu)app.querySelector('.rowmenu button')?.focus();
+  lib.forEach(p=>delete p.flash);
+}
+function setView(v){view=v;menu=null;rowMenu=null;if(v==='preview'&&shelfOf(nodes.find(n=>n.id===selNode)))selNode='n4';drawControls();render()}
+function toast(msg,undo){clearTimeout(toastT);app.querySelector('.toast')?.remove();const el=document.createElement('div');el.className='toast';el.setAttribute('role','status');el.innerHTML=`<span>${esc(msg)}</span>${undo?'<button data-undo>Undo</button>':''}`;app.append(el);if(undo)el.querySelector('[data-undo]').onclick=()=>{undo();el.remove()};toastT=setTimeout(()=>el.remove(),5000);say(msg)}
+
+function move(id,to){const p=L(id),from=p.shelf;to=to||(from==='seed'?'survey':'seed');if(from===to)return;p.shelf=to;p.flash=true;delete p.isNew;open[to]=true;rowMenu=null;render();
+  toast(`Moved to ${to==='seed'?'Seed':'Survey'}: ${p.title}${to==='seed'?' · map will include it next build':from==='seed'?' · removed from the map':''}`,()=>{p.shelf=from;render()})}
+
+function add(shelf){
+  const n=nodes.find(n=>n.id===selNode);menu=null;adding={node:n.id,shelf};render();
+  setTimeout(()=>{const p=info(n),id='x'+n.id;lib.push({id,title:p.title,authors:p.authors,year:p.year,pages:14,shelf,abs:p.abs,flash:true});n.lib=id;open[shelf]=true;adding=null;if(view==='preview')view='explore',drawControls();render();
+    toast(shelf==='seed'?`Added seed: ${p.title} · map rebuilt around ${seeds().length} seeds`:`Added to Survey: ${p.title} · map unchanged`)},1100);
+}
+
+function drawControls(){
+  document.getElementById('views').innerHTML=[['library','Library'],['explore','Explore'],['preview','Preview dialog']].map(([k,l])=>`<button data-v="${k}" aria-pressed="${view===k}">${l}</button>`).join('');
+  document.getElementById('themes').innerHTML=Object.keys(THEMES).map(k=>`<button data-t="${k}" aria-pressed="${theme===k}">${k}</button>`).join('');
+}
+document.getElementById('views').onclick=e=>{const b=e.target.closest('[data-v]');if(b)setView(b.dataset.v)};
+document.getElementById('themes').onclick=e=>{const b=e.target.closest('[data-t]');if(b){theme=b.dataset.t;drawControls();render()}};
+
+app.addEventListener('click',e=>{
+  const t=e.target;
+  if(t.closest('[data-undo]'))return;
+  const b=t.closest('[data-toggle],[data-rowmenu],[data-move],[data-add],[data-set],[data-close],[data-preview],[data-folder],#addbtn,[data-node],[data-lib]');
+  if(!b){if(menu||rowMenu){menu=null;rowMenu=null;render()}return}
+  if(b.dataset.toggle){open[b.dataset.toggle]=!open[b.dataset.toggle];render();return}
+  if(b.dataset.rowmenu){e.stopPropagation();rowMenu=rowMenu===b.dataset.rowmenu?null:b.dataset.rowmenu;menu=null;render();return}
+  if(b.dataset.move){move(b.dataset.move);return}
+  if(b.dataset.add){add(b.dataset.add);return}
+  if('folder' in b.dataset){lib.forEach(p=>{p.shelf='survey';p.isNew=true});open.survey=true;menu=rowMenu=null;render();toast(`Opened Research papers · ${lib.length} PDFs added to Survey. Move the ones you want to map to Seed.`);return}
+  if(b.dataset.set){move(selLib,b.dataset.set);return}
+  if('close' in b.dataset){setView('explore');return}
+  if('preview' in b.dataset){if(!shelfOf(nodes.find(n=>n.id===selNode)))setView('preview');return}
+  if(b.id==='addbtn'){const m=view==='preview'?'dialog':'inspector';menu=menu===m?null:m;rowMenu=null;render();return}
+  if(b.dataset.node){selNode=b.dataset.node;menu=null;render();return}
+  if(b.dataset.lib){rowMenu=null;menu=null;if(view==='library'){selLib=b.dataset.lib}else{const n=visible().find(n=>n.lib===b.dataset.lib);if(n)selNode=n.id;else toast(L(b.dataset.lib).shelf==='seed'?'New seed · Build map to add it to the map.':'This Survey paper isn’t cited by your seeds, so it isn’t on the map.')}render()}
+});
+app.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&(menu||rowMenu)){const wasRow=rowMenu;menu=null;rowMenu=null;render();(wasRow?app.querySelector(`[data-rowmenu="${wasRow}"]`):app.querySelector('#addbtn'))?.focus();return}
+  if(['ArrowDown','ArrowUp'].includes(e.key)&&menu){const items=[...app.querySelectorAll('.menu [role=menuitem]')],i=items.indexOf(document.activeElement);e.preventDefault();items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();return}
+  if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-node],[data-lib]')){e.preventDefault();e.target.click()}
+});
+app.addEventListener('input',e=>{if(e.target.id==='q'){query=e.target.value;const pos=e.target.selectionStart;render();const q=app.querySelector('#q');q.focus();q.setSelectionRange(pos,pos)}});
+drawControls();render();
+</script>
+</body>
+</html>

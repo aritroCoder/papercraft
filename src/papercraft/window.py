@@ -74,6 +74,39 @@ def readable_size(size: int) -> str:
     return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{size / 1024:.0f} KB"
 
 
+SHELF_HEADER = Qt.ItemDataRole.UserRole + 3
+
+
+def shelf_groups(papers):
+    """Seed papers first, then Survey papers, each led by a non-selectable heading."""
+    for seed, name, hint in (
+        (True, "SEED PAPERS", "Explore maps the references and citations of these papers."),
+        (False, "SURVEY PAPERS", "Kept for your literature survey. Explore doesn’t map them."),
+    ):
+        group = [p for p in papers if p.seed == seed]
+        header = QListWidgetItem(f"{name}   {len(group):02d}")
+        header.setFlags(Qt.ItemFlag.NoItemFlags)
+        header.setData(SHELF_HEADER, True)
+        header.setToolTip(hint + " Right-click a paper to move it.")
+        yield header, group
+
+
+def paint_shelf_header(painter, option, index, theme):
+    painter.save()
+    font = QFont(option.font)
+    font.setPixelSize(10)
+    font.setWeight(QFont.Weight.DemiBold)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+    painter.setFont(font)
+    painter.setPen(QColor(theme.sidebar_muted or theme.muted))
+    painter.drawText(
+        option.rect.adjusted(6, 0, -6, -4),
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
+        index.data(Qt.ItemDataRole.DisplayRole),
+    )
+    painter.restore()
+
+
 class PaperDelegate(QStyledItemDelegate):
     def __init__(self, window):
         super().__init__(window)
@@ -116,6 +149,8 @@ class PaperDelegate(QStyledItemDelegate):
         return rects
 
     def sizeHint(self, option, index):
+        if index.data(SHELF_HEADER):
+            return QSize(240, 34)
         paper = index.data(Qt.ItemDataRole.UserRole)
         height = 80
         if paper and paper.tags:
@@ -124,6 +159,9 @@ class PaperDelegate(QStyledItemDelegate):
         return QSize(240, height)
 
     def paint(self, painter: QPainter, option, index):
+        if index.data(SHELF_HEADER):
+            paint_shelf_header(painter, option, index, self.window.theme)
+            return
         paper = index.data(Qt.ItemDataRole.UserRole)
         if not paper:
             return
@@ -201,33 +239,25 @@ class PaperDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class SeedDelegate(QStyledItemDelegate):
-    """Theme-aware checkbox rows with the same spacing as the reading library."""
+class ShelfDelegate(QStyledItemDelegate):
+    """Explore's Seed and Survey rows; selecting one finds the paper on the map."""
 
     def __init__(self, window):
         super().__init__(window)
         self.window = window
 
     def sizeHint(self, option, index):
-        return QSize(220, 88)
+        return QSize(220, 34 if index.data(SHELF_HEADER) else 88)
 
     def paint(self, painter, option, index):
         theme = self.window.theme
-        checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+        if index.data(SHELF_HEADER):
+            paint_shelf_header(painter, option, index, theme)
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not option.state & QStyle.StateFlag.State_Enabled:
             painter.setOpacity(0.5)
-        box = QRect(option.rect.x() + 5, option.rect.y() + 17, 14, 14)
-        painter.setBrush(QColor(theme.accent if checked else theme.sidebar))
-        painter.setPen(
-            QPen(QColor(theme.accent if checked else theme.sidebar_muted or theme.muted), 1)
-        )
-        painter.drawRoundedRect(box, 3, 3)
-        if checked:
-            painter.setPen(QPen(QColor("#ffffff"), 1.6))
-            painter.drawLine(box.x() + 3, box.y() + 7, box.x() + 6, box.y() + 10)
-            painter.drawLine(box.x() + 6, box.y() + 10, box.x() + 11, box.y() + 4)
         font = QFont(option.font)
         font.setPixelSize(12)
         painter.setFont(font)
@@ -241,7 +271,7 @@ class SeedDelegate(QStyledItemDelegate):
                 18,
                 18,
             )
-        title = option.rect.adjusted(29, 12, -30 if needs_doi else -9, -31)
+        title = option.rect.adjusted(9, 12, -30 if needs_doi else -9, -31)
         painter.save()
         painter.setClipRect(title)
         painter.drawText(
@@ -256,10 +286,10 @@ class SeedDelegate(QStyledItemDelegate):
             painter.setFont(font)
             painter.setPen(QColor(theme.sidebar_muted or theme.muted))
             painter.drawText(
-                option.rect.adjusted(29, 62, -9, -8),
+                option.rect.adjusted(9, 62, -9, -8),
                 "DOI match needs help"
                 if needs_doi
-                else f"{paper.pages} {'page' if paper.pages == 1 else 'pages'} · folder seed",
+                else f"{paper.pages} {'page' if paper.pages == 1 else 'pages'}",
             )
         if option.state & QStyle.StateFlag.State_HasFocus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -278,25 +308,18 @@ class SeedDelegate(QStyledItemDelegate):
             Qt.Key.Key_Space,
             Qt.Key.Key_Select,
         }
-        if (
-            clicked
-            and event.position().x() >= option.rect.right() - 28
-            and index.data(Qt.ItemDataRole.UserRole + 2)
-        ):
-            path = index.data(Qt.ItemDataRole.UserRole)
-            for paper in self.window.explore.graph.nodes.values():
-                if path in paper.local_paths:
-                    self.window.explore.select_paper(paper.id)
-                    break
-            return True
-        if clicked or keyed:
-            checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
-            return model.setData(
-                index,
-                Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked,
-                Qt.ItemDataRole.CheckStateRole,
+        if not (clicked or keyed):
+            return False
+        path = index.data(Qt.ItemDataRole.UserRole)
+        for paper in self.window.explore.graph.nodes.values():
+            if path in paper.local_paths:
+                self.window.explore.select_paper(paper.id)
+                break
+        else:
+            self.window.statusBar().showMessage(
+                "This paper isn’t on the map. Move it to Seed to explore its references.", 6000
             )
-        return False
+        return True
 
 
 class MainWindow(QMainWindow):
@@ -447,8 +470,6 @@ class MainWindow(QMainWindow):
         self.filter_summary = label("", muted=True, wrap=True)
         self.filter_summary.hide()
         side_papers.addWidget(self.filter_summary)
-        self.count_label = label("ALL PAPERS", "sectionLabel", muted=True)
-        side_papers.addWidget(self.count_label)
         self.paper_list = QListWidget()
         self.paper_list.setAccessibleName("Research papers")
         self.paper_list.setItemDelegate(PaperDelegate(self))
@@ -461,15 +482,20 @@ class MainWindow(QMainWindow):
         self.paper_list.currentItemChanged.connect(self.select_item)
         self.paper_list.itemActivated.connect(lambda _item: self.read_paper())
         side_papers.addWidget(self.paper_list, 1)
-        self.seed_list = QListWidget()
-        self.seed_list.setItemDelegate(SeedDelegate(self))
-        self.seed_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.seed_list.setUniformItemSizes(True)
-        self.seed_list.setAccessibleName("Folder seed papers. Check papers to include in Explore.")
-        self.seed_list.setWordWrap(True)
-        self.seed_list.itemChanged.connect(self.seeds_changed)
-        self.seed_list.hide()
-        side_papers.addWidget(self.seed_list, 1)
+        self.shelf_list = QListWidget()
+        self.shelf_list.setItemDelegate(ShelfDelegate(self))
+        self.shelf_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.shelf_list.setAccessibleName(
+            "Seed and Survey papers. Select a paper to find it on the map."
+        )
+        self.shelf_list.setWordWrap(True)
+        self.shelf_list.hide()
+        side_papers.addWidget(self.shelf_list, 1)
+        for papers in (self.paper_list, self.shelf_list):
+            papers.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            papers.customContextMenuRequested.connect(
+                lambda pos, papers=papers: self.shelf_menu(papers, pos)
+            )
         self.list_message = label("", muted=True, wrap=True)
         self.list_message.hide()
         side_papers.addWidget(self.list_message)
@@ -663,6 +689,9 @@ class MainWindow(QMainWindow):
         self.read_button = QPushButton("Read paper", objectName="primary")
         self.read_button.clicked.connect(self.read_paper)
         actions.addWidget(self.read_button)
+        self.shelf_button = QPushButton(objectName="quietButton")
+        self.shelf_button.clicked.connect(self.toggle_shelf)
+        actions.addWidget(self.shelf_button)
         self.reading_hint = label("", muted=True)
         actions.addWidget(self.reading_hint)
         actions.addStretch()
@@ -697,6 +726,7 @@ class MainWindow(QMainWindow):
         self.explore = ExplorePanel(self.library, self)
         self.explore.reading_requested.connect(self.preview_reference)
         self.explore.library_changed.connect(self.import_finished)
+        self.explore.shelf_requested.connect(self.set_shelf)
         self.explore.metadata_changed.connect(self.metadata_updated)
         self.explore.idle.connect(self.chat_idle)
         self.explore.busy_changed.connect(self.explore_busy)
@@ -732,17 +762,11 @@ class MainWindow(QMainWindow):
             self.chat_button,
         ):
             widget.setVisible(not exploring)
-        self.seed_list.setVisible(exploring)
+        self.shelf_list.setVisible(exploring)
         self.filter_summary.setVisible(not exploring and bool(self.filter_summary.text()))
         if exploring:
             self.filter_popup.hide()
         self.list_message.setVisible(not exploring and not self.paper_list.count())
-        filtered = self.only_saved.isChecked() or self.filter_popup.selected
-        self.count_label.setText(
-            f"SEED PAPERS   {len(self.explore.seeds):02d}"
-            if exploring
-            else (f"{'FILTERED' if filtered else 'ALL PAPERS'}   {self.paper_list.count():02d}")
-        )
         self.breadcrumb.setText(
             "Library / Explore"
             if exploring
@@ -756,23 +780,39 @@ class MainWindow(QMainWindow):
             self.explore.setProperty("shown", True)
             QTimer.singleShot(0, self.explore, self.explore.view.update_links)
 
-    def populate_seeds(self):
-        self.seed_list.blockSignals(True)
-        self.seed_list.clear()
-        for paper in self.all_papers:
-            item = QListWidgetItem(paper.title)
-            item.setData(Qt.ItemDataRole.UserRole, paper.path)
-            item.setData(Qt.ItemDataRole.UserRole + 1, paper)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(
-                Qt.CheckState.Checked
-                if paper.path in self.explore.seeds
-                else Qt.CheckState.Unchecked
-            )
-            item.setToolTip(paper.path)
-            self.seed_list.addItem(item)
-        self.seed_list.blockSignals(False)
+    def populate_shelves(self):
+        self.shelf_list.clear()
+        if not self.all_papers:
+            return
+        for header, papers in shelf_groups(self.all_papers):
+            self.shelf_list.addItem(header)
+            for paper in papers:
+                item = QListWidgetItem(paper.title)
+                item.setData(Qt.ItemDataRole.UserRole, paper.path)
+                item.setData(Qt.ItemDataRole.UserRole + 1, paper)
+                self.shelf_list.addItem(item)
         self.update_seed_warnings(self.explore.graph)
+
+    def shelf_menu(self, papers, pos):
+        item = papers.itemAt(pos)
+        paper = item and item.data(Qt.ItemDataRole.UserRole + 1)
+        if not paper:
+            return
+        menu = QMenu(papers)
+        move = menu.addAction("Move to Survey" if paper.seed else "Move to Seed")
+        if menu.exec(papers.viewport().mapToGlobal(pos)) is move:
+            self.set_shelf(paper.path, not paper.seed)
+
+    def set_shelf(self, path, seed):
+        if self.explore.job:
+            self.statusBar().showMessage("Finish or cancel Explore before moving papers.", 6000)
+            return
+        self.library.set_seed(self.root, path, seed)
+        self.reload_library()
+        self.update_overview()
+        self.explore.set_seeds({p.path for p in self.all_papers if p.seed})
+        title = next((p.title for p in self.all_papers if p.path == path), Path(path).name)
+        self.statusBar().showMessage(f"Moved to {'Seed' if seed else 'Survey'}: {title}", 8000)
 
     def update_seed_warnings(self, graph):
         unresolved = {
@@ -781,33 +821,24 @@ class MainWindow(QMainWindow):
             if paper.needs_doi
             for path in paper.local_paths
         }
-        self.seed_list.blockSignals(True)
-        for i in range(self.seed_list.count()):
-            item = self.seed_list.item(i)
+        for i in range(self.shelf_list.count()):
+            item = self.shelf_list.item(i)
             path = item.data(Qt.ItemDataRole.UserRole)
+            if path is None:
+                continue
             paper = unresolved.get(path)
             item.setData(Qt.ItemDataRole.UserRole + 2, paper is not None)
             item.setToolTip(
-                (paper.detail + "\nClick ! to select this paper.\n" if paper else "") + path
+                (paper.detail + "\nSelect this paper to link its DOI.\n" if paper else "") + path
             )
             item.setData(
                 Qt.ItemDataRole.AccessibleTextRole,
                 item.text() + (". DOI lookup needs help. " + paper.detail if paper else ""),
             )
-        self.seed_list.blockSignals(False)
-        self.seed_list.viewport().update()
-
-    def seeds_changed(self, _item):
-        paths = {
-            self.seed_list.item(i).data(Qt.ItemDataRole.UserRole)
-            for i in range(self.seed_list.count())
-            if self.seed_list.item(i).checkState() == Qt.CheckState.Checked
-        }
-        self.explore.set_seeds(paths)
-        self.count_label.setText(f"SEED PAPERS   {len(paths):02d}")
+        self.shelf_list.viewport().update()
 
     def explore_busy(self, busy):
-        self.seed_list.setEnabled(not busy and self.worker is None)
+        self.shelf_list.setEnabled(not busy and self.worker is None)
         self.folder_button.setEnabled(not busy and self.worker is None)
         self.open_action.setEnabled(not busy and self.worker is None)
         for control in (self.refresh_button, self.refresh_action, self.rebuild_action):
@@ -817,7 +848,8 @@ class MainWindow(QMainWindow):
         # Preserve the Reading selection and chat while the new PDF appears in the library.
         self.reload_library()
         self.explore.select_paper("local:" + path)
-        self.statusBar().showMessage(f"Added seed: {Path(path).name}", 8000)
+        shelf = "Seed" if path in self.explore.seeds else "Survey"
+        self.statusBar().showMessage(f"Added to {shelf}: {Path(path).name}", 8000)
 
     def preview_reference(self, path):
         paper = self.library.get(path)
@@ -985,15 +1017,7 @@ class MainWindow(QMainWindow):
             return
         # Keep the library selection in sync without replacing this conversation.
         self.paper_list.blockSignals(True)
-        target = next(
-            (
-                i
-                for i in range(self.paper_list.count())
-                if self.paper_list.item(i).data(Qt.ItemDataRole.UserRole).path == path
-            ),
-            -1,
-        )
-        self.paper_list.setCurrentRow(target)
+        self.paper_list.setCurrentRow(self.paper_row(path))
         self.paper_list.blockSignals(False)
         self.read_paper()
         self.reader.jump(page)
@@ -1119,7 +1143,7 @@ class MainWindow(QMainWindow):
         )
         self.sheet_layout.setSpacing(24 if name == "Still" else 18)
         self.paper_list.viewport().update()
-        self.seed_list.viewport().update()
+        self.shelf_list.viewport().update()
         self.chat.set_theme(self.theme)
         self.reader.set_theme(self.theme)
         self.explore.set_theme(self.theme)
@@ -1207,7 +1231,7 @@ class MainWindow(QMainWindow):
 
     def set_indexing(self, active: bool):
         self.explore.set_indexing(active)
-        self.seed_list.setEnabled(not active)
+        self.shelf_list.setEnabled(not active)
         for control in (
             self.folder_button,
             self.empty_choose,
@@ -1274,7 +1298,7 @@ class MainWindow(QMainWindow):
         self.load_notes()
         self.populate(preferred=path)
         self.explore.set_library(self.root, self.all_papers)
-        self.populate_seeds()
+        self.populate_shelves()
         if self.workspace_mode == "explore":
             self.set_workspace("explore")
         self.library_status.setText(f"{len(self.all_papers)} PDFs")
@@ -1308,29 +1332,34 @@ class MainWindow(QMainWindow):
         )
         self.paper_list.blockSignals(True)
         self.paper_list.clear()
-        target = None
-        for paper in rows:
-            item = QListWidgetItem(paper.title)
-            item.setData(Qt.ItemDataRole.UserRole, paper)
-            tag_names = ", ".join(t.name for t in paper.tags)
-            item.setToolTip(
-                f"{paper.title}\n{paper.authors}\n{paper.path}\n{paper.detail}\n{tag_names}"
-            )
-            item.setData(
-                Qt.ItemDataRole.AccessibleTextRole, f"{paper.title}. Tags: {tag_names or 'None'}"
-            )
-            self.paper_list.addItem(item)
-            if paper.path == path:
-                target = item
-        if target is None and rows and self.current is None:
-            target = self.paper_list.item(0)
+        target = first = None
+        for header, group in shelf_groups(rows) if rows else ():
+            self.paper_list.addItem(header)
+            for paper in group:
+                item = QListWidgetItem(paper.title)
+                item.setData(Qt.ItemDataRole.UserRole, paper)
+                item.setData(Qt.ItemDataRole.UserRole + 1, paper)
+                tag_names = ", ".join(t.name for t in paper.tags)
+                item.setToolTip(
+                    f"{paper.title}\n{paper.authors}\n{paper.path}\n{paper.detail}\n{tag_names}"
+                )
+                item.setData(
+                    Qt.ItemDataRole.AccessibleTextRole,
+                    f"{paper.title}. {'Seed' if paper.seed else 'Survey'} paper. "
+                    f"Tags: {tag_names or 'None'}",
+                )
+                self.paper_list.addItem(item)
+                first = first or item
+                if paper.path == path:
+                    target = item
+        if target is None and self.current is None:
+            target = first
         if target:
             self.paper_list.setCurrentItem(target)
         self.paper_list.blockSignals(False)
         self._populating = False
         active = len(self.filter_popup.selected) + int(self.only_saved.isChecked())
         self.filter_button.set_count(active)
-        self.count_label.setText(f"{'FILTERED' if active else 'ALL PAPERS'}   {len(rows):02d}")
         names = (["Saved only"] if self.only_saved.isChecked() else []) + [
             t.name for t in self.library.tags() if t.id in self.filter_popup.selected
         ]
@@ -1356,20 +1385,29 @@ class MainWindow(QMainWindow):
                 self.current = self.library.get(paper.path)
                 self.update_overview()
 
+    def toggle_shelf(self):
+        if self.current:
+            self.set_shelf(self.current.path, not self.is_seed(self.current.path))
+
+    def is_seed(self, path):
+        return any(p.seed for p in self.all_papers if p.path == path)
+
+    def paper_row(self, path):
+        for row in range(self.paper_list.count()):
+            paper = self.paper_list.item(row).data(Qt.ItemDataRole.UserRole)
+            if paper and paper.path == path:
+                return row
+        return -1
+
     def select_item(self, item, previous=None, preserve_chat=False):
-        if not item:
+        if not item or not item.data(Qt.ItemDataRole.UserRole):
             return False
         if not self.reader.close_document():
-            self.paper_list.blockSignals(True)
-            for index in range(self.paper_list.count()):
-                candidate = self.paper_list.item(index)
-                if (
-                    self.current
-                    and candidate.data(Qt.ItemDataRole.UserRole).path == self.current.path
-                ):
-                    self.paper_list.setCurrentItem(candidate)
-                    break
-            self.paper_list.blockSignals(False)
+            row = self.paper_row(self.current.path) if self.current else -1
+            if row >= 0:
+                self.paper_list.blockSignals(True)
+                self.paper_list.setCurrentRow(row)
+                self.paper_list.blockSignals(False)
             return False
         paper = item.data(Qt.ItemDataRole.UserRole)
         self.current = self.library.get(paper.path) or paper
@@ -1415,6 +1453,13 @@ class MainWindow(QMainWindow):
         self.update_tag_row()
         self.read_button.setEnabled(Path(p.path).is_file())
         self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
+        seed = self.is_seed(p.path)
+        self.shelf_button.setText("Move to Survey" if seed else "Move to Seed")
+        self.shelf_button.setToolTip(
+            "Seed paper · Explore maps its references and citations."
+            if seed
+            else "Survey paper · kept for your literature review. Explore doesn’t map it."
+        )
         self.reading_hint.setText(f"Continue on page {p.page + 1}" if p.page else "")
 
     def update_empty(self):

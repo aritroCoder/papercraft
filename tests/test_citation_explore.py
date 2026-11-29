@@ -59,6 +59,8 @@ def test_parent_controls_build_both_sides_and_restore_each_depth(
     make_pdf(folder / "first.pdf", "First seed")
     make_pdf(folder / "second.pdf", "Second seed")
     index_folder(library, folder)
+    for paper in library.papers(str(folder)):
+        library.set_seed(str(folder), paper.path, True)
     papers = library.papers(str(folder))
     records = {
         "W101": openalex_record("W101", "First seed", ["W103", "W104"], SEED),
@@ -207,6 +209,8 @@ def test_pdf_citations_render_offline_before_online_lookup_finishes(qtbot, libra
     folder = tmp_path / "paper"
     seed_pdf(folder)
     index_folder(library, folder)
+    for paper in library.papers(str(folder)):
+        library.set_seed(str(folder), paper.path, True)
     started, release = Event(), Event()
 
     def offline(request):
@@ -355,6 +359,8 @@ def test_large_pdf_bibliography_is_searchable_offline_and_restores_from_disk(
         pdf.showPage()
     pdf.save()
     index_folder(library, folder)
+    for paper in library.papers(str(folder)):
+        library.set_seed(str(folder), paper.path, True)
     papers = library.papers(str(folder))
 
     def offline(request):

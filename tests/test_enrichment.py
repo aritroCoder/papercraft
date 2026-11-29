@@ -282,6 +282,7 @@ def test_explore_updates_reading_even_after_a_cached_unsuccessful_lookup(
     path = make_pdf(root / "paper.pdf", title=TITLE, abstract=False)
     index_folder(library, root)
     library.upsert(str(root), replace(library.get(str(path)), authors=""))
+    library.set_seed(str(root), str(path), True)
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     settings.setValue("folder", str(root))
     window = MainWindow(library, settings, auto_index=False)

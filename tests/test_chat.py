@@ -57,10 +57,10 @@ def test_chat_send_quote_citation_and_history(qtbot, library, tmp_path, make_pdf
     assert not window.chat.composer.toPlainText()
     window.open_citation(0)
     assert window.stack.currentWidget() is window.reader
-    window.paper_list.setCurrentRow(1)
+    window.paper_list.setCurrentRow(3)
     assert window.chat.conversation == first
     assert len(window.chat_store.turns(first)) == 1
-    window.paper_list.setCurrentRow(0)
+    window.paper_list.setCurrentRow(2)
     assert len(window.chat_store.turns(first)) == 1
     for theme in THEMES:
         window.set_theme(theme)
@@ -142,13 +142,13 @@ def test_switch_papers_preserves_running_global_conversation(
     window.chat.composer.setPlainText("My first draft")
     window.chat.send()
     qtbot.waitUntil(started.is_set)
-    window.paper_list.setCurrentRow(1)
+    window.paper_list.setCurrentRow(3)
     release.set()
     qtbot.waitUntil(lambda: window.chat.job is None)
     assert len(window.chat_store.turns(first)) == 1
     assert window.chat_store.turns(first)[0]["answer"] == "Wrong paper answer"
     assert window.chat.conversation == first
-    window.paper_list.setCurrentRow(0)
+    window.paper_list.setCurrentRow(2)
     assert not window.chat.composer.toPlainText()
 
 
@@ -458,9 +458,9 @@ def test_composer_dropup_selection_and_persistence(qtbot, library, tmp_path, mak
     panel.composer.setPlainText("Keep my draft")
     window.set_theme("Still")
     assert len(panel.source_paths) == 2 and panel.composer.toPlainText() == "Keep my draft"
-    window.paper_list.setCurrentRow(1)
+    window.paper_list.setCurrentRow(3)
     assert len(panel.source_paths) == 2
-    window.paper_list.setCurrentRow(0)
+    window.paper_list.setCurrentRow(2)
     assert len(panel.source_paths) == 2
     panel.set_paper(None)
     assert len(panel.source_paths) == 2

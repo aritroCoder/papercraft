@@ -45,14 +45,15 @@ def test_background_index_selection_search_and_reader(qtbot, library, make_pdf, 
     window = create_window(qtbot, library, tmp_path)
     window.set_folder(root)
     qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
-    assert window.paper_list.count() == 2
+    # Rows 0 and 1 are the Seed and Survey headings; new folder papers start in Survey.
+    assert window.paper_list.count() == 2 + 2
     assert window.current.title == "A smaller language model"
     window.search.setText("Memory")
     # Both abstracts mention memory; title and abstract search are intentionally supported.
-    assert window.paper_list.count() == 2
+    assert window.paper_list.count() == 2 + 2
     window.search.setText("Memory and context")
-    assert window.paper_list.count() == 1
-    window.paper_list.setCurrentRow(0)
+    assert window.paper_list.count() == 1 + 2
+    window.paper_list.setCurrentRow(2)
     assert window.current.title == "Memory and context"
     assert "compact memory" in window.abstract_label.text()
     window.read_paper()
@@ -77,8 +78,8 @@ def test_bookmarks_and_theme_survive_restart(qtbot, library, make_pdf, tmp_path)
     make_pdf(root / "two.pdf", title="Another paper for selection")
     index_folder(library, root)
     window = create_window(qtbot, library, tmp_path, root)
-    window.paper_list.setCurrentRow(1)
-    window.paper_list.setCurrentRow(0)
+    window.paper_list.setCurrentRow(3)
+    window.paper_list.setCurrentRow(2)
     assert window.current.path == str(path)
     window.bookmark_button.click()
     assert library.get(str(path)).bookmarked
@@ -89,7 +90,7 @@ def test_bookmarks_and_theme_survive_restart(qtbot, library, make_pdf, tmp_path)
     assert reopened.theme.name == "Moss"
     assert reopened.current.path == str(path)
     reopened.only_saved.setChecked(True)
-    assert reopened.paper_list.count() == 1
+    assert reopened.paper_list.count() == 1 + 2
     reopened.read_paper()
     assert reopened.reader.page.value() == 3
 

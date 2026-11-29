@@ -185,9 +185,11 @@ def test_preview_reads_cached_pdf_with_navigation_search_and_no_edits(
     dialog.reader.set_zoom("125%")
     assert dialog.reader.view.zoomFactor() == 1.25
     result = []
-    dialog.add_requested.connect(result.append)
-    dialog.add.click()
-    assert result == [str(source)]
+    dialog.add_requested.connect(lambda *args: result.append(args))
+    survey = dialog.add.menu().actions()[1]
+    assert survey.text().startswith("Survey")
+    survey.trigger()
+    assert result == [(str(source), False)]
     assert not dialog.isVisible()
     assert dialog.reader.path == ""
     assert not library.papers(str(tmp_path))
@@ -229,7 +231,7 @@ def test_preview_local_file_fallback_and_close_cancel_background_work(
     qtbot.waitUntil(lambda: other.job is None and not other.isVisible())
 
 
-def test_add_seed_accepts_preview_file_without_another_picker(
+def test_add_paper_accepts_preview_file_without_another_picker(
     qtbot, library, make_pdf, tmp_path, monkeypatch
 ):
     from papercraft.explore import ExplorePanel
@@ -249,12 +251,18 @@ def test_add_seed_accepts_preview_file_without_another_picker(
     monkeypatch.setattr(panel, "build_map", lambda **kwargs: None)
     added = []
     panel.library_changed.connect(added.append)
-    panel.add_seed(identity=item.id, source=source)
+    panel.add_paper(identity=item.id, source=source, seed=False)
     qtbot.waitUntil(lambda: panel.job is None, timeout=10000)
     assert len(added) == 1
     assert Path(added[0]).is_relative_to(folder)
     assert source.is_file()
-    assert len(library.papers(str(folder))) == 2
+    papers = {p.path: p for p in library.papers(str(folder))}
+    assert len(papers) == 2
+    assert not papers[added[0]].seed
+    assert "Survey" in panel.status
+    assert panel.graph.nodes[item.id].local_paths == (added[0],)
+    assert panel.view.nodes[item.id].paper.local_paths == (added[0],)
+    assert panel.add_button.text() == "Move to Seed"
 
 
 def test_closing_preview_before_start_does_not_launch_download(qtbot, library):

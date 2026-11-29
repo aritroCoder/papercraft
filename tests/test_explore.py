@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from papercraft.annotations import Annotation
 from papercraft.indexing import index_folder
-from papercraft.references import Cancelled, ReferenceGraph, ReferencePaper
+from papercraft.references import Cancelled, ReferenceGraph, ReferencePaper, ReferenceStore
 from papercraft.themes import THEMES
 from papercraft.window import MainWindow
 
@@ -15,6 +15,8 @@ def make_window(qtbot, library, tmp_path, make_pdf):
     make_pdf(folder / "a.pdf", title="A paper about agent trust")
     make_pdf(folder / "b.pdf", title="B paper about agent trust")
     index_folder(library, folder)
+    for paper in library.papers(str(folder)):
+        library.set_seed(str(folder), paper.path, True)
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     settings.setValue("folder", str(folder))
     window = MainWindow(library, settings, auto_index=False)
@@ -44,6 +46,60 @@ def fake_graph(window):
     )
 
 
+def test_new_folder_papers_start_in_survey_and_only_seeds_are_mapped(
+    qtbot, library, tmp_path, make_pdf
+):
+    from papercraft.explore import ExplorePanel
+
+    folder = tmp_path / "papers"
+    make_pdf(folder / "a.pdf", title="A paper about agent trust")
+    make_pdf(folder / "b.pdf", title="B paper about agent trust")
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(library, settings, auto_index=False)
+    qtbot.addWidget(window)
+    window.show()
+    window.set_folder(folder)
+    qtbot.waitUntil(lambda: window.worker is None, timeout=10000)
+    headings = [window.paper_list.item(i).text() for i in (0, 1)]
+    assert headings == ["SEED PAPERS   00", "SURVEY PAPERS   02"]
+    assert not window.explore.seeds
+    assert not window.explore.build_button.isEnabled()
+    assert window.shelf_button.text() == "Move to Seed"
+    window.shelf_button.click()
+    path = window.current.path
+    assert window.explore.seeds == {path}
+    assert window.explore.build_button.isEnabled()
+    assert window.paper_list.item(0).text() == "SEED PAPERS   01"
+    assert window.paper_list.item(1).data(Qt.ItemDataRole.UserRole).path == path
+    assert window.shelf_button.text() == "Move to Survey"
+    reopened = ExplorePanel(library)
+    qtbot.addWidget(reopened)
+    reopened.set_library(window.root, library.papers(window.root))
+    assert reopened.seeds == {path}
+
+
+def test_existing_seeds_migrate_from_each_folders_latest_saved_map(library, tmp_path, make_pdf):
+    from papercraft.library import Library
+
+    folder = tmp_path / "papers"
+    for name in "abc":
+        make_pdf(folder / f"{name}.pdf", title=f"{name.upper()} paper")
+    index_folder(library, folder)
+    root = str(folder)
+    a, b, c = (str(folder / f"{name}.pdf") for name in "abc")
+    node = ReferencePaper("a", "Agent identity", local_paths=(a,))
+    graph = ReferenceGraph(nodes={"a": node}, levels={"a": 0}, depth=1, complete=True)
+    maps = ReferenceStore(library).maps
+    papers = library.papers(root)
+    maps.save(root, {a}, papers, graph)
+    maps.save(root, {b, c}, papers, graph)
+    with library.connect() as db:
+        db.execute("UPDATE reference_maps SET used=json_array_length(payload, '$.seeds')")
+        db.execute("ALTER TABLE library_files DROP COLUMN seed")
+    migrated = Library(library.path)
+    assert {p.path for p in migrated.papers(root) if p.seed} == {b, c}
+
+
 def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tmp_path, make_pdf):
     window = make_window(qtbot, library, tmp_path, make_pdf)
     window.read_paper()
@@ -59,7 +115,7 @@ def test_reading_explore_switch_preserves_reader_chat_and_map(qtbot, library, tm
         level: column.scroll.verticalScrollBar().value()
         for level, column in window.explore.view.columns.items()
     }
-    assert window.seed_list.isVisible()
+    assert window.shelf_list.isVisible()
     assert not window.paper_list.isVisible()
     assert not window.chat_button.isVisible()
     window.set_workspace("reading")
@@ -128,8 +184,10 @@ def test_native_graph_all_themes_search_and_seed_selection(qtbot, library, tmp_p
     assert window.explore.add_button.isEnabled()
     window.explore.search.setText("not found")
     assert not any(card.match for card in window.explore.view.nodes.values())
-    for i in range(window.seed_list.count()):
-        window.seed_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+    for paper in window.all_papers:
+        window.set_shelf(paper.path, False)
+    assert not window.explore.seeds
+    assert not any(p.seed for p in library.papers(window.root))
     assert not window.explore.build_button.isEnabled()
     assert not window.explore.graph.nodes
     assert not window.explore.preview_button.isEnabled()
@@ -140,7 +198,8 @@ def test_local_preview_returns_to_existing_reading_workspace(qtbot, library, tmp
     window.set_workspace("explore")
     window.explore.show_graph(fake_graph(window))
     window.explore.select_paper("b")
-    assert not window.explore.add_button.isEnabled()
+    assert window.explore.add_button.text() == "Move to Survey"
+    assert window.explore.add_button.menu() is None
     window.explore.preview_button.click()
     assert window.workspace_mode == "reading"
     assert window.current.path.endswith("b.pdf")
@@ -174,7 +233,9 @@ def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
             pass
 
     window.explore.client_factory = LocalClient
-    window.explore.add_button.click()
+    seed_action = window.explore.add_button.menu().actions()[0]
+    assert seed_action.text().startswith("Seed")
+    seed_action.trigger()
     qtbot.waitUntil(lambda: len(window.all_papers) == 3, timeout=10000)
     qtbot.waitUntil(
         lambda: (
@@ -188,9 +249,10 @@ def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
     assert len(list(Path(window.root).glob("*.pdf"))) == 3
     assert source.is_file()
     assert window.explore.graph.levels["doi:10.1234/shared"] == 0
-    assert window.seed_list.count() == 3
+    assert all(p.seed for p in window.all_papers)
+    assert window.shelf_list.count() == 3 + 2  # Papers plus the Seed and Survey headings.
     window.explore.select_paper("doi:10.1234/shared")
-    assert not window.explore.add_button.isEnabled()
+    assert window.explore.add_button.text() == "Move to Survey"
     window.explore.preview_button.click()
     assert window.workspace_mode == "reading"
     assert window.current.title == "A shared foundation"
@@ -219,7 +281,7 @@ def test_close_cancels_background_work_and_folder_changes_are_guarded(
     window.set_workspace("explore")
     window.explore.build_button.click()
     assert window.explore.job is not None
-    assert not window.seed_list.isEnabled()
+    assert not window.shelf_list.isEnabled()
     old_root = window.root
     other = tmp_path / "other"
     other.mkdir()
@@ -245,7 +307,7 @@ def test_folder_switch_clears_reference_graph_and_import_controls(
     assert not window.explore.add_button.isEnabled()
 
 
-def test_escape_in_explore_preserves_open_reader_and_seed_row_toggles(
+def test_escape_in_explore_preserves_open_reader_and_seed_row_selects_map_paper(
     qtbot,
     library,
     tmp_path,
@@ -259,11 +321,13 @@ def test_escape_in_explore_preserves_open_reader_and_seed_row_toggles(
     assert window.explore.search.text() == ""
     assert window.stack.currentWidget() is window.reader
     assert window.breadcrumb.text() == "Library / Explore"
-    item = window.seed_list.item(0)
-    rect = window.seed_list.visualItemRect(item)
-    qtbot.mouseClick(window.seed_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    assert item.checkState() == Qt.CheckState.Unchecked
-    assert item.data(Qt.ItemDataRole.UserRole) not in window.explore.seeds
+    assert window.shelf_list.item(0).text().startswith("SEED PAPERS")
+    item = window.shelf_list.item(1)
+    seeds = set(window.explore.seeds)
+    rect = window.shelf_list.visualItemRect(item)
+    qtbot.mouseClick(window.shelf_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    assert window.explore.selected == "local:" + item.data(Qt.ItemDataRole.UserRole)
+    assert window.explore.seeds == seeds
 
 
 def test_reading_filters_do_not_hide_seeds_or_block_preview(
@@ -278,9 +342,9 @@ def test_reading_filters_do_not_hide_seeds_or_block_preview(
     window.reload_library()
     window.filter_popup.set_tags(library.tags(), {tag.id})
     window.populate()
-    assert window.paper_list.count() == 1
+    assert window.paper_list.count() == 1 + 2  # The filtered paper plus both headings.
     window.set_workspace("explore")
-    assert window.seed_list.count() == 2
+    assert window.shelf_list.count() == 2 + 2
     assert not window.filter_button.isVisible()
     assert not window.filter_summary.isVisible()
     assert not window.tag_button.isVisible()
@@ -307,38 +371,37 @@ def test_doi_warning_only_after_failed_lookup_and_badge_selects_without_toggling
     panel.show_graph(graph)
     panel.select_paper("a")
     assert not panel.doi_button.isVisible()
-    assert not window.seed_list.item(0).data(Qt.ItemDataRole.UserRole + 2)
+    assert not window.shelf_list.item(1).data(Qt.ItemDataRole.UserRole + 2)
     graph.nodes["a"] = replace(
         graph.nodes["a"], needs_doi=True, detail="Automatic DOI lookup found no unique match."
     )
     graph.nodes["b"] = replace(graph.nodes["b"], doi="10.1234/b")
     panel.show_graph(graph)
-    item = window.seed_list.item(0)
+    item = window.shelf_list.item(1)
     for theme in THEMES:
         window.set_theme(theme)
         assert item.data(Qt.ItemDataRole.UserRole + 2)
-        assert "Click !" in item.toolTip()
+        assert "link its DOI" in item.toolTip()
         assert "needs help" in item.data(Qt.ItemDataRole.AccessibleTextRole)
         assert panel.view.nodes["a"].paper.needs_doi
         panel.select_paper("b")
         assert panel.doi_button.text() == "Change DOI…"
         seeds = set(panel.seeds)
-        rect = window.seed_list.visualItemRect(item)
+        rect = window.shelf_list.visualItemRect(item)
         qtbot.mouseClick(
-            window.seed_list.viewport(),
+            window.shelf_list.viewport(),
             Qt.MouseButton.LeftButton,
             pos=QPoint(rect.right() - 14, rect.top() + 22),
         )
         assert panel.selected == "a"
         assert panel.graph is graph
         assert panel.seeds == seeds
-        assert item.checkState() == Qt.CheckState.Checked
         assert panel.doi_button.isVisible()
         assert panel.doi_button.text() == "Link DOI…"
     graph.nodes["a"] = replace(graph.nodes["a"], needs_doi=False, doi="10.1234/a")
     panel.show_graph(graph)
     assert not item.data(Qt.ItemDataRole.UserRole + 2)
-    assert "Click !" not in item.toolTip()
+    assert "link its DOI" not in item.toolTip()
 
 
 def test_manual_reference_link_rebuilds_and_clears_warning(

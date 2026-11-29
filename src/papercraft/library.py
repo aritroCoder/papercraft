@@ -32,6 +32,8 @@ class Paper:
     page: int = 0
     tags: tuple[Tag, ...] = ()
     doi: str = ""
+    # Shelf within the folder: seeds are mapped in Explore, others are kept for a survey.
+    seed: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class Library:
                 CREATE TABLE IF NOT EXISTS library_files (
                     root TEXT NOT NULL,
                     path TEXT NOT NULL REFERENCES papers(path),
+                    seed INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (root, path)
                 );
                 CREATE TABLE IF NOT EXISTS paper_text (
@@ -112,7 +115,18 @@ class Library:
             """)
             if "doi" not in {row[1] for row in db.execute("PRAGMA table_info(papers)")}:
                 db.execute("ALTER TABLE papers ADD COLUMN doi TEXT NOT NULL DEFAULT ''")
-            db.execute("PRAGMA user_version=3")
+            if "seed" not in {row[1] for row in db.execute("PRAGMA table_info(library_files)")}:
+                db.execute("ALTER TABLE library_files ADD COLUMN seed INTEGER NOT NULL DEFAULT 0")
+                # Seeds used to live only in saved maps; keep each folder's latest selection.
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_maps'").fetchone():
+                    db.execute("""
+                        UPDATE library_files SET seed=1 WHERE path IN (
+                            SELECT s.value FROM reference_maps m, json_each(m.payload,'$.seeds') s
+                            WHERE m.rowid=(SELECT rowid FROM reference_maps
+                                WHERE root=library_files.root AND json_valid(payload)
+                                ORDER BY used DESC LIMIT 1))
+                    """)
+            db.execute("PRAGMA user_version=4")
 
     @contextmanager
     def connect(self):
@@ -143,7 +157,7 @@ class Library:
         with self.connect() as db:
             rows = db.execute(
                 """
-                SELECT p.* FROM papers p JOIN library_files f ON p.path=f.path
+                SELECT p.*, f.seed FROM papers p JOIN library_files f ON p.path=f.path
                 WHERE f.root=? ORDER BY p.title COLLATE NOCASE, p.path
             """,
                 (root,),
@@ -160,7 +174,13 @@ class Library:
             assignments.setdefault(item["path"], []).append(
                 Tag(item["id"], item["name"], item["color"])
             )
-        return [Paper(**dict(row), tags=tuple(assignments.get(row["path"], ()))) for row in rows]
+        return [
+            Paper(
+                **{**dict(row), "seed": bool(row["seed"])},
+                tags=tuple(assignments.get(row["path"], ())),
+            )
+            for row in rows
+        ]
 
     def tags(self) -> list[Tag]:
         with self.connect() as db:
@@ -246,7 +266,9 @@ class Library:
                     paper.doi,
                 ),
             )
-            db.execute("INSERT OR IGNORE INTO library_files VALUES (?,?)", (root, paper.path))
+            db.execute(
+                "INSERT OR IGNORE INTO library_files(root,path) VALUES (?,?)", (root, paper.path)
+            )
             db.execute("DELETE FROM metadata_checks WHERE path=?", (paper.path,))
 
     def metadata_due(self, path: str, stamp: str) -> bool:
@@ -283,7 +305,13 @@ class Library:
 
     def attach(self, root: str, path: str):
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO library_files VALUES (?,?)", (root, path))
+            db.execute("INSERT OR IGNORE INTO library_files(root,path) VALUES (?,?)", (root, path))
+
+    def set_seed(self, root: str, path: str, seed: bool, *, connection=None):
+        with self.connect() if connection is None else nullcontext(connection) as db:
+            db.execute(
+                "UPDATE library_files SET seed=? WHERE root=? AND path=?", (int(seed), root, path)
+            )
 
     def reconcile(self, root: str, seen: set[str]):
         """Remove stale folder membership, keeping notes if a file returns later."""

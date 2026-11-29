@@ -92,13 +92,14 @@ def copy_pdf(source, target, cancel):
         target.write(chunk)
 
 
-def import_seed(
+def import_paper(
     work: ReferencePaper,
     folder: Path,
     store: ReferenceStore,
     cancel: Event,
     source: Path | None = None,
     client=None,
+    seed: bool = False,
 ):
     """Return an indexed local paper. A failed import leaves no partial PDF behind."""
     folder = folder.resolve(strict=True)
@@ -106,6 +107,7 @@ def import_seed(
         raise DiscoveryError("The papers folder is unavailable.")
     for paper in store.library.papers(str(folder)):
         if work.doi and store.linked_doi(paper) == work.doi and Path(paper.path).is_file():
+            store.library.set_seed(str(folder), paper.path, seed)
             return paper
     check_cancel(cancel)
     handle, temp_name = tempfile.mkstemp(prefix=".papercraft-", suffix=".part", dir=folder)
@@ -155,7 +157,7 @@ def import_seed(
         if paper.status in {"error", "locked"} or not paper.pages:
             raise DiscoveryError("The imported PDF could not be indexed.")
         # Keep the PDF's real metadata; DOI identity is stored separately from reader state.
-        store.register_import(str(folder), paper, work.doi)
+        store.register_import(str(folder), paper, work.doi, seed)
         registered = True
         return store.library.get(paper.path) or paper
     except Exception:

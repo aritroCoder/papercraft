@@ -229,7 +229,7 @@ def test_switch_or_close_cancels_ocr(
         task = window.chat.text_preparation.current
         window.chat.composer.setPlainText("Keep my draft")
         if action == "switch":
-            window.paper_list.setCurrentRow(1)
+            window.paper_list.setCurrentRow(3)
         else:
             window.chat.send()
             window.close()

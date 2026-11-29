@@ -182,9 +182,10 @@ class ReferenceStore:
                 (key, json.dumps(payload), time.time()),
             )
 
-    def register_import(self, root: str, paper: Paper, doi: str):
+    def register_import(self, root: str, paper: Paper, doi: str, seed: bool = False):
         with self.library.connect() as db:
             self.library.upsert(root, paper, connection=db)
+            self.library.set_seed(root, paper.path, seed, connection=db)
             if doi:
                 self.link(paper, doi, connection=db)
 

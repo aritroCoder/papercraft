@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QTabWidget,
@@ -47,8 +48,17 @@ class PreviewTask(QRunnable):
             self.signals.finished.emit(None, "The PDF could not be loaded. Choose a local copy.")
 
 
+def shelf_menu(button, choose):
+    """Ask whether an added paper becomes a Seed or a Survey paper."""
+    menu = QMenu(button)
+    menu.addAction("Seed — map its references and citations", lambda: choose(True))
+    menu.addAction("Survey — keep it for your literature review", lambda: choose(False))
+    button.setMenu(menu)
+    return menu
+
+
 class PaperPreview(QDialog):
-    add_requested = Signal(str)
+    add_requested = Signal(str, bool)
 
     def __init__(self, paper, store, theme, parent=None, *, loader=None, can_add=True):
         super().__init__(parent)
@@ -128,9 +138,9 @@ class PaperPreview(QDialog):
         self.tabs.addTab(scroll, "Abstract and details")
         layout.addWidget(self.tabs, 1)
         row = QHBoxLayout()
-        self.add = QPushButton("Add as seed", objectName="primary")
+        self.add = QPushButton("Add", objectName="primary")
         self.add.setEnabled(can_add)
-        self.add.clicked.connect(self.add_seed)
+        shelf_menu(self.add, self.add_paper)
         row.addWidget(self.add)
         row.addStretch()
         close = QPushButton("Close")
@@ -179,7 +189,7 @@ class PaperPreview(QDialog):
     def open_pdf(self, path):
         if self.reader.open(str(path)):
             self.path = str(path)
-            self.status.setText("PDF preview · use Add as seed to keep it in your library.")
+            self.status.setText("PDF preview · use Add to keep it in your library.")
             self.reader.show()
             self.tabs.setCurrentIndex(0)
             self.retry.hide()
@@ -204,13 +214,13 @@ class PaperPreview(QDialog):
         if url.scheme() in {"https", "http"} and url.host():
             QDesktopServices.openUrl(url)
 
-    def add_seed(self):
+    def add_paper(self, seed):
         if self.job:
             return
         path = self.path
         self.reader.close_document(force=True)
         self.accept()
-        self.add_requested.emit(path)
+        self.add_requested.emit(path, seed)
 
     def reject(self):
         if self.job:

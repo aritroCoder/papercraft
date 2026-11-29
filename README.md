@@ -22,7 +22,9 @@ references; they are not part of the application or installers.
 - Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
 - **Reading / Explore** workspace switch, preserving the open PDF and chat draft.
 - **Shared roots** reference graph with 1–4 levels, shared-paper deduplication, and paper previews.
-- **Add as seed** imports a reference PDF into the folder and indexes it for reading and chat.
+- **Seed and Survey** headings in the library: Explore maps only Seed papers; Survey papers are
+  kept for a literature review. New PDFs start in Survey.
+- **Add** imports a reference PDF into the folder as a Seed or Survey paper.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
 - PDF pen, text/freehand highlighter, whole-mark eraser, undo/redo, PDF saving, and recovery drafts.
@@ -39,7 +41,7 @@ references; they are not part of the application or installers.
 Your PDFs stay where they are. Indexing and reading work offline. Saving
 annotations explicitly updates the PDF; **Save a copy…** leaves the original
 unchanged. PDFs are not uploaded by the reader. Explore only adds a PDF when you
-choose **Add as seed**. **Sending a question shares selected-paper metadata,
+choose **Add**. **Sending a question shares selected-paper metadata,
 your question, any attached passage, and recent conversation with your Bedrock model.
 Paper text is sent only when the model calls reading tools.**
 It stores its index, notes, bookmarks, chat history, connection preferences, and
@@ -155,9 +157,15 @@ unsent question. Explore uses the **Shared roots** layout: folder papers are
 level 0, direct references level 1, their references level 2, and so on through
 level 4. A referenced paper appears once with multiple incoming links; cycles
 are drawn without recursively duplicating nodes. Depth is the shortest citation
-distance from any selected seed.
+distance from any seed.
 
-1. Check the folder papers you want to use as seeds in the sidebar.
+1. The library sidebar groups folder papers under **Seed papers** and **Survey papers**.
+   Explore maps only Seed papers; Survey papers are kept for your literature review and
+   are never expanded on their own. PDFs found in a folder start in Survey. Move a paper
+   with its right-click menu, the **Move to Seed/Survey** button on its overview, or the
+   same button in Explore's paper details. Moves take effect immediately. When upgrading,
+   each folder keeps the seeds of its most recently used saved map. In Explore, select a
+   sidebar paper to find it on the map.
 2. Choose the reference depth and click **Build map**. The map is saved for this
    folder, seed selection, and depth. Reopening the folder restores its last saved
    map without network requests or OCR. Changing depth or seeds restores a matching
@@ -197,16 +205,16 @@ distance from any selected seed.
 4. **Preview** opens a discovered paper in a native PDF reader with page navigation,
    zoom, and text search, alongside an **Abstract and details** tab. It tries available
    PDF sources and caches validated downloads outside the library folder, so
-   previewing does not add a seed. If a readable online copy cannot be found, use
+   previewing does not add the paper to your library. If a readable online copy cannot be found, use
    **Choose local PDF…** or **Open paper page**. Downloads can be cancelled.
-   **Add as seed** can copy the previewed PDF into your folder when you want to keep
-   it. For local papers, **Preview in Reading** opens the full PDF directly.
-5. **Add as seed** downloads a PDF when Crossref supplies a PDF link and an
+   **Add** can copy the previewed PDF into your folder as a Seed or Survey paper when
+   you want to keep it. For local papers, **Preview in Reading** opens the full PDF directly.
+5. **Add** asks whether the paper is a Seed or a Survey paper, then downloads a PDF when Crossref supplies a PDF link and an
    explicit Creative Commons license. Otherwise it opens a local PDF picker.
    **Choose local PDF…** remains available when a download source exists but
    cannot be used. The PDF is validated, copied into the active folder without
-   overwriting files, indexed, and included as a level-0 seed. The map then
-   rebuilds around the expanded seed set. Imports are limited to 64 MB; encrypted
+   overwriting files, and indexed. A new Seed paper becomes level 0 and the map
+   rebuilds around the expanded seed set; a new Survey paper leaves the map unchanged. Imports are limited to 64 MB; encrypted
    or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
    bookmarks, reading pages, and source files are preserved.
 
@@ -298,7 +306,7 @@ failed discovery retains its partial map; failed imports remove partial files.
 
 A yellow **!** appears on a paper only when automatic matching finishes without
 a unique paper identity. It appears on the map, in the paper selector, and beside
-unmatched folder seeds. Select the paper (or click its sidebar **!**) and use **Link DOI…**
+unmatched folder papers. Select the paper (or its sidebar row) and use **Link DOI…**
 for manual linking as a last resort. Links are saved for future builds. Resolved
 folder papers offer **Change DOI…** for corrections. Papers still awaiting lookup,
 network errors, and papers with no deposited references do not get this warning.

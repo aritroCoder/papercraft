@@ -1,5 +1,23 @@
 # Papercraft design previews
 
+## Seed and Survey shelves
+
+[seed-and-survey.html](seed-and-survey.html) splits the library into two shelves.
+**Seed** papers are the ones Explore maps references and citations from.
+**Survey** papers are kept in the folder for a literature review and never
+change the map. Every library paper sits on exactly one shelf. Explore only
+maps Seed papers; the old per-paper seed checkboxes are gone. PDFs found when a
+folder is opened, or added to it outside the app, start in Survey and are marked
+"new in folder" until moved. With no seeds, Explore shows an empty state.
+
+Switch between **Library**, **Explore**, and **Preview dialog**, in all five themes.
+In Explore and the preview dialog, **Add as seed** becomes **Add**, which asks
+whether the paper goes to Seed or Survey. Move papers between shelves from a
+sidebar row's **⋯** menu or the shelf switch on the paper overview. Moves happen
+immediately with no confirmation; the notice offers Undo. Survey papers that a seed cites still appear on the map
+with a dashed outline, but they are not expanded. Downloads, indexing, and map
+rebuilds are simulated.
+
 ## Global conversations and rich follow-ups
 
 [global-chats.html](global-chats.html) is an interactive proposal with five states:
