@@ -23,6 +23,8 @@ from papercraft.references import (
 RESEARCH_QUERY_LIMIT = 500
 RESEARCH_RESULT_LIMIT = 10
 PAPER_LIST_LIMIT = 50
+SEARCH_LIMIT = 8
+SEARCH_LIMIT_MAX = 50
 
 
 def paper_id(path):
@@ -60,7 +62,8 @@ TOOLS = [
     ),
     spec(
         "search_papers",
-        "Find all matching PDF pages in the specified local library or selected papers. "
+        "Find the best-matching PDF pages in the specified local library or selected papers. "
+        f"Returns the top {SEARCH_LIMIT} pages by default; set limit for more or fewer. "
         "Use list_papers to discover IDs; read_paper to inspect surrounding evidence.",
         {
             "paper_ids": {
@@ -69,6 +72,7 @@ TOOLS = [
                 "minItems": 1,
             },
             "query": {"type": "string", "minLength": 1},
+            "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX},
         },
         ("paper_ids", "query"),
     ),
@@ -310,7 +314,7 @@ class PaperTools:
             raise ChatError("Tool arguments must be an object.")
         allowed = {
             "list_papers": {"offset", "query", "scope"},
-            "search_papers": {"paper_ids", "query"},
+            "search_papers": {"paper_ids", "query", "limit"},
             "read_paper": {"paper_id", "page", "offset"},
             "search_research": {"query", "limit"},
         }
@@ -363,6 +367,9 @@ class PaperTools:
             self.resolve(identifier)
         if not isinstance(query, str) or not query.strip():
             raise ChatError("Provide a nonempty search query.")
+        limit = self.integer(args, "limit", SEARCH_LIMIT, minimum=1)
+        if limit > SEARCH_LIMIT_MAX:
+            raise ChatError(f"Request at most {SEARCH_LIMIT_MAX} search results.")
         terms = set(re.findall(r"\w+", query.casefold()))
         hits, errors = [], []
         for identifier in dict.fromkeys(ids):
@@ -381,8 +388,9 @@ class PaperTools:
         return {
             "matches": [
                 {"paper_id": identifier, "page": page, "offset": offset, "text": excerpt}
-                for _, identifier, page, offset, excerpt in hits
+                for _, identifier, page, offset, excerpt in hits[:limit]
             ],
+            "total_matches": len(hits),
             "errors": errors,
             "hint": "Read pages for surrounding context. "
             "No matches is not evidence of absence; try different search terms.",
@@ -525,7 +533,7 @@ def paper_reply(connection, secrets, body, tools):
                     "Do not request more tools. Explain any gaps in the evidence."
                 }
             )
-        response = aws_call(connection, secrets, "converse", body)
+        response = aws_call(connection, secrets, "converse", body, cancelled=tools.cancelled)
         check_cancelled(tools.cancelled)
         for key, value in response.get("usage", {}).items():
             if isinstance(value, (int, float)):

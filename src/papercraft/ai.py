@@ -12,7 +12,8 @@ import boto3
 import httpx
 import keyring
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.eventstream import EventStreamBuffer
+from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError
 from pypdf import PdfReader
 from PySide6.QtCore import QObject, QRunnable, Signal
 
@@ -457,7 +458,97 @@ def request_body(connection, question, passages, quote, history):
     return body
 
 
-def aws_call(connection, secrets, operation, body=None):
+# Converse is streamed, so this bounds the silence between events, not the whole answer.
+READ_TIMEOUT = 300
+TRANSIENT = {
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+    "ThrottlingException",
+    "InternalServerException",
+    "ServiceUnavailableException",
+    "ModelErrorException",
+    "ModelNotReadyException",
+    "ModelStreamErrorException",
+    "ModelTimeoutException",
+}
+
+
+def aws_call(connection, secrets, operation, body=None, cancelled=None):
+    """Retry transient Bedrock failures briefly; every other error surfaces at once."""
+    for delay in (2, 6, None):
+        try:
+            return aws_request(connection, secrets, operation, body, cancelled)
+        except ChatError as error:
+            if delay is None or getattr(error, "code", None) not in TRANSIENT:
+                raise
+            time.sleep(delay)
+
+
+def bearer_events(response):
+    buffer = EventStreamBuffer()
+    for chunk in response.iter_bytes():
+        buffer.add_data(chunk)
+        for message in buffer:
+            headers = message.headers
+            payload = json.loads(message.payload or b"{}")
+            if headers.get(":message-type") != "event":
+                code = headers.get(":exception-type") or headers.get(":error-code") or "500"
+                raise service_error(code, payload.get("message", ""))
+            yield {headers[":event-type"]: payload}
+
+
+def converse_result(events, cancelled=None):
+    """Rebuild a Converse response from ConverseStream events, stopping promptly on cancel."""
+    blocks, stop, usage = {}, None, {}
+    for event in events:
+        if cancelled is not None and cancelled.is_set():
+            raise ChatError("Cancelled")
+        if "contentBlockStart" in event:
+            start = event["contentBlockStart"]
+            if "toolUse" in start.get("start", {}):
+                tool = {**start["start"]["toolUse"], "input": ""}
+                blocks[start["contentBlockIndex"]] = {"toolUse": tool}
+        elif "contentBlockDelta" in event:
+            delta = event["contentBlockDelta"]
+            block = blocks.setdefault(delta["contentBlockIndex"], {})
+            for kind, value in delta["delta"].items():
+                if kind == "text":
+                    block["text"] = block.get("text", "") + value
+                elif kind == "toolUse":
+                    block.setdefault("toolUse", {"input": ""})["input"] += value.get("input", "")
+                elif kind == "reasoningContent" and "redactedContent" in value:
+                    block["reasoningContent"] = {"redactedContent": value["redactedContent"]}
+                elif kind == "reasoningContent":
+                    reasoning = block.setdefault("reasoningContent", {}).setdefault(
+                        "reasoningText", {"text": ""}
+                    )
+                    reasoning["text"] += value.get("text", "")
+                    if "signature" in value:
+                        reasoning["signature"] = value["signature"]
+        elif "messageStop" in event:
+            stop = event["messageStop"].get("stopReason")
+        elif "metadata" in event:
+            usage = event["metadata"].get("usage", {})
+    content = []
+    for _, block in sorted(blocks.items()):
+        if "toolUse" in block:
+            try:
+                block["toolUse"]["input"] = json.loads(block["toolUse"]["input"] or "{}")
+            except ValueError:
+                raise ChatError("The model returned an invalid tool request. Retry.") from None
+        if block and block.get("text") != "":
+            content.append(block)
+    return {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": stop,
+        "usage": usage,
+    }
+
+
+def aws_request(connection, secrets, operation, body=None, cancelled=None):
     """Use per-connection auth, without process-wide AWS environment changes."""
     try:
         if connection.auth == "api_key":
@@ -469,7 +560,7 @@ def aws_call(connection, secrets, operation, body=None):
             runtime = operation == "converse"
             service = "bedrock-runtime" if runtime else "bedrock"
             route = (
-                "/model/" + quote(connection.model, safe="") + "/converse"
+                "/model/" + quote(connection.model, safe="") + "/converse-stream"
                 if runtime
                 else {
                     "list_foundation_models": "/foundation-models",
@@ -477,15 +568,19 @@ def aws_call(connection, secrets, operation, body=None):
                 }[operation]
             )
             url = f"https://{service}.{connection.region}.{suffix}{route}"
-            with httpx.Client(
-                timeout=httpx.Timeout(90, connect=10), follow_redirects=False
-            ) as client:
-                response = client.request(
+            with (
+                httpx.Client(
+                    timeout=httpx.Timeout(READ_TIMEOUT, connect=10), follow_redirects=False
+                ) as client,
+                client.stream(
                     "POST" if runtime else "GET",
                     url,
                     headers={"Authorization": "Bearer " + secrets["api_key"]},
                     **({"json": body} if runtime else {"params": body or {}}),
-                )
+                ) as response,
+            ):
+                if response.status_code != 200 or not runtime:
+                    response.read()
                 if response.status_code != 200:
                     try:
                         error = response.json()
@@ -494,6 +589,8 @@ def aws_call(connection, secrets, operation, body=None):
                     message = error.get("message", "") if isinstance(error, dict) else ""
                     code = response.headers.get("x-amzn-errortype", "").split(":")[0]
                     raise service_error(code or str(response.status_code), message)
+                if runtime:
+                    return converse_result(bearer_events(response), cancelled)
                 return response.json()
         kwargs = {"region_name": connection.region}
         if connection.auth == "profile":
@@ -513,7 +610,7 @@ def aws_call(connection, secrets, operation, body=None):
                 "bedrock-runtime" if operation == "converse" else "bedrock",
                 config=Config(
                     connect_timeout=10,
-                    read_timeout=90,
+                    read_timeout=READ_TIMEOUT,
                     retries={"total_max_attempts": 1},
                     ignore_configured_endpoint_urls=True,
                     auth_scheme_preference="sigv4",
@@ -521,13 +618,16 @@ def aws_call(connection, secrets, operation, body=None):
             )
         ) as client:
             if operation == "converse":
-                return client.converse(modelId=connection.model, **body)
+                stream = client.converse_stream(modelId=connection.model, **body)["stream"]
+                return converse_result(stream, cancelled)
             if operation == "list_inference_profiles":
                 return client.list_inference_profiles(**(body or {}))
             return client.list_foundation_models(byOutputModality="TEXT")
     except ClientError as error:
         detail = error.response.get("Error", {})
         raise service_error(detail.get("Code", "AWS error"), detail.get("Message", "")) from None
+    except (httpx.ReadTimeout, ReadTimeoutError):
+        raise ChatError("Bedrock stopped responding. Retry the question.") from None
     except (httpx.HTTPError, BotoCoreError):
         raise ChatError(
             "Could not reach Bedrock or load AWS credentials. Check your connection, "
@@ -596,6 +696,7 @@ def bedrock_reply(connection, secrets, body):
 
 def service_error(code, message=""):
     # Inspect known error patterns, but never display server text or submitted data.
+    code = code[:1].upper() + code[1:]
     if code in {"400", "ValidationException"} and isinstance(message, str):
         if "tool" in message.lower():
             return ChatError(
@@ -624,8 +725,15 @@ def service_error(code, message=""):
         "404": "The model or inference profile was not found in this region.",
         "ResourceNotFoundException": "The model or inference profile was not found in this region.",
     }
+    default = (
+        "Bedrock or the model had a temporary error. Wait briefly and retry."
+        if code in TRANSIENT
+        else "Check model access and retry."
+    )
     # Never echo a server message, which can contain the submitted prompt or auth information.
-    return ChatError("Bedrock request failed. " + hints.get(code, "Check model access and retry."))
+    error = ChatError("Bedrock request failed. " + hints.get(code, default))
+    error.code = code
+    return error
 
 
 class JobSignals(QObject):

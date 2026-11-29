@@ -1,4 +1,6 @@
 import json
+import struct
+import zlib
 from dataclasses import replace
 from threading import Event
 
@@ -16,6 +18,46 @@ from papercraft.ai import (
     extract_context,
     request_body,
 )
+
+
+def frame(headers, payload):
+    """Encode one AWS event-stream message with string headers."""
+    head = b"".join(
+        bytes([len(k)]) + k.encode() + b"\x07" + struct.pack(">H", len(v)) + v.encode()
+        for k, v in headers.items()
+    )
+    prelude = struct.pack(">II", 16 + len(head) + len(payload), len(head))
+    message = prelude + struct.pack(">I", zlib.crc32(prelude)) + head + payload
+    return message + struct.pack(">I", zlib.crc32(message))
+
+
+def event_stream(*events):
+    return b"".join(
+        frame(
+            {":message-type": "event", ":event-type": name, ":content-type": "application/json"},
+            json.dumps(payload).encode(),
+        )
+        for event in events
+        for name, payload in event.items()
+    )
+
+
+def text_events(text, stop="end_turn", usage=None):
+    return [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": text}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": stop}},
+        {"metadata": {"usage": usage or {}, "metrics": {"latencyMs": 1}}},
+    ]
+
+
+def stream_response(*events):
+    return httpx.Response(
+        200,
+        headers={"content-type": "application/vnd.amazon.eventstream"},
+        content=event_stream(*events),
+    )
 
 
 class MemoryVault:
@@ -139,13 +181,7 @@ def test_bearer_request_uses_encoded_arn_and_per_connection_key(monkeypatch):
 
     def transport(request):
         captured.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "output": {"message": {"content": [{"text": "Answer"}]}},
-                "usage": {"outputTokens": 2},
-            },
-        )
+        return stream_response(*text_events("Answer", usage={"outputTokens": 2}))
 
     client = httpx.Client
     monkeypatch.setattr(
@@ -159,6 +195,7 @@ def test_bearer_request_uses_encoded_arn_and_per_connection_key(monkeypatch):
         assert usage["outputTokens"] == 2
     assert [r.headers["authorization"] for r in captured] == ["Bearer key-one", "Bearer key-two"]
     assert "%3A" in captured[0].url.raw_path.decode()
+    assert captured[0].url.path.endswith("/converse-stream")
     assert captured[0].url.host == "bedrock-runtime.us-east-1.amazonaws.com"
 
 
@@ -175,12 +212,9 @@ def test_iam_profile_uses_model_and_region_without_provider_switch(monkeypatch):
         def __exit__(self, *_args):
             pass
 
-        def converse(self, **kwargs):
+        def converse_stream(self, **kwargs):
             captured["request"] = kwargs
-            return {
-                "output": {"message": {"content": [{"text": "Response"}]}},
-                "stopReason": "max_tokens",
-            }
+            return {"stream": text_events("Response", stop="max_tokens")}
 
     class Session:
         def __init__(self, **kwargs):
@@ -244,16 +278,7 @@ def test_real_sdk_signs_iam_even_with_ambient_bearer_token(monkeypatch):
 
     class ResponseBytes:
         def stream(self, *_args, **_kwargs):
-            yield json.dumps(
-                {
-                    "output": {
-                        "message": {"role": "assistant", "content": [{"text": "SDK response"}]}
-                    },
-                    "stopReason": "end_turn",
-                    "usage": {"inputTokens": 1, "outputTokens": 2, "totalTokens": 3},
-                    "metrics": {"latencyMs": 1},
-                }
-            ).encode()
+            yield event_stream(*text_events("SDK response"))
 
     class Session:
         def __init__(self, **kwargs):
@@ -265,7 +290,10 @@ def test_real_sdk_signs_iam_even_with_ambient_bearer_token(monkeypatch):
             def send(request):
                 captured.append(request)
                 return AWSResponse(
-                    request.url, 200, {"content-type": "application/json"}, ResponseBytes()
+                    request.url,
+                    200,
+                    {"content-type": "application/vnd.amazon.eventstream"},
+                    ResponseBytes(),
                 )
 
             monkeypatch.setattr(client._endpoint.http_session, "send", send)
@@ -308,6 +336,90 @@ def test_bearer_validation_identifies_profile_requirement_without_echoing_data(m
     assert "requires an inference profile" in str(error.value)
     assert "sensitive-key" not in str(error.value)
     assert "private paper" not in str(error.value)
+
+
+def test_bearer_converse_retries_transient_errors_but_not_timeouts(monkeypatch):
+    in_stream_error = httpx.Response(
+        200,
+        content=frame(
+            {":message-type": "exception", ":exception-type": "modelStreamErrorException"},
+            b'{"message": "private text"}',
+        ),
+    )
+    responses = [
+        httpx.Response(503, headers={"x-amzn-errortype": "ServiceUnavailableException"}),
+        in_stream_error,
+        stream_response(*text_events("Recovered")),
+    ]
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    client = httpx.Client
+    monkeypatch.setattr(ai.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        ai.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(transport), **kw)
+    )
+    connection = Connection(auth="api_key", model="model")
+    assert bedrock_reply(connection, {"api_key": "dummy"}, {})[0] == "Recovered"
+    assert len(requests) == 3
+
+    responses[:] = [httpx.ReadTimeout("slow"), httpx.Response(200)]
+    with pytest.raises(ChatError, match="stopped responding"):
+        bedrock_reply(connection, {"api_key": "dummy"}, {})
+    assert len(requests) == 4
+
+
+def test_stream_rebuilds_tool_use_and_reasoning_and_stops_on_cancel():
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {
+            "contentBlockDelta": {
+                "contentBlockIndex": 0,
+                "delta": {"reasoningContent": {"text": "Th"}},
+            }
+        },
+        {
+            "contentBlockDelta": {
+                "contentBlockIndex": 0,
+                "delta": {"reasoningContent": {"text": "ink", "signature": "sig"}},
+            }
+        },
+        {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": ""}}},
+        {
+            "contentBlockStart": {
+                "contentBlockIndex": 2,
+                "start": {"toolUse": {"toolUseId": "t1", "name": "read_paper"}},
+            }
+        },
+        {"contentBlockDelta": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": '{"pa'}}}},
+        {"contentBlockDelta": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": 'ge": 3}'}}}},
+        {"messageStop": {"stopReason": "tool_use"}},
+        {"metadata": {"usage": {"inputTokens": 5}}},
+    ]
+    result = ai.converse_result(events)
+    assert result["output"]["message"]["content"] == [
+        {"reasoningContent": {"reasoningText": {"text": "Think", "signature": "sig"}}},
+        {"toolUse": {"toolUseId": "t1", "name": "read_paper", "input": {"page": 3}}},
+    ]
+    assert result["stopReason"] == "tool_use"
+    assert result["usage"] == {"inputTokens": 5}
+
+    cancelled = Event()
+
+    def stream():
+        yield events[0]
+        cancelled.set()
+        yield events[1]
+        raise AssertionError("Must stop reading after cancellation")
+
+    with pytest.raises(ChatError, match="Cancelled"):
+        ai.converse_result(stream(), cancelled)
 
 
 def test_temperature_validation_suggests_model_default_without_echoing_server_data():

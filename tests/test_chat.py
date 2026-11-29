@@ -78,7 +78,7 @@ def test_chat_reads_local_library_with_or_without_focus(
     identifier = paper_id(target.path)
     responses = []
 
-    def converse(_connection, _secrets, _operation, body):
+    def converse(_connection, _secrets, _operation, body, **_):
         step = len(responses)
         responses.append(copy.deepcopy(body))
         if step == 0:
@@ -509,7 +509,7 @@ def test_multi_paper_tool_progress_and_citation_preserve_conversation(
     captured = []
     waiting, release = Event(), Event()
 
-    def converse(_connection, _secrets, _operation, body):
+    def converse(_connection, _secrets, _operation, body, **_):
         captured.append(copy.deepcopy(body))
         if len(captured) == 1:
             content = [
@@ -575,7 +575,7 @@ def test_tool_error_is_visible_and_question_can_be_retried(
     panel = window.chat
     calls = []
 
-    def converse(_connection, _secrets, _operation, body):
+    def converse(_connection, _secrets, _operation, body, **_):
         calls.append(body)
         if len(calls) == 1:
             content = [

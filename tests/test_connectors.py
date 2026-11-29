@@ -217,7 +217,7 @@ def test_enabled_tool_parallel_search_pairing_progress_and_citations(store, monk
     assert "secret" not in json.dumps(body)
     assert "Markdown links" in body["system"][-1]["text"]
 
-    def converse(*args):
+    def converse(*args, **_):
         requests.append(args[-1])
         if len(requests) == 1:
             content = [

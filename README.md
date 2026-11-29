@@ -376,7 +376,7 @@ of up to 20 selected paper references. The model can use these tools on demand:
 - **list_papers:** browse local papers or find them by title, author, year, DOI,
   or abstract keywords. Results are paginated, with a scope for selected papers.
 - **search_papers:** local word matching across any number of identified PDFs,
-  returning all matching pages ranked by relevance.
+  returning the 8 best-matching pages by default. The model can request 1–50.
 - **read_paper:** the complete text of a requested PDF page. PDF text extraction
   and OCR have no page-count or character cap.
 - **search_research:** find publications by topic, keywords, title, or author, or

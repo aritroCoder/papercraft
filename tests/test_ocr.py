@@ -170,7 +170,7 @@ def test_chat_waits_for_background_ocr(qtbot, library, scanned_pdf, tmp_path, mo
     monkeypatch.setattr(ocr, "recognize", recognize)
     from papercraft.paper_tools import paper_id
 
-    def converse(_connection, _secrets, _operation, body):
+    def converse(_connection, _secrets, _operation, body, **_):
         import copy
 
         captured.append(copy.deepcopy(body))

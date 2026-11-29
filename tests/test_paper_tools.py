@@ -152,7 +152,7 @@ def test_converse_loop_pairs_tools_preserves_reasoning_and_accumulates_usage(
     identifier = paper_id(sources[0].path)
     reasoning = {"reasoningContent": {"reasoningText": {"text": "opaque", "signature": "sig"}}}
 
-    def converse(_connection, _secrets, operation, body):
+    def converse(_connection, _secrets, operation, body, **_):
         assert operation == "converse"
         calls.append(copy.deepcopy(body))
         if len(calls) == 1:
@@ -233,7 +233,7 @@ def test_research_search_in_chat_without_pdfs_falls_back_and_returns_citable_wor
         client = httpx.Client(transport=httpx.MockTransport(metadata))
         return MetadataResolver(store, cancel, client=client, interval=0)
 
-    def converse(_connection, _secrets, _operation, body):
+    def converse(_connection, _secrets, _operation, body, **_):
         assert "search_research" in {t["toolSpec"]["name"] for t in body["toolConfig"]["tools"]}
         if len(body["messages"]) == 1:
             content = [{"toolUse": tool("search_research", {"query": "retrieval", "limit": 3})}]
@@ -269,7 +269,7 @@ def test_research_search_in_chat_without_pdfs_falls_back_and_returns_citable_wor
 def test_cancel_after_model_response_prevents_tools_and_next_request(library, sources, monkeypatch):
     cancelled = Event()
 
-    def converse(*_):
+    def converse(*_, **__):
         cancelled.set()
         return {"output": {"message": {"content": [{"toolUse": tool("list_papers", {})}]}}}
 
@@ -285,7 +285,7 @@ def test_configurable_iteration_limit_requests_final_answer(library, sources, mo
     tools = PaperTools(library, sources, Event())
     calls = []
 
-    def converse(*args):
+    def converse(*args, **_):
         calls.append(copy.deepcopy(args[-1]))
         return {"output": {"message": {"content": [{"toolUse": tool("list_papers", {})}]}}}
 
@@ -300,7 +300,7 @@ def test_configurable_iteration_limit_requests_final_answer(library, sources, mo
 
 
 def test_final_iteration_can_return_answer(library, sources, monkeypatch):
-    def converse(*args):
+    def converse(*args, **_):
         body = args[-1]
         if body.get("system"):
             content = [{"text": "Answer from available evidence"}]
@@ -339,7 +339,7 @@ def test_large_batch_runs_concurrently_preserves_pairing_and_shared_cache(
     monkeypatch.setattr(tools, "execute", concurrent_execute)
     requests = []
 
-    def converse(*args):
+    def converse(*args, **_):
         requests.append(copy.deepcopy(args[-1]))
         if len(requests) == 1:
             content = [
@@ -369,7 +369,9 @@ def test_large_batch_runs_concurrently_preserves_pairing_and_shared_cache(
     assert len(tools.events) == tools.calls == 40
 
 
-def test_search_has_no_paper_query_or_result_cap(library, tmp_path, monkeypatch):
+def test_search_has_no_paper_query_cap_and_a_model_adjustable_result_limit(
+    library, tmp_path, monkeypatch
+):
     papers = []
     for i in range(12):
         path = tmp_path / f"{i}.pdf"
@@ -377,18 +379,19 @@ def test_search_has_no_paper_query_or_result_cap(library, tmp_path, monkeypatch)
         papers.append(Paper(str(path), str(i)))
     monkeypatch.setattr(paper_tools, "prepare_text", lambda *_: PaperText(["evidence " * 1000] * 9))
     tools = PaperTools(library, papers, Event())
-    result = tools.call(
-        tool(
-            "search_papers",
-            {
-                "paper_ids": [paper_id(p.path) for p in papers],
-                "query": "evidence " * 100,
-            },
-        )
-    )
+
+    def search(**extra):
+        args = {"paper_ids": [paper_id(p.path) for p in papers], "query": "evidence " * 100}
+        return tools.call(tool("search_papers", {**args, **extra}))
+
+    result = search()
     assert result["toolResult"]["status"] == "success"
-    assert len(payload(result)["matches"]) == 108
+    assert len(payload(result)["matches"]) == paper_tools.SEARCH_LIMIT
+    assert payload(result)["total_matches"] == 108
     assert all(len(m["text"]) == 9000 for m in payload(result)["matches"])
+    assert len(payload(search(limit=50))["matches"]) == 50
+    assert len(payload(search(limit=2))["matches"]) == 2
+    assert search(limit=51)["toolResult"]["status"] == "error"
 
 
 def test_parallel_failure_does_not_erase_successful_citations(library, sources, monkeypatch):
@@ -462,7 +465,7 @@ def test_cancellation_during_parallel_batch_stops_next_model_request(library, so
         tools.cancelled.set()
         paper_tools.check_cancelled(tools.cancelled)
 
-    def converse(*args):
+    def converse(*args, **_):
         requests.append(args)
         return {
             "output": {
