@@ -339,7 +339,11 @@ def test_mentions_and_side_chat_pass_thread_ids_and_read_parent(
     assert [t["question"] for t in read["turns"]] == ["Q2", "Q3", "Q4"]
     assert read["next_before"] == 2
 
-    panel.open_side({"text": "Context", "page": None, "title": "Origin"})
+    panel.follow_up(
+        {"text": "Context"},
+        True,
+        {"conversation_id": panel.conversation, "message_index": 0, "role": "assistant"},
+    )
     side = panel.side_pane.panel
     side.composer.setPlainText("Tangent")
     side.send()
@@ -348,8 +352,10 @@ def test_mentions_and_side_chat_pass_thread_ids_and_read_parent(
     source = json.loads(body["messages"][-1]["content"][0]["text"].split("\n", 1)[1])
     assert source["parent_thread"]["thread_id"] == panel.conversation
     assert source["current_thread_id"] is None
-    assert any("parent_thread.thread_id" in s["text"] for s in body["system"])
-    assert tools.read_chat({"thread_id": panel.conversation})["turns"][0]["answer"] == "Answer"
+    assert source["selected_quote"]["message_index"] == 0
+    assert any("before=message_index + 1" in s["text"] for s in body["system"])
+    read = tools.read_chat({"thread_id": panel.conversation, "before": 1})
+    assert [t["answer"] for t in read["turns"]] == ["Answer"]
     side.composer.setPlainText("Follow-up")
     side.send()
     qtbot.waitUntil(lambda: side.job is None)

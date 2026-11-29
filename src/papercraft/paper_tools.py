@@ -138,7 +138,9 @@ CHAT_SYSTEM = (
 )
 SIDE_CHAT_SYSTEM = (
     "This is a side chat branched from parent_thread. Before answering, call read_chat with "
-    "parent_thread.thread_id at least once to understand the conversation it follows up on."
+    "parent_thread.thread_id at least once to understand the conversation it follows up on. "
+    "If selected_quote.message_index is set, pass before=message_index + 1 so the turns "
+    "you read end at the selected message."
 )
 
 
