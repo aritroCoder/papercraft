@@ -16,6 +16,8 @@ PATHS = {
     "pen": '<path d="m4 20 4-1L21 6l-3-3L5 16zM15 6l3 3"/>',
     "highlight": '<path d="m4 14 6 6 11-11-6-6zM3 21h8M5 15l-2 5 5-2"/>',
     "erase": '<path d="m3 14 10-11 8 8-9 10H9zM8 9l8 8M12 21h9"/>',
+    "lasso": '<ellipse cx="12" cy="10" rx="8.5" ry="6" stroke-dasharray="3 2.6"/>'
+    '<path d="M6.5 14.5c-1.5 1.8-.8 4.6 2.5 6"/>',
     "undo": '<path d="M9 5 3 11l6 6M3 11h10a7 7 0 0 1 7 7v2"/>',
     "redo": '<path d="m15 5 6 6-6 6M21 11h-10a7 7 0 0 0-7 7v2"/>',
     "color": '<circle cx="12" cy="12" r="8" fill="currentColor"/>',

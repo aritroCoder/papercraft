@@ -1,5 +1,6 @@
 """Library notebooks: typed and handwritten pages that open beside the reader."""
 
+import bisect
 import gc
 import json
 import math
@@ -40,11 +41,13 @@ from PySide6.QtGui import (
     QPalette,
     QPdfWriter,
     QPen,
+    QPolygonF,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
     QTextListFormat,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -74,6 +77,14 @@ from papercraft.widgets import FlowLayout
 PENS = (("Blue pen", "#3569ce"), ("Red pen", "#bd5148"), ("Graphite pen", "#30392b"))
 HIGHLIGHTER = "#f4d958"
 UNTITLED = "Untitled page"
+# Lasso selection handles as fractions of its box, and the arrow keys that nudge ink.
+HANDLES = [(fx, fy) for fy in (0, 0.5, 1) for fx in (0, 0.5, 1) if (fx, fy) != (0.5, 0.5)]
+NUDGES = {
+    Qt.Key.Key_Left: (-1, 0),
+    Qt.Key.Key_Right: (1, 0),
+    Qt.Key.Key_Up: (0, -1),
+    Qt.Key.Key_Down: (0, 1),
+}
 SPACE = re.compile(r"[ \t\n\r]*")
 
 
@@ -194,6 +205,25 @@ def touches(stroke, x, y, radius=6) -> bool:
     return False
 
 
+def lassoed(points, lasso: QPolygonF) -> bool:
+    """Most of the points fall inside the loop, which is how OneNote's lasso picks strokes."""
+    fill = Qt.FillRule.OddEvenFill
+    inside = sum(lasso.containsPoint(QPointF(x, y), fill) for x, y in points)
+    return inside * 2 > len(points)
+
+
+def stroke_rect(stroke) -> QRectF:
+    xs, ys, pad = [p[0] for p in stroke["p"]], [p[1] for p in stroke["p"]], stroke["w"] / 2
+    return QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)).adjusted(
+        -pad, -pad, pad, pad
+    )
+
+
+def transformed(stroke, transform: QTransform) -> dict:
+    """A moved copy: finished strokes are never mutated, as the save and height caches rely on."""
+    return dict(stroke, p=[[round(v, 1) for v in transform.map(x, y)] for x, y in stroke["p"]])
+
+
 class NoteSaver(QObject):
     """Writes note edits on a background thread so large drawings never block the UI.
 
@@ -294,20 +324,30 @@ class NoteSaver(QObject):
 
 
 class InkLayer(QWidget):
-    """Transparent drawing surface over the note text; mouse-transparent while typing."""
+    """Transparent drawing surface over the note text; mouse-transparent while typing.
+
+    The lasso selects strokes and whole paragraphs, like OneNote's. Ink moves and resizes
+    freely, but text flows top to bottom, so a selection with paragraphs drops into the
+    nearest gap between the others, and the ink over each paragraph travels with it.
+    """
 
     changed = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, text):
         super().__init__(parent)
+        self.text = text
         self.strokes, self.history, self.current, self.bottoms = [], [], None, {}
+        self.selected, self.blocks, self.ink_box = [], [], QRectF()
+        self.lasso, self.drag, self.ghosts, self.transform = None, None, [], QTransform()
         self.color = PENS[0][1]
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setMouseTracking(True)
         self.setAccessibleName("Drawing layer")
         self.set_tool("type")
 
     def set_tool(self, tool, color=None):
         self.tool, self.color = tool, color or self.color
+        self.deselect()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, tool == "type")
         self.setCursor(
             Qt.CursorShape.PointingHandCursor if tool == "erase" else Qt.CursorShape.CrossCursor
@@ -315,7 +355,210 @@ class InkLayer(QWidget):
 
     def load(self, strokes):
         self.strokes, self.history, self.current = strokes, [], None
+        self.deselect()
+
+    def set_selection(self, strokes=(), blocks=()):
+        self.selected, self.blocks, self.ink_box = list(strokes), list(blocks), QRectF()
+        for stroke in self.selected:
+            self.ink_box = self.ink_box.united(stroke_rect(stroke))
         self.update()
+
+    def deselect(self):
+        self.lasso, self.drag, self.ghosts, self.transform = None, None, [], QTransform()
+        self.set_selection()
+
+    def block_rect(self, block) -> QRectF:
+        lines, rect = block.layout(), QRectF()
+        for i in range(lines.lineCount()):
+            rect = rect.united(lines.lineAt(i).naturalTextRect().translated(lines.position()))
+        return rect
+
+    def select(self, lasso):
+        blocks, blanks, block = [], None, self.text.document().begin()
+        while block.isValid():
+            lines, origin = block.layout(), block.layout().position()
+            rects = [lines.lineAt(i).naturalTextRect() for i in range(lines.lineCount())]
+            centers = [(r.center().x() + origin.x(), r.center().y() + origin.y()) for r in rects]
+            # Blank paragraphs only join between selected ones, so ink drawn over empty lines
+            # still moves freely, and the spacing between selected paragraphs moves with them.
+            if not block.text().strip():
+                if blanks is not None:
+                    blanks.append(block)
+            elif centers and lassoed(centers, lasso):
+                blocks += (blanks or []) + [block]
+                blanks = []
+            else:
+                blanks = None
+            block = block.next()
+        self.set_selection([s for s in self.strokes if lassoed(s["p"], lasso)], blocks)
+
+    def box(self) -> QRectF:
+        rect = self.ink_box
+        for block in self.blocks:
+            rect = rect.united(self.block_rect(block))
+        return rect.adjusted(-6, -6, 6, 6)
+
+    def handle_at(self, point):
+        """The resize handle under the point; only ink resizes, text keeps its size."""
+        if self.blocks or not self.selected:
+            return None
+        box = self.box()
+        distance, handle = min(
+            (
+                math.hypot(
+                    box.left() + fx * box.width() - point.x(),
+                    box.top() + fy * box.height() - point.y(),
+                ),
+                (fx, fy),
+            )
+            for fx, fy in HANDLES
+        )
+        return handle if distance <= 7 else None
+
+    def dragged(self, point) -> QTransform:
+        start, handle, box = self.drag
+        if not handle:
+            dx = 0 if self.blocks else point.x() - start.x()
+            return QTransform.fromTranslate(dx, point.y() - start.y())
+        # Scale away from the opposite handle: corners keep proportions, sides stretch one way.
+        (fx, fy), width, height = handle, box.width(), box.height()
+        ax, ay = box.left() + (1 - fx) * width, box.top() + (1 - fy) * height
+        hx, hy = box.left() + fx * width, box.top() + fy * height
+        # The handle follows the pointer from wherever on it the press landed.
+        px, py = hx + point.x() - start.x(), hy + point.y() - start.y()
+        sx = 1 if fx == 0.5 else (px - ax) / (hx - ax)
+        sy = 1 if fy == 0.5 else (py - ay) / (hy - ay)
+        if fx != 0.5 and fy != 0.5:
+            sx = sy = max(sx, sy)
+        sx, sy = max(sx, 0.05), max(sy, 0.05)
+        return QTransform(sx, 0, 0, sy, ax * (1 - sx), ay * (1 - sy))
+
+    def slot(self, dy):
+        """The paragraph the selected ones would drop before, or None for the end."""
+        document = self.text.document()
+        layout, chosen = document.documentLayout(), {b.blockNumber() for b in self.blocks}
+        top = layout.blockBoundingRect(self.blocks[0]).top() + dy
+        # Measured as if the selection were already lifted out of the text.
+        removed, block = 0, document.begin()
+        while block.isValid():
+            rect = layout.blockBoundingRect(block)
+            if block.blockNumber() in chosen:
+                removed += rect.height()
+            elif rect.center().y() - removed > top:
+                return block
+            block = block.next()
+        return None
+
+    def commit(self):
+        transform, self.drag, self.ghosts, self.transform = self.transform, None, [], QTransform()
+        if transform.isIdentity():
+            self.update()
+        elif self.blocks:
+            self.relocate(self.slot(transform.dy()))
+        else:
+            self.apply(transform)
+
+    def apply(self, transform):
+        self.history.append((self.strokes, None))
+        moved = {id(s): transformed(s, transform) for s in self.selected}
+        self.strokes = [moved.get(id(s), s) for s in self.strokes]
+        self.set_selection(moved.values())
+        self.changed.emit()
+
+    def delete(self):
+        if self.blocks:
+            return self.relocate(None, delete=True)
+        self.history.append((self.strokes, None))
+        gone = {id(s) for s in self.selected}
+        self.strokes = [s for s in self.strokes if id(s) not in gone]
+        self.set_selection()
+        self.changed.emit()
+
+    def relocate(self, target, delete=False):
+        """Move the selected paragraphs before target (None: to the end), or delete them.
+
+        Text and ink change in one undo step, and the ink over the other paragraphs
+        follows them, so annotations stay on their text.
+        """
+        document = self.text.document()
+        layout, numbers = document.documentLayout(), [b.blockNumber() for b in self.blocks]
+        end = target.blockNumber() if target is not None else document.blockCount()
+        kept, block = [], document.begin()
+        while block.isValid():
+            if block.blockNumber() not in numbers:
+                kept.append((QTextCursor(block), layout.blockBoundingRect(block)))
+            block = block.next()
+        others = [c.blockNumber() for c, _rect in kept]
+        order = [n for n in others if n < end] + numbers + [n for n in others if n >= end]
+        if not delete and order == sorted(order):
+            return self.update()
+        lifted = [layout.blockBoundingRect(b) for b in self.blocks]
+        cursor, keep = QTextCursor(document), QTextCursor.MoveMode.KeepAnchor
+        cursor.beginEditBlock()
+        # A blank first paragraph, removed again below, puts a separator before every
+        # paragraph, so each one moves with its own heading, list, or checkbox format.
+        cursor.insertBlock()
+        spans = []
+        for n in numbers:
+            block = document.findBlockByNumber(n + 1)
+            spans.append((block.position() - 1, block.position() + block.length() - 1))
+        drop = QTextCursor(document)
+        if target is None:
+            drop.movePosition(QTextCursor.MoveOperation.End)
+        else:
+            drop.setPosition(document.findBlockByNumber(end + 1).position() - 1)
+        fragments = []
+        for start, stop in spans:
+            cursor.setPosition(start)
+            cursor.setPosition(stop, keep)
+            fragments.append(cursor.selection())
+        for start, stop in reversed(spans):
+            cursor.setPosition(start)
+            cursor.setPosition(stop, keep)
+            cursor.removeSelectedText()
+        landing = drop.position()
+        for fragment in [] if delete else fragments:
+            drop.insertFragment(fragment)
+        cursor.setPosition(0)
+        cursor.deleteChar()
+        cursor.endEditBlock()
+        moved = []
+        if not delete:
+            moved = [document.findBlock(landing)]
+            while len(moved) < len(numbers):
+                moved.append(moved[-1].next())
+        lifts = [
+            layout.blockBoundingRect(b).top() - r.top() for b, r in zip(moved, lifted, strict=False)
+        ]
+        shifts = [layout.blockBoundingRect(c.block()).top() - r.top() for c, r in kept]
+        kept = [rect for _cursor, rect in kept]
+        kept_tops, lifted_tops = [r.top() for r in kept], [r.top() for r in lifted]
+
+        def offset(stroke, tops, rects, offsets, default=0):
+            """How far the paragraph under the stroke's middle moved."""
+            ys = [p[1] for p in stroke["p"]]
+            middle = (min(ys) + max(ys)) / 2
+            i = bisect.bisect_right(tops, middle) - 1
+            return offsets[i] if i >= 0 and middle < rects[i].bottom() else default
+
+        chosen, strokes, selected = {id(s) for s in self.selected}, [], []
+        for stroke in self.strokes:
+            picked = id(stroke) in chosen
+            if picked and delete:
+                continue
+            if picked:
+                dy = offset(stroke, lifted_tops, lifted, lifts, lifts[0])
+            else:
+                dy = offset(stroke, kept_tops, kept, shifts)
+            if dy:
+                stroke = transformed(stroke, QTransform.fromTranslate(0, dy))
+            strokes.append(stroke)
+            if picked:
+                selected.append(stroke)
+        self.history.append((self.strokes, document.availableUndoSteps()))
+        self.strokes = strokes
+        self.set_selection(selected, moved)
+        self.changed.emit()
 
     def snapshot(self) -> list[dict]:
         """The strokes as they are now; only the one being drawn still changes, so it is copied."""
@@ -337,10 +580,25 @@ class InkLayer(QWidget):
         self.bottoms = cache
         return lowest
 
+    def undo_move(self) -> bool:
+        """Undo the latest ink edit when the text's latest edit is a lasso move it made.
+
+        Ink edits made after that move are newer than any text edit, so they go first.
+        """
+        depth = self.text.document().availableUndoSteps()
+        if any(steps == depth for _strokes, steps in self.history):
+            self.undo()
+            return True
+        return False
+
     def undo(self):
         if self.history:
-            self.strokes = self.history.pop()
-            self.update()
+            self.strokes, steps = self.history.pop()
+            # A lasso move of text undoes its text edit too, unless typing has come since.
+            document = self.text.document()
+            if steps is not None and steps == document.availableUndoSteps():
+                document.undo()
+            self.deselect()
             self.changed.emit()
 
     def erase(self, point):
@@ -348,10 +606,47 @@ class InkLayer(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        self.paint(QPainter(self))
+        painter = QPainter(self)
+        self.paint(painter)
+        self.paint_selection(painter)
+
+    def paint_selection(self, painter):
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        accent = self.palette().color(QPalette.ColorRole.Highlight)
+        dashed = QPen(accent, 1.2, Qt.PenStyle.DashLine)
+        if self.lasso is not None:
+            painter.setPen(dashed)
+            painter.drawPolyline(self.lasso)
+        if not (self.selected or self.blocks):
+            return
+        tint = QColor(accent)
+        tint.setAlpha(40)
+        for block in self.blocks:
+            painter.fillRect(self.block_rect(block), tint)
+        if self.ghosts:
+            painter.setOpacity(0.8)
+            for rect, pixmap in self.ghosts:
+                painter.drawPixmap(QPointF(rect.left(), rect.top() + self.transform.dy()), pixmap)
+            painter.setOpacity(1)
+            target, layout = self.slot(self.transform.dy()), self.text.document().documentLayout()
+            last = layout.blockBoundingRect(self.text.document().lastBlock()).bottom()
+            y = layout.blockBoundingRect(target).top() if target is not None else last
+            painter.setPen(QPen(accent, 2))
+            painter.drawLine(QPointF(16, y), QPointF(self.width() - 16, y))
+        box = self.transform.mapRect(self.box())
+        painter.setPen(dashed)
+        painter.drawRect(box)
+        if not self.blocks:
+            painter.setPen(QPen(accent, 1.2))
+            painter.setBrush(self.palette().color(QPalette.ColorRole.Base))
+            for fx, fy in HANDLES:
+                center = QPointF(box.left() + fx * box.width(), box.top() + fy * box.height())
+                painter.drawEllipse(center, 4, 4)
 
     def paint(self, painter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        moving = {id(s) for s in self.selected} if self.drag else set()
         for stroke in self.strokes:
             color = QColor(stroke["c"])
             highlighter = bool(stroke.get("hl"))
@@ -372,13 +667,26 @@ class InkLayer(QWidget):
                     Qt.PenJoinStyle.RoundJoin,
                 )
             )
-            painter.drawPath(stroke_path(stroke["p"]))
+            points = stroke["p"]
+            if id(stroke) in moving:
+                points = [self.transform.map(x, y) for x, y in points]
+            painter.drawPath(stroke_path(points))
 
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
-        self.history.append(list(self.strokes))
         point = event.position()
+        if self.tool == "lasso":
+            handle = self.handle_at(point)
+            if handle or (self.selected or self.blocks) and self.box().contains(point):
+                self.drag = (point, handle, self.box())
+                rects = [self.block_rect(b).toAlignedRect() for b in self.blocks]
+                self.ghosts = [(r, self.text.viewport().grab(r)) for r in rects]
+            else:
+                self.deselect()
+                self.lasso = QPolygonF([point])
+            return self.update()
+        self.history.append((list(self.strokes), None))
         if self.tool == "erase":
             self.erase(point)
             return
@@ -394,9 +702,33 @@ class InkLayer(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event):
-        if not event.buttons() & Qt.MouseButton.LeftButton:
+        point, pressed = event.position(), event.buttons() & Qt.MouseButton.LeftButton
+        if self.tool == "lasso" and pressed and (self.lasso is not None or self.drag):
+            if self.lasso is not None:
+                self.lasso.append(point)
+            else:
+                self.transform = self.dragged(point)
+            return self.update()
+        if self.tool == "lasso":
+            handle = self.handle_at(point)
+            if handle:
+                fx, fy = handle
+                shape = (
+                    Qt.CursorShape.SizeVerCursor
+                    if fx == 0.5
+                    else Qt.CursorShape.SizeHorCursor
+                    if fy == 0.5
+                    else Qt.CursorShape.SizeFDiagCursor
+                    if fx == fy
+                    else Qt.CursorShape.SizeBDiagCursor
+                )
+            elif (self.selected or self.blocks) and self.box().contains(point):
+                shape = Qt.CursorShape.SizeAllCursor
+            else:
+                shape = Qt.CursorShape.CrossCursor
+            return self.setCursor(shape)
+        if not pressed:
             return
-        point = event.position()
         if self.tool == "erase":
             self.erase(point)
         elif self.current:
@@ -406,17 +738,35 @@ class InkLayer(QWidget):
                 self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton or not self.history:
+        if event.button() != Qt.MouseButton.LeftButton:
             return
-        if self.history[-1] == self.strokes:
+        if self.tool == "lasso":
+            if self.lasso is not None:
+                lasso, self.lasso = self.lasso, None
+                self.select(lasso)
+            elif self.drag:
+                self.transform = self.dragged(event.position())
+                self.commit()
+            return
+        if not self.history:
+            return
+        if self.history[-1][0] == self.strokes:
             self.history.pop()
         else:
             self.changed.emit()
         self.current = None
 
     def keyPressEvent(self, event):
+        key, step = event.key(), 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
         if event.matches(QKeySequence.StandardKey.Undo):
             self.undo()
+        elif (self.selected or self.blocks) and key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete()
+        elif (self.selected or self.blocks) and key == Qt.Key.Key_Escape:
+            self.deselect()
+        elif self.selected and not self.blocks and key in NUDGES:
+            dx, dy = NUDGES[key]
+            self.apply(QTransform.fromTranslate(dx * step, dy * step))
         else:
             super().keyPressEvent(event)
 
@@ -440,6 +790,7 @@ class NoteText(QTextEdit):
         self.document().contentsChanged.connect(self.math_timer.start)
         self.cursorPositionChanged.connect(self.math_timer.start)
         self.rendering = False
+        self.paired_undo = lambda: False
 
     def render_math(self, everywhere=False):
         """Show equations rendered, except the one being edited at the caret."""
@@ -489,7 +840,13 @@ class NoteText(QTextEdit):
         cursor.setPosition(position + (length if at_end else length - closing))
         self.setTextCursor(cursor)
 
+    def undo(self):
+        if not self.paired_undo():
+            super().undo()
+
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo):
+            return self.undo()
         caret = self.textCursor()
         if not caret.hasSelection() and event.key() == Qt.Key.Key_Backspace:
             if self.is_math(caret.position() - 1):
@@ -552,7 +909,8 @@ class InkPage(QScrollArea):
         self.canvas = QWidget(objectName="noteCanvas")
         self.canvas.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.text = NoteText(self.canvas)
-        self.ink = InkLayer(self.canvas)
+        self.ink = InkLayer(self.canvas, self.text)
+        self.text.paired_undo = self.ink.undo_move
         self.setWidget(self.canvas)
         self.text.document().documentLayout().documentSizeChanged.connect(self.fit)
         self.text.cursorPositionChanged.connect(self.reveal_cursor)
@@ -741,6 +1099,7 @@ class NotePane(QFrame):
             ("checklist", "Checklist", None),
             ("link", "Link the reader's current page", None),
             ("math", "Equation: type $…$ inline or $$…$$ on its own line", None),
+            ("lasso", "Lasso select: circle ink or text, then drag, resize, or delete it", None),
         ]
         specs += [(f"pen{i}", name, color) for i, (name, color) in enumerate(PENS)]
         specs += [(key, key.title(), None) for key in ("highlight", "erase", "undo")]
@@ -751,7 +1110,7 @@ class NotePane(QFrame):
             button.setFixedSize(32, 30)
             if color:
                 button.setIcon(icon("color", color))
-            if key in {"type", "highlight", "erase"} or color:
+            if key in {"type", "lasso", "highlight", "erase"} or color:
                 button.setCheckable(True)
                 self.tools.addButton(button)
                 button.clicked.connect(lambda _c=False, k=key: self.set_tool(k))
@@ -774,7 +1133,8 @@ class NotePane(QFrame):
         self.expand.setIcon(icon("expand", theme.muted))
         self.shrink.setIcon(icon("shrink", theme.muted))
         self.close_button.setIcon(icon("close", theme.muted))
-        keys = ("type", "bold", "list", "checklist", "link", "math", "highlight", "erase", "undo")
+        keys = ("type", "bold", "list", "checklist", "link", "math", "lasso", "highlight")
+        keys += ("erase", "undo")
         for key in keys:
             self.buttons[key].setIcon(icon(key, theme.accent if key == "type" else theme.ink))
 

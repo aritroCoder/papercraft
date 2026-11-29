@@ -6,10 +6,10 @@ import threading
 from pathlib import Path
 
 from pypdf import PdfReader
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QGuiApplication, QTextCursor
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QTextCursor
 from PySide6.QtPdf import QPdfDocument
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from papercraft import note_math
 from papercraft.indexing import index_folder
@@ -121,6 +121,123 @@ def test_big_drawings_load_in_background(qtbot, library, tmp_path):
     ink.current = None
     ink.strokes.pop(0)
     assert ink.bottom() == 92
+
+
+def gesture(widget, *points):
+    """A left-button press, drag through the points, and release."""
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    steps = [(QEvent.Type.MouseButtonPress, left, left)]
+    steps += [(QEvent.Type.MouseMove, none, left)] * (len(points) - 2)
+    steps += [(QEvent.Type.MouseButtonRelease, left, none)]
+    for (kind, button, buttons), point in zip(steps, points, strict=True):
+        point = QPointF(*point)
+        event = QMouseEvent(
+            kind, point, widget.mapToGlobal(point), button, buttons, Qt.KeyboardModifier.NoModifier
+        )
+        QApplication.sendEvent(widget, event)
+
+
+def lasso(widget, left, top, right, bottom):
+    gesture(widget, (left, top), (right, top), (right, bottom), (left, bottom), (left, top + 1))
+
+
+def test_lasso_moves_resizes_and_deletes_ink_and_paragraphs(qtbot, library, tmp_path):
+    pane = NotePane(library)
+    qtbot.addWidget(pane)
+    pane.resize(520, 700)
+    pane.show()
+    pane.open(library.create_note(str(tmp_path), "Notes", "Lasso"))
+    text, ink = pane.page.text, pane.page.ink
+    document, layout = text.document(), text.document().documentLayout()
+    original = "First paragraph\n\nSecond \ufffc here\n\nThird"
+    text.setPlainText("First paragraph\n\nSecond $x^2$ here\n\nThird")
+    text.render_math(everywhere=True)
+    first, second, third = (
+        layout.blockBoundingRect(document.findBlockByNumber(n)) for n in (0, 2, 4)
+    )
+    underline = {"c": "#000", "w": 2, "p": [[30, second.bottom() - 2], [120, second.bottom() - 2]]}
+    doodle = {"c": "#000", "w": 2, "p": [[300, first.center().y()], [340, first.center().y()]]}
+    drawing = {"c": "#000", "w": 2, "p": [[60, 400], [100, 410], [140, 400]]}
+    tick = {"c": "#000", "w": 2, "p": [[30, third.bottom() - 2], [60, third.bottom() - 2]]}
+    ink.load([underline, doodle, drawing, tick])
+    pane.set_tool("lasso")
+
+    # Ink alone moves freely, and resizes from the opposite handle, from wherever on the
+    # handle it was grabbed.
+    lasso(ink, 40, 380, 200, 430)
+    assert ink.selected == [drawing] and not ink.blocks
+    gesture(ink, (100, 405), (130, 425), (150, 435))
+    assert ink.strokes[2]["p"] == [[110, 430], [150, 440], [190, 430]] and ink.strokes[1] is doodle
+    box = ink.box()
+    corner = (box.right() - 3, box.bottom() - 3)
+    gesture(ink, corner, (corner[0] + box.width(), corner[1]))
+    assert ink.strokes[2]["p"][2][0] == round(box.left() + 2 * (190 - box.left()), 1)
+    ink.undo()
+    ink.undo()
+    assert ink.strokes == [underline, doodle, drawing, tick] and not ink.selected
+
+    # Blank lines between selected paragraphs are selected too.
+    lasso(ink, 10, first.top() - 3, 260, second.bottom() + 3)
+    assert [b.blockNumber() for b in ink.blocks] == [0, 1, 2]
+    # Paragraphs a lasso picks apart close up, each one's ink landing with it, and one
+    # text undo puts back the ink too.
+    gesture(
+        ink,
+        (10, first.top() - 3),
+        (260, first.top() - 3),
+        (260, first.bottom() + 3),
+        (18, first.bottom() + 3),
+        (18, third.top() - 3),
+        (260, third.top() - 3),
+        (260, third.bottom() + 3),
+        (10, third.bottom() + 3),
+        (10, first.top() - 2),
+    )
+    assert [b.blockNumber() for b in ink.blocks] == [0, 4] and ink.selected == [tick]
+    start = ink.box().center()
+    gesture(ink, (start.x(), start.y()), (start.x(), start.y() - 3), (start.x(), start.y() - 5))
+    assert text.toPlainText().split("\n")[:2] == ["First paragraph", "Third"]
+    landed = layout.blockBoundingRect(document.findBlockByNumber(1)).top() - third.top()
+    assert ink.strokes[3]["p"][0][1] == round(tick["p"][0][1] + landed, 1)
+    # Text undo takes back ink drawn since the move first, then the move itself.
+    pane.set_tool("pen0")
+    gesture(ink, (300, 500), (320, 510))
+    pane.set_tool("type")
+    qtbot.keyClick(text, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert len(ink.strokes) == 4 and text.toPlainText() != original
+    qtbot.keyClick(text, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert text.toPlainText() == original and ink.strokes == [underline, doodle, drawing, tick]
+    pane.set_tool("lasso")
+
+    # A paragraph moves with the ink on it into the gap it is dropped in, keeping its
+    # equation, and the ink on the paragraphs it passes follows them.
+    lasso(ink, 10, second.top() - 3, 260, second.bottom() + 3)
+    assert ink.selected == [underline] and [b.blockNumber() for b in ink.blocks] == [2]
+    start = ink.box().center()
+    gesture(ink, (start.x(), start.y()), (start.x(), start.y() - 30), (start.x(), first.top()))
+    assert text.toPlainText().split("\n") == [
+        "Second \ufffc here",
+        "First paragraph",
+        "",
+        "",
+        "Third",
+    ]
+    assert len(note_math.positions(document)) == 1
+    lift = layout.blockBoundingRect(document.firstBlock()).top() - second.top()
+    drop = layout.blockBoundingRect(document.findBlockByNumber(1)).top() - first.top()
+    assert ink.strokes[0]["p"][0][1] == round(underline["p"][0][1] + lift, 1)
+    assert ink.strokes[1]["p"][0][1] == round(doodle["p"][0][1] + drop, 1) and drop > 0
+    assert ink.strokes[2] is drawing and {"body", "ink"} <= pane.dirty
+    # One undo puts back both the text and the ink.
+    ink.undo()
+    assert text.toPlainText() == original and ink.strokes == [underline, doodle, drawing, tick]
+
+    lasso(ink, 10, second.top() - 3, 260, second.bottom() + 3)
+    qtbot.keyClick(ink, Qt.Key.Key_Delete)
+    assert text.toPlainText() == "First paragraph\n\n\nThird"
+    raised = layout.blockBoundingRect(document.lastBlock()).top() - third.top()
+    assert ink.strokes[:2] == [doodle, drawing] and raised < 0
+    assert ink.strokes[2]["p"][0][1] == round(tick["p"][0][1] + raised, 1)
 
 
 def test_library_notebook_flow(qtbot, library, make_pdf, tmp_path):
