@@ -6,9 +6,11 @@ import sqlite3
 from copy import deepcopy
 from dataclasses import replace
 
-from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QModelIndex, QPoint, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
+    QCompleter,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -42,6 +44,60 @@ class Composer(QPlainTextEdit):
         super().__init__(parent)
         self.setFixedHeight(54)
         self.textChanged.connect(self.schedule_size)
+        self.chats = list
+        self.mentions = {}
+        self.completer = QCompleter(QStandardItemModel(self), self)
+        self.completer.setWidget(self)
+        self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.completer.activated[QModelIndex].connect(self.insert_mention)
+
+    def mention_prefix(self):
+        cursor = self.textCursor()
+        before = cursor.block().text()[: cursor.positionInBlock()]
+        at = before.rfind("@")
+        if at < 0 or (at and not before[at - 1].isspace()):
+            return None
+        return before[at + 1 :]
+
+    def update_mentions(self):
+        prefix = self.mention_prefix()
+        popup = self.completer.popup()
+        if prefix is None or len(prefix) > 120:
+            popup.hide()
+            return
+        if not prefix:
+            model = self.completer.model()
+            model.clear()
+            for key, title in self.chats():
+                item = QStandardItem(title)
+                item.setData(key, Qt.ItemDataRole.UserRole)
+                model.appendRow(item)
+        self.completer.setCompletionPrefix(prefix)
+        if not self.completer.completionCount():
+            popup.hide()
+            return
+        rect = self.cursorRect()
+        rect.setWidth(min(320, self.width()))
+        self.completer.complete(rect)
+        popup.setCurrentIndex(self.completer.completionModel().index(0, 0))
+
+    def insert_mention(self, index):
+        label = "@" + index.data()
+        cursor = self.textCursor()
+        cursor.movePosition(
+            cursor.MoveOperation.Left, cursor.MoveMode.KeepAnchor, len(self.mention_prefix()) + 1
+        )
+        cursor.insertText(label + " ")
+        self.mentions[label] = index.data(Qt.ItemDataRole.UserRole)
+
+    def mentioned(self, text):
+        found = []
+        for label in sorted(self.mentions, key=len, reverse=True):
+            if label in text:
+                text = text.replace(label, "")
+                found.append({"thread_id": self.mentions[label], "title": label[1:]})
+        return found
 
     def schedule_size(self):
         QTimer.singleShot(0, self, self.fit_height)
@@ -61,12 +117,17 @@ class Composer(QPlainTextEdit):
         self.schedule_size()
 
     def keyPressEvent(self, event):
+        completing = {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Escape}
+        if self.completer.popup().isVisible() and event.key() in completing:
+            event.ignore()  # QCompleter's popup filter picks or dismisses the mention.
+            return
         if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and not (
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         ):
             self.submitted.emit()
         else:
             super().keyPressEvent(event)
+            self.update_mentions()
 
 
 class ChatPanel(QWidget):
@@ -85,6 +146,8 @@ class ChatPanel(QWidget):
         self.paper = None
         self.root = ""
         self.temporary = getattr(store, "temporary", False)
+        self.saved_chats = getattr(store, "saved", store)
+        self.parent_thread = None
         self.side_pane = None
         if self.temporary:
             self.conversation = "temporary"
@@ -218,6 +281,11 @@ class ChatPanel(QWidget):
         self.composer.setPlaceholderText("Ask anything…")
         self.composer.setAccessibleName("Ask a question")
         self.composer.submitted.connect(self.send)
+        self.composer.chats = lambda: [
+            (c["id"], c["title"])
+            for c in self.saved_chats.conversations(include_preview=True)
+            if c["id"] != self.conversation and c["last_question"]
+        ]
         composer_layout.addWidget(self.composer)
         layout.addWidget(composer_card)
         self.status = plain_label("")
@@ -326,6 +394,7 @@ class ChatPanel(QWidget):
         self.close_side()
         pane = self.side_pane = SideChat(self)
         panel = pane.panel
+        panel.parent_thread = {"thread_id": self.conversation, "title": self.title_label.text()}
         panel.set_library(self.root, self.available_papers)
         panel.paper = self.paper
         panel.set_sources(set(self.source_paths) | {s["path"] for s in context.get("sources", [])})
@@ -825,6 +894,9 @@ class ChatPanel(QWidget):
             return
         self.quote = turn.get("quote")
         self.set_sources(paths)
+        self.composer.mentions.update(
+            {"@" + m["title"]: m["thread_id"] for m in turn.get("mentions", [])}
+        )
         self.composer.setPlainText(turn["question"])
         self.show_quote()
         self.send()
@@ -908,9 +980,17 @@ class ChatPanel(QWidget):
             if (password := self.password_provider(p.path))
         }
         web_search = self.store.connectors.search if self.store.connectors.get().enabled else None
+        mentions = self.composer.mentioned(question)
+        threads = {
+            "current_thread_id": None if self.temporary else key,
+            "parent_thread": self.parent_thread,
+            "mentioned_chats": mentions,
+        }
+        chats = self.saved_chats
         pending = {
             "question": question,
             "quote": quote,
+            "mentions": mentions,
             "connection": connection.name,
             "model": connection.model,
             "tools": [],
@@ -929,6 +1009,7 @@ class ChatPanel(QWidget):
                 job.signals.progress.emit,
                 web_search,
                 library_papers=library_papers,
+                chats=chats,
             )
             if quote and quote.get("page") and quote.get("paper_id"):
                 tools.citations.add((quote["paper_id"], quote["page"]))
@@ -939,7 +1020,7 @@ class ChatPanel(QWidget):
                 for source in turn.get("sources", []):
                     if source["paper_id"] in tools.papers:
                         tools.citations.update((source["paper_id"], p) for p in source["pages"])
-            body = paper_request_body(connection, question, tools, quote, history)
+            body = paper_request_body(connection, question, tools, quote, history, threads)
             answer, usage = paper_reply(connection, secrets, body, tools)
             warm_markdown(answer, cancelled)
             return {
@@ -967,6 +1048,7 @@ class ChatPanel(QWidget):
         job.signals.progress.connect(self.tool_progress)
         self.source_picker.hide()
         self.composer.clear()
+        self.composer.mentions.clear()
         self.quote = None
         self.show_quote()
         self.update_controls()
@@ -1018,6 +1100,9 @@ class ChatPanel(QWidget):
                 self.status.setText(result["context"])
         elif current:
             draft, self.quote = self.drafts.get(path, (_pending["question"], _pending["quote"]))
+            self.composer.mentions.update(
+                {"@" + m["title"]: m["thread_id"] for m in _pending["mentions"]}
+            )
             self.composer.setPlainText(draft)
             self.show_quote()
             self.status.setText(

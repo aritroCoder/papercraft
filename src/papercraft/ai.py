@@ -425,6 +425,8 @@ def request_body(connection, question, passages, quote, history):
         user = turn["question"]
         if turn.get("quote"):
             user += "\nQuoted source: " + json.dumps(turn["quote"], ensure_ascii=False)
+        if turn.get("mentions"):
+            user += "\nMentioned chats: " + json.dumps(turn["mentions"], ensure_ascii=False)
         assistant = turn["answer"]
         if size + len(user) + len(assistant) > 20_000:
             break

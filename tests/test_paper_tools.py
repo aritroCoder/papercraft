@@ -480,3 +480,25 @@ def test_cancellation_during_parallel_batch_stops_next_model_request(library, so
     with pytest.raises(ChatError, match="Cancelled"):
         paper_reply(Connection(model="test.model"), {}, {"messages": []}, tools)
     assert len(requests) == 1
+
+
+def test_read_chat_pages_back_from_the_latest_turns(library):
+    from papercraft.ai import ChatStore
+
+    store = ChatStore(library)
+    key = store.create_conversation()
+    for index in range(25):
+        store.append(key, {"question": f"Q{index}", "answer": f"A{index}"})
+    tools = PaperTools(library, [], Event(), chats=store)
+    latest = payload(tools.call(tool("read_chat", {"thread_id": key})))
+    assert [t["index"] for t in latest["turns"]] == [22, 23, 24]
+    assert latest["total_turns"] == 25 and latest["next_before"] == 22
+    older = payload(tools.call(tool("read_chat", {"thread_id": key, "limit": 20, "before": 22})))
+    assert [t["index"] for t in older["turns"]] == list(range(2, 22))
+    first = payload(tools.call(tool("read_chat", {"thread_id": key, "before": 2})))
+    assert [t["answer"] for t in first["turns"]] == ["A0", "A1"]
+    assert first["next_before"] is None
+    for args in ({"thread_id": "missing"}, {"thread_id": key, "limit": 21}):
+        assert "error" in payload(tools.call(tool("read_chat", args)))
+    no_chats = PaperTools(library, [], Event())
+    assert "error" in payload(no_chats.call(tool("read_chat", {"thread_id": key})))

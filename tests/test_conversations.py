@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from threading import Event
 
@@ -300,3 +301,57 @@ def test_save_failure_retains_answer_for_retry(qtbot, library, tmp_path, monkeyp
     assert panel.store.turns(panel.conversation)[0]["answer"] == "Keep this answer"
     assert panel.unsaved_turn is None
     assert panel.send_button.isEnabled()
+
+
+def test_mentions_and_side_chat_pass_thread_ids_and_read_parent(
+    qtbot, library, tmp_path, monkeypatch
+):
+    panel = panel_for(qtbot, library, tmp_path)
+    store = panel.store
+    other = store.create_conversation()
+    store.rename_conversation(other, "Transformer notes")
+    for index in range(5):
+        store.append(other, {"question": f"Q{index}", "answer": f"A{index}"})
+    sent = []
+
+    def reply(_connection, _secrets, body, tools):
+        sent.append((body, tools))
+        return "Answer", {}
+
+    monkeypatch.setattr("papercraft.chat.paper_reply", reply)
+    qtbot.keyClicks(panel.composer, "Compare with @trans")
+    assert panel.composer.completer.popup().isVisible()
+    qtbot.keyClick(panel.composer.completer.popup(), Qt.Key.Key_Return)
+    assert panel.composer.toPlainText() == "Compare with @Transformer notes "
+    panel.send()
+    qtbot.waitUntil(lambda: panel.job is None)
+    body, tools = sent[-1]
+    source = json.loads(body["messages"][-1]["content"][0]["text"].split("\n", 1)[1])
+    assert source["current_thread_id"] == panel.conversation
+    assert source["mentioned_chats"] == [{"thread_id": other, "title": "Transformer notes"}]
+    assert store.turns(panel.conversation)[0]["mentions"] == source["mentioned_chats"]
+    assert not panel.composer.mentions
+    panel.composer.mentions.update({"@Notes": "short", "@Notes from Friday": "long"})
+    assert panel.composer.mentioned("See @Notes from Friday") == [
+        {"thread_id": "long", "title": "Notes from Friday"}
+    ]
+    read = tools.read_chat({"thread_id": other})
+    assert [t["question"] for t in read["turns"]] == ["Q2", "Q3", "Q4"]
+    assert read["next_before"] == 2
+
+    panel.open_side({"text": "Context", "page": None, "title": "Origin"})
+    side = panel.side_pane.panel
+    side.composer.setPlainText("Tangent")
+    side.send()
+    qtbot.waitUntil(lambda: side.job is None)
+    body, tools = sent[-1]
+    source = json.loads(body["messages"][-1]["content"][0]["text"].split("\n", 1)[1])
+    assert source["parent_thread"]["thread_id"] == panel.conversation
+    assert source["current_thread_id"] is None
+    assert any("parent_thread.thread_id" in s["text"] for s in body["system"])
+    assert tools.read_chat({"thread_id": panel.conversation})["turns"][0]["answer"] == "Answer"
+    side.composer.setPlainText("Follow-up")
+    side.send()
+    qtbot.waitUntil(lambda: side.job is None)
+    assert not any("parent_thread.thread_id" in s["text"] for s in sent[-1][0]["system"])
+    panel.close_side()

@@ -255,6 +255,7 @@ class TemporaryChatStore:
     temporary = True
 
     def __init__(self, parent_store):
+        self.saved = parent_store
         self.library = parent_store.library
         self.connectors = parent_store.connectors
         self.connections = parent_store.connections
