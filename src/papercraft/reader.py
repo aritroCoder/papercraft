@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QBuffer,
+    QEvent,
     QEventLoop,
     QIODevice,
     QMargins,
@@ -180,7 +181,7 @@ class Reader(QWidget):
         layout.addWidget(self.ocr_status)
         self.search_panel = QFrame(objectName="readerbar")
         search_row = QHBoxLayout(self.search_panel)
-        self.search_button.toggled.connect(self.search_panel.setVisible)
+        self.search_button.toggled.connect(self.search_toggled)
         self.search_panel.hide()
         search_row.setContentsMargins(20, 10, 20, 10)
         self.search = QLineEdit()
@@ -196,6 +197,13 @@ class Reader(QWidget):
         self.find_next.setEnabled(False)
         self.find_next.clicked.connect(self.next_match)
         search_row.addWidget(self.find_next)
+        self.close_search = QPushButton(objectName="iconButton")
+        self.close_search.setFixedSize(30, 30)
+        self.close_search.setAccessibleName("Close find")
+        self.close_search.setToolTip("Close find · Esc")
+        self.close_search.clicked.connect(lambda: self.search_button.setChecked(False))
+        search_row.addWidget(self.close_search)
+        self.search.installEventFilter(self)
         self.add_quote = QPushButton("Add to chat")
         self.add_quote.setToolTip("Select text on a PDF page, then add it to your question")
         self.add_quote.setEnabled(False)
@@ -224,6 +232,7 @@ class Reader(QWidget):
             (self.previous, "left"),
             (self.next, "right"),
             (self.search_button, "search"),
+            (self.close_search, "close"),
             (self.back_button, "left"),
         ):
             button.setIcon(icon(name, theme.muted))
@@ -232,6 +241,25 @@ class Reader(QWidget):
     def focus_search(self):
         self.search_button.setChecked(True)
         self.search.setFocus()
+
+    def search_toggled(self, shown):
+        self.search_panel.setVisible(shown)
+        if not shown:
+            self.search.clear()
+            self.view.setFocus()
+
+    def eventFilter(self, watched, event):
+        # Claim Escape before the window's "Back to abstract" shortcut sees it.
+        if (
+            watched is self.search
+            and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+            and event.key() == Qt.Key.Key_Escape
+        ):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.search_button.setChecked(False)
+            return True
+        return super().eventFilter(watched, event)
 
     def open(self, path: str, page: int = 0):
         if not self.close_document():

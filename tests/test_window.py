@@ -1,5 +1,5 @@
 import pytest
-from PySide6.QtCore import QSettings, QSize
+from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication
 
@@ -196,6 +196,14 @@ def test_find_shortcut_opens_collapsed_pdf_search(qtbot, library, make_pdf, tmp_
     window.focus_search()
     assert window.reader.search_panel.isVisible()
     assert window.reader.search_button.isChecked()
+    window.reader.search.setText("memory")
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    qtbot.keyClick(window.reader.search, Qt.Key.Key_Escape)
+    assert not window.reader.search_panel.isVisible()
+    assert not window.reader.search_button.isChecked()
+    assert window.reader.search.text() == ""
+    assert window.reader.isVisible()
 
 
 def test_settings_preserves_open_paper_and_chat_draft(qtbot, library, make_pdf, tmp_path):
