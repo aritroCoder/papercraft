@@ -236,3 +236,17 @@ def test_chat_scroll_position_stays_put_across_send_progress_and_response(
     assert all(widget in current_widgets for widget in prior_widgets)
     if use_side_chat:
         root_panel.close_side()
+
+
+def test_saved_history_renders_only_once_the_panel_is_shown(qtbot, library, tmp_path):
+    store = ChatStore(library)
+    conversation = store.create_conversation()
+    store.append(conversation, {"question": "Hidden until shown", "answer": "$x$"})
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("chat/active", conversation)
+    panel = ChatPanel(store, settings, lambda _path: "")
+    qtbot.addWidget(panel)
+    rendered = lambda: any(t.source == "$x$" for t in panel.findChildren(ChatText))  # noqa: E731
+    assert not rendered()
+    panel.show()
+    qtbot.waitUntil(rendered)

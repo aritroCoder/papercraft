@@ -2,7 +2,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QWidget
 
-from papercraft.chrome import WindowResize
+from papercraft.chrome import TitleBar, WindowResize
 
 
 def move(controller, widget, position):
@@ -50,6 +50,17 @@ def test_propagated_edge_events_restore_every_owner_and_custom_cursor(qtbot):
     assert window.cursor().shape() == Qt.CursorShape.ArrowCursor
     assert child.cursor().shape() == Qt.CursorShape.IBeamCursor
     assert child.testAttribute(Qt.WidgetAttribute.WA_SetCursor)
+
+
+def test_title_bar_top_edge_shows_resize_cursor(qtbot):
+    window = QWidget()
+    qtbot.addWidget(window)
+    window.resize(400, 300)
+    title = TitleBar(window)
+    title.setGeometry(0, 0, 400, 36)
+    controller = WindowResize(window)
+    move(controller, title, QPoint(200, 1))
+    assert title.cursor().shape() == Qt.CursorShape.SizeVerCursor
 
 
 def test_resize_cursor_clears_on_enter_and_window_state_changes(qtbot):

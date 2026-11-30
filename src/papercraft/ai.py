@@ -8,12 +8,8 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from uuid import uuid4
 
-import boto3
 import httpx
 import keyring
-from botocore.config import Config
-from botocore.eventstream import EventStreamBuffer
-from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError
 from pypdf import PdfReader
 from PySide6.QtCore import QObject, QRunnable, Signal
 
@@ -490,6 +486,8 @@ def aws_call(connection, secrets, operation, body=None, cancelled=None):
 
 
 def bearer_events(response):
+    from botocore.eventstream import EventStreamBuffer
+
     buffer = EventStreamBuffer()
     for chunk in response.iter_bytes():
         buffer.add_data(chunk)
@@ -552,6 +550,11 @@ def converse_result(events, cancelled=None):
 
 def aws_request(connection, secrets, operation, body=None, cancelled=None):
     """Use per-connection auth, without process-wide AWS environment changes."""
+    # boto3 adds ~0.5 s to app launch, so it loads with the first Bedrock request.
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError
+
     try:
         if connection.auth == "api_key":
             if not secrets.get("api_key"):

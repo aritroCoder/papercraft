@@ -317,7 +317,12 @@ class ChatPanel(QWidget):
         self.composer.textChanged.connect(self.persist_draft)
         self.refresh_connections()
         self.restore_conversation()
-        self.render()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Long math-heavy histories take seconds to typeset, so render after the window paints.
+        if self._body is None:
+            QTimer.singleShot(0, self, lambda: self._body is None and self.render())
 
     def persist_draft(self):
         if self.loading_draft or self.pending:

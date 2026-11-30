@@ -71,7 +71,7 @@ class MathEngine:
 engine = MathEngine()
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=4096)
 def _cached_render(source: str, display: bool):
     try:
         return engine.render(source, display)

@@ -4,6 +4,7 @@ import zlib
 from dataclasses import replace
 from threading import Event
 
+import boto3
 import httpx
 import pytest
 from botocore.exceptions import ClientError
@@ -225,7 +226,7 @@ def test_iam_profile_uses_model_and_region_without_provider_switch(monkeypatch):
             captured["config"] = config
             return Client()
 
-    monkeypatch.setattr(ai.boto3, "Session", Session)
+    monkeypatch.setattr(boto3, "Session", Session)
     connection = Connection(model="other-provider.model", region="eu-west-1", profile="research")
     answer, _ = bedrock_reply(connection, {}, {"messages": []})
     assert captured["session"] == {"region_name": "eu-west-1", "profile_name": "research"}
@@ -247,7 +248,7 @@ def test_service_error_never_echoes_secret_or_prompt(monkeypatch):
                 "Converse",
             )
 
-    monkeypatch.setattr(ai.boto3, "Session", Session)
+    monkeypatch.setattr(boto3, "Session", Session)
     with pytest.raises(ChatError) as error:
         bedrock_reply(Connection(model="model"), {}, {})
     assert "sensitive-key" not in str(error.value)
@@ -274,7 +275,7 @@ def test_real_sdk_signs_iam_even_with_ambient_bearer_token(monkeypatch):
     from botocore.awsrequest import AWSResponse
 
     captured = []
-    original_session = ai.boto3.Session
+    original_session = boto3.Session
 
     class ResponseBytes:
         def stream(self, *_args, **_kwargs):
@@ -300,7 +301,7 @@ def test_real_sdk_signs_iam_even_with_ambient_bearer_token(monkeypatch):
             return client
 
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "must-not-be-used")
-    monkeypatch.setattr(ai.boto3, "Session", Session)
+    monkeypatch.setattr(boto3, "Session", Session)
     connection = Connection(model="provider.model", auth="access_keys")
     body = request_body(connection, "Question", [{"page": 1, "text": "Source"}], None, [])
     answer, _ = bedrock_reply(
@@ -535,7 +536,7 @@ def test_iam_catalog_passes_profile_pagination_to_sdk(monkeypatch):
             assert service == "bedrock"
             return Client()
 
-    monkeypatch.setattr(ai.boto3, "Session", Session)
+    monkeypatch.setattr(boto3, "Session", Session)
     ai.aws_call(Connection(), {}, "list_inference_profiles", {"nextToken": "page2"})
     assert captured == [{"nextToken": "page2"}]
 

@@ -134,7 +134,8 @@ class WindowResize(QObject):
             self.restore_cursor()
         if event.type() not in {QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress}:
             return False
-        if not isinstance(watched, QWidget) or watched.window() is not self.window:
+        # QWidget.window, since widgets such as TitleBar shadow .window with an attribute.
+        if not isinstance(watched, QWidget) or QWidget.window(watched) is not self.window:
             return False
         position = self.window.mapFromGlobal(event.globalPosition().toPoint())
         edges = self.edges_at(position)
