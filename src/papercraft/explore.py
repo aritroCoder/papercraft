@@ -374,8 +374,9 @@ class ExplorePanel(QWidget):
         if same_root and old == new:
             return
         self.root, self.papers = root, list(papers)
-        self.seeds = {p.path for p in papers if p.seed}
-        if same_root and self.saved_map:
+        seeds, self.seeds = self.seeds, {p.path for p in papers if p.seed}
+        if same_root and (self.saved_map or (self.seeds == seeds and self.graph.edges)):
+            # Survey imports and other folder changes keep the map that is on screen.
             self.saved_status()
         elif not self.restore_map(latest=True):
             self.saved_map = None
@@ -594,9 +595,14 @@ class ExplorePanel(QWidget):
                 self.show_graph(self.graph)
             self.library_changed.emit(result.path)
             self.set_status(
-                "Added to your folder as a Seed paper."
-                if self.import_as_seed
-                else "Added to your folder as a Survey paper. The map is unchanged."
+                f"Added to your folder as a {'Seed' if self.import_as_seed else 'Survey'} paper."
+                + (
+                    " No PDF was found online; choose it from Reading."
+                    if result.status == "missing"
+                    else ""
+                    if self.import_as_seed
+                    else " The map is unchanged."
+                )
             )
         self.build_context = None
         if error:
@@ -736,7 +742,7 @@ class ExplorePanel(QWidget):
         self.preview_button.setEnabled(paper is not None)
         self.add_button.setEnabled(bool(paper and self.root) and not busy)
         self.local_button.setEnabled(self.add_button.isEnabled())
-        self.local_button.setVisible(bool(paper and not paper.local_paths and paper.pdf_url))
+        self.local_button.setVisible(bool(paper and not paper.local_paths))
         self.doi_button.setVisible(
             bool(paper and (paper.needs_doi or (paper.local_paths and paper.doi)))
         )
@@ -871,9 +877,7 @@ class ExplorePanel(QWidget):
             if seed
             else "In your folder as a Survey paper. Explore doesn’t map it."
             if paper.local_paths
-            else "Adds the open-access PDF to your folder as a Seed or Survey paper."
-            if paper.pdf_url
-            else "Choose a local PDF to copy into this folder as a Seed or Survey paper."
+            else "Adds it to your folder as a Seed or Survey paper, with any PDF found online."
         )
 
     def preview_paper(self):
@@ -909,7 +913,7 @@ class ExplorePanel(QWidget):
         paper = self.graph.nodes.get(identity or self.selected)
         if not paper or paper.local_paths or self.job or self.indexing or not self.root:
             return
-        if source is None and (local or not paper.pdf_url):
+        if source is None and local:
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 f"Choose the PDF for {paper.title}",
@@ -933,7 +937,7 @@ class ExplorePanel(QWidget):
             ),
             importing=True,
         )
-        self.set_status("Adding PDF to your folder…")
+        self.set_status("Adding PDF to your folder…" if source else "Finding a PDF to add…")
 
     def link_doi(self):
         paper = self.graph.nodes.get(self.selected)

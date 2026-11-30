@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from papercraft.indexing import extract_paper
+from papercraft.library import Paper
 from papercraft.references import (
     DiscoveryError,
     ReferencePaper,
@@ -92,6 +93,13 @@ def copy_pdf(source, target, cancel):
         target.write(chunk)
 
 
+def pdf_names(work, folder):
+    stem = re.sub(r"[^\w -]", "", work.title, flags=re.UNICODE).strip()[:70] or "Paper"
+    digest = hashlib.sha256(work.id.encode()).hexdigest()[:10]
+    for suffix in range(1000):
+        yield folder / (f"{stem}-{digest}" + (f"-{suffix}" if suffix else "") + ".pdf")
+
+
 def import_paper(
     work: ReferencePaper,
     folder: Path,
@@ -100,8 +108,13 @@ def import_paper(
     source: Path | None = None,
     client=None,
     seed: bool = False,
+    target: Path | None = None,
 ):
-    """Return an indexed local paper. A failed import leaves no partial PDF behind."""
+    """Return an indexed local paper. A failed import leaves no partial PDF behind.
+
+    Without a source, any PDF the preview can find is used. If none is found the paper
+    is still added, as a "missing" entry at the path its PDF should later be saved to.
+    """
     folder = folder.resolve(strict=True)
     if not folder.is_dir():
         raise DiscoveryError("The papers folder is unavailable.")
@@ -110,6 +123,32 @@ def import_paper(
             store.library.set_seed(str(folder), paper.path, seed)
             return paper
     check_cancel(cancel)
+    if source is None:
+        from papercraft.preview_pdf import prepare_preview  # preview_pdf imports this module
+
+        try:
+            source = Path(
+                prepare_preview(
+                    work,
+                    store,
+                    cancel,
+                    download=lambda url, path, cancel: download_pdf(url, path, cancel, client),
+                )
+            )
+        except DiscoveryError:
+            path = next(path for path in pdf_names(work, folder) if not path.exists())
+            missing = Paper(
+                str(path),
+                work.title,
+                work.authors,
+                work.year,
+                work.abstract,
+                status="missing",
+                detail="No PDF was found online. Find the PDF yourself, then choose it here.",
+                doi=work.doi,
+            )
+            store.register_import(str(folder), missing, work.doi, seed)
+            return store.library.get(missing.path)
     handle, temp_name = tempfile.mkstemp(prefix=".papercraft-", suffix=".part", dir=folder)
     os.close(handle)
     temporary = Path(temp_name)
@@ -117,15 +156,10 @@ def import_paper(
     created = False
     registered = False
     try:
-        if source:
-            # A user's local PDF may already be in the folder; do not duplicate it.
-            source = source.resolve(strict=True)
-            with source.open("rb") as incoming, temporary.open("wb") as outgoing:
-                copy_pdf(incoming, outgoing, cancel)
-        elif work.pdf_url:
-            download_pdf(work.pdf_url, temporary, cancel, client)
-        else:
-            raise DiscoveryError("No open-access PDF is available. Choose a local PDF to add.")
+        # A user's local PDF may already be in the folder; do not duplicate it.
+        source = source.resolve(strict=True)
+        with source.open("rb") as incoming, temporary.open("wb") as outgoing:
+            copy_pdf(incoming, outgoing, cancel)
         check_cancel(cancel)
         with temporary.open("rb") as incoming:
             if not incoming.read(1024).lstrip().startswith(b"%PDF-"):
@@ -134,14 +168,10 @@ def import_paper(
         if extracted.status in {"error", "locked"} or not extracted.pages:
             raise DiscoveryError("This PDF could not be read. Choose a valid, unlocked copy.")
         check_cancel(cancel)
-        if source and source.is_relative_to(folder) and source.suffix.casefold() == ".pdf":
+        if source.is_relative_to(folder) and source.suffix.casefold() == ".pdf":
             destination = source
         else:
-            stem = re.sub(r"[^\w -]", "", work.title, flags=re.UNICODE).strip()[:70] or "Paper"
-            digest = hashlib.sha256(work.id.encode()).hexdigest()[:10]
-            for suffix in range(1000):
-                name = f"{stem}-{digest}" + (f"-{suffix}" if suffix else "") + ".pdf"
-                destination = folder / name
+            for destination in [target] if target else pdf_names(work, folder):
                 try:
                     output = destination.open("xb")
                 except FileExistsError:

@@ -3,6 +3,7 @@
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import (
@@ -53,7 +54,9 @@ from papercraft.icons import icon
 from papercraft.indexing import IndexResult, IndexWorker
 from papercraft.library import Library, Note, Paper
 from papercraft.notebook import NoteDelegate, NotePane, parse_page_link, plain_to_markdown
+from papercraft.paper_import import import_paper
 from papercraft.reader import Reader
+from papercraft.references import DiscoveryError, ReferencePaper
 from papercraft.settings import ConnectionSettings
 from papercraft.tags import FilterButton, TagChip, TagPicker, paint_tag
 from papercraft.themes import THEMES, apply_theme
@@ -204,12 +207,13 @@ class PaperDelegate(QStyledItemDelegate):
                 ],
             )
         )
-        if paper.status in {"error", "locked", "scanned"}:
+        if paper.status in {"error", "locked", "scanned", "missing"}:
             details = (
                 {
                     "error": "Unable to index",
                     "locked": "Password protected",
                     "scanned": "No text layer",
+                    "missing": "PDF needed",
                 }[paper.status]
                 + " · "
                 + details
@@ -800,8 +804,16 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(papers)
         move = menu.addAction("Move to Survey" if paper.seed else "Move to Seed")
-        if menu.exec(papers.viewport().mapToGlobal(pos)) is move:
+        remove = (
+            menu.addAction("Remove from library")
+            if paper.status == "missing" and not Path(paper.path).is_file()
+            else None
+        )
+        chosen = menu.exec(papers.viewport().mapToGlobal(pos))
+        if chosen is move:
             self.set_shelf(paper.path, not paper.seed)
+        elif chosen and chosen is remove:
+            self.remove_missing(paper.path)
 
     def set_shelf(self, path, seed):
         if self.explore.job:
@@ -853,14 +865,15 @@ class MainWindow(QMainWindow):
 
     def preview_reference(self, path):
         paper = self.library.get(path)
-        if paper is None or not Path(path).is_file():
+        missing = paper is not None and paper.status == "missing"
+        if paper is None or not (missing or Path(path).is_file()):
             self.statusBar().showMessage("This local PDF is unavailable. Refresh the folder.", 6000)
             return
         self.set_workspace("reading")
         self.search.clear()
         self.filter_popup.clear()
         self.populate(preferred=path)
-        if self.current and self.current.path == path:
+        if self.current and self.current.path == path and Path(path).is_file():
             self.read_paper()
 
     def update_sheet_width(self):
@@ -1385,6 +1398,43 @@ class MainWindow(QMainWindow):
                 self.current = self.library.get(paper.path)
                 self.update_overview()
 
+    def find_pdf(self):
+        paper = self.current
+        if not paper or self.explore.job:
+            return
+        source, _ = QFileDialog.getOpenFileName(
+            self, f"Choose the PDF for {paper.title}", self.root, "PDF documents (*.pdf)"
+        )
+        if not source:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            # ponytail: copies and indexes on the UI thread; use the pool if big PDFs stall it.
+            added = import_paper(
+                ReferencePaper(paper.path, paper.title, doi=paper.doi),
+                Path(self.root),
+                self.explore.store,
+                Event(),
+                source=Path(source),
+                seed=self.is_seed(paper.path),
+                target=Path(paper.path),
+            )
+        except (DiscoveryError, OSError) as error:
+            QMessageBox.warning(self, "PDF not added", str(error))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if added.path != paper.path:
+            # The chosen PDF was already in the folder, so it replaces the entry without a PDF.
+            self.library.detach(self.root, paper.path)
+        self.reload_library(added.path)
+        self.statusBar().showMessage(f"PDF added: {Path(added.path).name}", 8000)
+
+    def remove_missing(self, path):
+        self.library.detach(self.root, path)
+        self.reload_library()
+        self.explore.set_seeds({p.path for p in self.all_papers if p.seed})
+
     def toggle_shelf(self):
         if self.current:
             self.set_shelf(self.current.path, not self.is_seed(self.current.path))
@@ -1434,10 +1484,13 @@ class MainWindow(QMainWindow):
             if p.pages
             else "Page count unavailable"
         )
-        self.size_chip.setText(readable_size(p.size))
+        missing = p.status == "missing" and not Path(p.path).is_file()
+        self.size_chip.setText("No PDF yet" if missing else readable_size(p.size))
+        self.type_chip.setVisible(not missing)
         self.abstract_label.setText(
             p.abstract
             or {
+                "missing": "An abstract wasn’t found for this paper.",
                 "locked": "This paper is password protected.",
                 "scanned": "An abstract is not available for this scanned PDF.",
                 "error": "This PDF could not be indexed.",
@@ -1451,8 +1504,10 @@ class MainWindow(QMainWindow):
         self.bookmark_button.setChecked(bool(p.bookmarked))
         self.tag_button.setEnabled(True)
         self.update_tag_row()
-        self.read_button.setEnabled(Path(p.path).is_file())
-        self.read_button.setText("Unlock & read" if p.status == "locked" else "Read paper")
+        self.read_button.setEnabled(missing or Path(p.path).is_file())
+        self.read_button.setText(
+            "Find PDF…" if missing else "Unlock & read" if p.status == "locked" else "Read paper"
+        )
         seed = self.is_seed(p.path)
         self.shelf_button.setText("Move to Survey" if seed else "Move to Seed")
         self.shelf_button.setToolTip(
@@ -1490,6 +1545,9 @@ class MainWindow(QMainWindow):
         if self.workspace_mode == "explore":
             self.set_workspace("reading")
         if not self.current:
+            return
+        if self.current.status == "missing" and not Path(self.current.path).is_file():
+            self.find_pdf()
             return
         if not Path(self.current.path).is_file():
             QMessageBox.warning(

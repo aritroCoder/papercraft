@@ -1,11 +1,18 @@
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from papercraft.annotations import Annotation
 from papercraft.indexing import index_folder
-from papercraft.references import Cancelled, ReferenceGraph, ReferencePaper, ReferenceStore
+from papercraft.references import (
+    Cancelled,
+    DiscoveryError,
+    ReferenceGraph,
+    ReferencePaper,
+    ReferenceStore,
+)
 from papercraft.themes import THEMES
 from papercraft.window import MainWindow
 
@@ -233,7 +240,7 @@ def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
             pass
 
     window.explore.client_factory = LocalClient
-    seed_action = window.explore.add_button.menu().actions()[0]
+    seed_action = window.explore.local_button.menu().actions()[0]
     assert seed_action.text().startswith("Seed")
     seed_action.trigger()
     qtbot.waitUntil(lambda: len(window.all_papers) == 3, timeout=10000)
@@ -256,6 +263,44 @@ def test_add_seed_copies_pdf_and_rebuilds_without_changing_current_paper(
     window.explore.preview_button.click()
     assert window.workspace_mode == "reading"
     assert window.current.title == "A shared foundation"
+
+
+def test_add_without_a_pdf_keeps_the_paper_until_its_pdf_is_chosen_in_reading(
+    qtbot, library, tmp_path, make_pdf, monkeypatch
+):
+    window = make_window(qtbot, library, tmp_path, make_pdf)
+    window.set_workspace("explore")
+    window.explore.show_graph(fake_graph(window))
+    window.explore.select_paper("doi:10.1234/shared")
+
+    def nothing_online(*_args, **_kwargs):
+        raise DiscoveryError("No readable online PDF was found.")
+
+    monkeypatch.setattr("papercraft.preview_pdf.prepare_preview", nothing_online)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: pytest.fail("Unexpected picker"))
+    survey_action = window.explore.add_button.menu().actions()[1]
+    assert survey_action.text().startswith("Survey")
+    survey_action.trigger()
+    qtbot.waitUntil(
+        lambda: window.explore.job is None and len(window.all_papers) == 3, timeout=10000
+    )
+    added = next(p for p in window.all_papers if p.title == "A shared foundation")
+    assert added.status == "missing" and not added.seed and not Path(added.path).exists()
+    assert "No PDF was found" in window.explore.status
+    index_folder(library, Path(window.root))
+    assert added.path in {p.path for p in library.papers(window.root)}
+
+    window.explore.preview_button.click()
+    assert window.workspace_mode == "reading"
+    assert window.current.path == added.path
+    assert window.read_button.text() == "Find PDF…"
+    source = make_pdf(tmp_path / "downloads" / "shared.pdf", title="A shared foundation")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+    window.read_button.click()
+    assert Path(added.path).is_file()
+    assert window.current.path == added.path and window.current.status != "missing"
+    assert window.read_button.text() == "Read paper"
+    assert not window.is_seed(added.path)
 
 
 def test_close_cancels_background_work_and_folder_changes_are_guarded(

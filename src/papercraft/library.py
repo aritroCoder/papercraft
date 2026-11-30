@@ -313,10 +313,21 @@ class Library:
                 "UPDATE library_files SET seed=? WHERE root=? AND path=?", (int(seed), root, path)
             )
 
-    def reconcile(self, root: str, seen: set[str]):
-        """Remove stale folder membership, keeping notes if a file returns later."""
+    def detach(self, root: str, path: str):
         with self.connect() as db:
-            existing = db.execute("SELECT path FROM library_files WHERE root=?", (root,)).fetchall()
+            db.execute("DELETE FROM library_files WHERE root=? AND path=?", (root, path))
+
+    def reconcile(self, root: str, seen: set[str]):
+        """Remove stale folder membership, keeping notes if a file returns later.
+
+        Papers added without a PDF ("missing") stay until their PDF is chosen or removed.
+        """
+        with self.connect() as db:
+            existing = db.execute(
+                "SELECT f.path FROM library_files f JOIN papers p ON p.path=f.path "
+                "WHERE f.root=? AND p.status!='missing'",
+                (root,),
+            ).fetchall()
             db.executemany(
                 "DELETE FROM library_files WHERE root=? AND path=?",
                 [(root, row[0]) for row in existing if row[0] not in seen],

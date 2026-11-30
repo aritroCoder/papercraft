@@ -24,7 +24,7 @@ references; they are not part of the application or installers.
 - **Shared roots** reference graph with 1–4 levels, shared-paper deduplication, and paper previews.
 - **Seed and Survey** headings in the library: Explore maps only Seed papers; Survey papers are
   kept for a literature review. New PDFs start in Survey.
-- **Add** imports a reference PDF into the folder as a Seed or Survey paper.
+- **Add** imports a reference paper as a Seed or Survey paper, with any PDF found online.
 - Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
 - Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
 - PDF pen, text/freehand highlighter, whole-mark eraser, undo/redo, PDF saving, and recovery drafts.
@@ -209,11 +209,12 @@ distance from any seed.
    **Choose local PDF…** or **Open paper page**. Downloads can be cancelled.
    **Add** can copy the previewed PDF into your folder as a Seed or Survey paper when
    you want to keep it. For local papers, **Preview in Reading** opens the full PDF directly.
-5. **Add** asks whether the paper is a Seed or a Survey paper, then downloads a PDF when Crossref supplies a PDF link and an
-   explicit Creative Commons license. Otherwise it opens a local PDF picker.
-   **Choose local PDF…** remains available when a download source exists but
-   cannot be used. The PDF is validated, copied into the active folder without
-   overwriting files, and indexed. A new Seed paper becomes level 0 and the map
+5. **Add** asks whether the paper is a Seed or a Survey paper, then looks for a PDF
+   the same way **Preview** does. If none is found, the paper is still added with its
+   metadata and marked **PDF needed**; select it in Reading and use **Find PDF…** to
+   choose the file yourself (papers without a PDF can also be removed from their
+   right-click menu). **Choose local PDF…** adds a PDF you already have. The PDF is
+   validated, copied into the active folder without overwriting files, and indexed. A new Seed paper becomes level 0 and the map
    rebuilds around the expanded seed set; a new Survey paper leaves the map unchanged. Imports are limited to 64 MB; encrypted
    or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
    bookmarks, reading pages, and source files are preserved.
