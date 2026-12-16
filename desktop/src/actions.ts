@@ -61,7 +61,7 @@ export async function init() {
     if (kind === 'enrich') store.set({ enriching: '' });
   });
   on('backend.exit', () => toast('The Papercraft service restarted. Your library is safe.'));
-  const data = await call<LibraryState & { version: string; prefs: Record<string, any> }>('app.init');
+  const data = await call<LibraryState & { version: string; prefs: Record<string, any>; update: Update | null }>('app.init');
   const prefs = data.prefs;
   applyTheme(prefs.theme || 'Still');
   store.set({
@@ -72,6 +72,8 @@ export async function init() {
     grid: Boolean(prefs.libraryGrid),
     chat: prefs.chatActive || '',
     autoUpdates: prefs.autoUpdates !== false,
+    update: data.update,
+    updateChecked: prefs.updateChecked || 0,
   });
   bridge.appInfo().then(({ packaged }) => store.set({ packaged }));
   scheduleUpdateChecks();
@@ -203,14 +205,15 @@ export const paperOf = (path: string) => store.get().byPath.get(path);
 
 export async function checkUpdates() {
   const update = await job<Update | null>('updates.check');
-  store.set({ update });
+  if (!store.get().updateInstalled) store.set({ update, updateChecked: Date.now() / 1000 });
   return update;
 }
 
 function scheduleUpdateChecks() {
-  // Background checks stay quiet on failure; Settings → Updates reports errors.
+  // Background checks stay quiet on failure; Settings → About reports errors.
   const tick = () => {
-    if (store.get().autoUpdates) checkUpdates().catch(() => {});
+    const { autoUpdates, updateInstalled } = store.get();
+    if (autoUpdates && !updateInstalled) checkUpdates().catch(() => {});
   };
   setTimeout(tick, 5000);
   setInterval(tick, 3600_000);

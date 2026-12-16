@@ -133,7 +133,7 @@ function Rail() {
         <Btn
           className="nav update-chip"
           onClick={() => {
-            store.set({ settingsTab: 'Updates' });
+            store.set({ settingsTab: 'About' });
             go('settings');
           }}
         >

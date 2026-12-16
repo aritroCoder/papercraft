@@ -227,12 +227,32 @@ def test_instant_jobs_release_their_slot(tmp_path):
 
 
 def test_source_update_installs_from_a_check_result(service, monkeypatch):
+    from papercraft.updates import Update
+
+    found = Update("9.0.0", "v9.0.0", "https://example", "a" * 40, "b" * 40)
+    monkeypatch.setattr("papercraft.updates.execute", lambda install=None, installed=False: found)
+    checked = service.events.done(service.rpc_updates_check()["job"])["result"]
+    assert checked["installer"] is False and checked["tag"] == "v9.0.0"
+
     installed = []
     monkeypatch.setattr("papercraft.updates.execute", lambda update=None: installed.append(update))
-    update = {"current": "a" * 40, "target": "b" * 40, "subject": "Fix", "installer": False}
-    started = service.rpc_updates_install(update)
+    started = service.rpc_updates_install(checked)
     assert service.events.done(started["job"])["error"] == ""
-    assert (installed[0].current, installed[0].target) == ("a" * 40, "b" * 40)
+    assert installed == [found]
+
+
+def test_found_release_survives_restart_until_reached(service, monkeypatch):
+    newer = {"version": "9.0.0", "tag": "v9.0.0", "installer": False}
+    service.prefs.update(update=newer)
+    assert service.rpc_app_init()["update"] == newer
+    monkeypatch.setattr("papercraft.backend.__version__", "9.0.0")
+    assert service.rpc_app_init()["update"] is None
+    service.prefs.update(update={**newer, "installer": True}, updateChecked=1)
+    monkeypatch.setattr("papercraft.backend.__version__", "0.0.1")
+    assert service.rpc_app_init()["update"] is None
+    service.prefs.update(update={**newer, "version": "9.1.0-rc1"})
+    monkeypatch.setattr("papercraft.backend.__version__", "9.0.0")
+    assert service.rpc_app_init()["update"] is None
 
 
 def test_map_state_starts_from_seed_shelf(service):

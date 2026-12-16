@@ -175,7 +175,8 @@ try {
 
   // ---- automatic updates setting ----
   await page.locator('.rail').getByRole('button', { name: /^Settings/ }).click();
-  await page.locator('.index').getByRole('button', { name: /Updates/ }).click();
+  await page.locator('.index').getByRole('button', { name: /About/ }).click();
+  await page.getByRole('button', { name: 'Check for updates' }).waitFor();
   await page.getByLabel(/Check automatically/).uncheck();
   const prefs = JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8'));
   assert.equal(prefs.autoUpdates, false);

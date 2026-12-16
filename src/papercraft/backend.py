@@ -311,6 +311,7 @@ class Service:
             "dataDir": str(self.data_dir),
             "thumbDir": str(self.thumbs),
             "prefs": self.prefs.values,
+            "update": self.known_update(),
             **self.library_state(),
         }
 
@@ -1183,38 +1184,32 @@ class Service:
         from papercraft.updates import execute
 
         def run(job):
-            if getattr(sys, "frozen", False):
-                return self.installer_update()
-            update = execute()
-            return {**asdict(update), "installer": False} if update else None
+            installed = bool(getattr(sys, "frozen", False))
+            update = execute(installed=installed)
+            found = {**asdict(update), "installer": installed} if update else None
+            self.prefs.update(update=found, updateChecked=time.time())
+            return found
 
         return self.start_job("updates", run)
 
-    @staticmethod
-    def installer_update():
-        """Installed builds compare their bundled commit with GitHub main."""
-        import httpx
+    def known_update(self):
+        """The last release a check found, kept across restarts until this build reaches it."""
+        from papercraft.updates import version_key
 
-        from papercraft.updates import UpdateError, latest
-
-        bundled = Path(getattr(sys, "_MEIPASS", "")) / "revision.txt"
-        current = bundled.read_text().strip() if bundled.exists() else ""
-        if len(current) != 40:
-            raise UpdateError("This build has no revision information, so it can't check.")
+        update = self.prefs.get("update")
         try:
-            with httpx.Client(timeout=httpx.Timeout(20, connect=6)) as client:
-                sha, subject = latest(client)
-        except httpx.HTTPError as exc:
-            raise UpdateError("Update connection failed or timed out. Try again later.") from exc
-        if sha == current:
+            offered, mine = version_key(update["version"]), version_key(__version__)
+            newer = offered > mine and (offered[3] or not mine[3])
+            same_kind = update["installer"] == bool(getattr(sys, "frozen", False))
+        except (TypeError, KeyError):
             return None
-        return {"current": current, "target": sha, "subject": subject, "installer": True}
+        return update if newer and same_kind else None
 
     def rpc_updates_install(self, update):
         from papercraft.updates import Update, execute
 
         def run(job):
-            execute(Update(update["current"], update["target"], update["subject"]))
+            execute(Update(**{k: update[k] for k in Update.__dataclass_fields__}))
             return True
 
         return self.start_job("install", run)

@@ -23,7 +23,7 @@ Tags replace the old **Saved** bookmark: filter by any tag from the sidebar or t
 - Search by title, author, filename, or abstract, with sorting and tag filters.
 - Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
 - **Library / Explore / Notes / Chats** in the sidebar, preserving the open PDF and chat draft.
-- Background checks for GitHub main, with an install prompt and optional restart.
+- Background checks for new GitHub releases, with an install prompt and optional restart.
 - Saved literature reviews per folder, keyboard screening, online scholarly search,
   review notes, citation keys and BibTeX export.
 - **Shared roots** reference graph with 1–4 levels, shared-paper deduplication, and paper previews.
@@ -99,9 +99,9 @@ npm run package        # freezes the Python service, builds the window, runs ele
 
 Installers land in `desktop/release/`. The app bundles its own Python service
 (`packaging/service.spec`), so users need neither Python nor uv. Installed builds check GitHub
-main in the background and link to the newest installer; source checkouts can **Install
-update** and **Restart now**, which runs `uv sync` and rebuilds the window first. Turn
-background checks off in **Settings → Updates**.
+releases in the background and link to the newest one's installers; source checkouts can
+**Install update** and **Restart now**, which runs `uv sync` and rebuilds the window first.
+Turn background checks off in **Settings → About**.
 
 Open **Settings → Appearance** to choose a theme. Refresh checks for added, changed, or
 removed PDFs. The library also refreshes on startup. **Settings → About → Re-extract all
@@ -546,30 +546,32 @@ the rest of the answer still renders.
 
 ## Updating Papercraft
 
-Open **Settings → Updates** and choose **Check for updates**. By default the app also
-checks shortly after launch and once per hour while open; turn off automatic checks
-there to check only on request. Background failures stay quiet. Use the manual check
-for an error message.
+**Settings → About** shows the running version and a **Check for updates** button with
+the time of the last check. By default the app also checks shortly after launch and once
+per hour while open; turn off automatic checks there to check only on request. Background
+failures stay quiet. Use the manual check for an error message.
 
-Papercraft follows the commit on [GitHub main](https://github.com/aritroCoder/papercraft/tree/main),
-including changes that keep the same application version. A newer commit
-shows **Update available** in the sidebar. Review the commit summary and
-IDs before installing. Updates rely on GitHub HTTPS and the repository's
-maintainers. They have no separate publisher signature. Checks contact GitHub
-without sending library files, notes or chat data.
+Papercraft updates only to published
+[GitHub releases](https://github.com/aritroCoder/papercraft/releases), never to
+unreleased commits on main. It compares its version with release tags (`vX.Y.Z` or
+`vX.Y.Z-rcN`). Builds on a release candidate are offered newer candidates and final
+releases; builds on a final release are offered final releases only. A newer release
+shows **Update available** in the sidebar, and the app remembers it across restarts until
+you install it. When GitHub's API rate limit is reached, the check reads the public
+release feed instead. Updates rely on GitHub HTTPS and the repository's maintainers. They
+have no separate publisher signature. Checks contact GitHub without sending library
+files, notes or chat data.
 
 - **Running from source.** **Install update** requires a clean checkout of `main`
-  with `origin` pointing to this repository. It fetches the branch and
-  fast-forwards to the approved commit only. Local edits, untracked files,
-  a different branch, a changed remote tip or diverging history stop the
-  update. Papercraft never resets or stashes work. **Restart now** runs
-  `uv sync --locked` (when uv is on PATH), reinstalls the window's npm packages,
-  rebuilds the window and relaunches. This runs code from the repository and can
-  include unreleased changes.
-- **Installed desktop app.** The app compares its bundled commit with GitHub main
-  and links to the newest installer on the
-  [releases page](https://github.com/aritroCoder/papercraft/releases). Builds made
-  without Git revision information cannot check for updates.
+  with `origin` pointing to this repository. It fetches the release tag and
+  fast-forwards to its commit only. Local edits, untracked files, a different
+  branch, a moved tag or diverging history stop the update. A checkout already
+  ahead of the newest release has nothing to install. Papercraft never resets or
+  stashes work. **Restart now** runs `uv sync --locked` (when uv is on PATH),
+  reinstalls the window's npm packages, rebuilds the window and relaunches.
+- **Installed desktop app.** **Download** opens the release page, where you pick the
+  installer for your platform and run it. Installers don't replace themselves
+  automatically.
 
 ## Installers and releases
 
@@ -594,7 +596,8 @@ stdio protocol before electron-builder runs. A `.deb` can be installed with
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
 such as `v0.0.1-rc1`. Build the installers on each platform, then attach them to a
-GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`).
+GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`). Publishing the release is what
+offers the update to existing installs, so attach the installers before publishing.
 
 **Signing:** Windows Authenticode certificates and Apple Developer signing /
 notarization credentials are not configured. Current builds are suitable for

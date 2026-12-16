@@ -5,7 +5,7 @@ import { applyTheme, checkUpdates, fail, savePref, toast } from './actions';
 import { store, useApp } from './store';
 import type { Connection, Tag } from './types';
 import { THEMES, TAG_COLORS } from './themes';
-import { ask, Btn, prompt } from './ui';
+import { ask, Btn, prompt, relativeTime } from './ui';
 import { createTag } from './App';
 
 const TABS = [
@@ -13,7 +13,6 @@ const TABS = [
   ['Tags', TagIcon],
   ['AI connections', Plug],
   ['Connectors', Globe],
-  ['Updates', RefreshCw],
   ['About', Info],
 ] as const;
 
@@ -467,18 +466,20 @@ function Connectors() {
 }
 
 function Updates() {
+  const version = useApp((s) => s.version);
   const update = useApp((s) => s.update);
+  const checked = useApp((s) => s.updateChecked);
   const auto = useApp((s) => s.autoUpdates);
   const packaged = useApp((s) => s.packaged);
+  const installed = useApp((s) => s.updateInstalled);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
-  const [installed, setInstalled] = useState(false);
   const check = async () => {
     setBusy('check');
     setMessage('');
     try {
       const found = await checkUpdates();
-      if (!found) setMessage('Papercraft is up to date with GitHub main.');
+      if (!found) setMessage(`Papercraft ${version} is up to date. No newer release is published.`);
     } catch (error) {
       setMessage((error as Error).message);
     } finally {
@@ -490,7 +491,7 @@ function Updates() {
     setMessage('');
     try {
       await job('updates.install', { update });
-      setInstalled(true);
+      store.set({ updateInstalled: true, update });
       setMessage('Update installed. Restart to use it; Papercraft rebuilds the window first.');
     } catch (error) {
       setMessage((error as Error).message);
@@ -499,11 +500,69 @@ function Updates() {
     }
   };
   return (
-    <>
-      <p className="sub">
-        Papercraft follows the latest commit on GitHub main. Checks send no library, note or chat data.{' '}
-        {packaged ? 'Installed builds update with a new installer.' : 'Source checkouts fast-forward with Git.'}
-      </p>
+    <div className="card">
+      <div className="row">
+        <h3>Updates</h3>
+        <span className="tiny">{checked ? `Last checked ${relativeTime(checked)}` : 'Not checked yet'}</span>
+      </div>
+      <span className="sub">
+        Papercraft updates to published GitHub releases. Checks send no library, note or chat data.{' '}
+        {packaged ? 'Installed builds update with the release’s installer.' : 'Source checkouts fast-forward to the release tag with Git.'}
+      </span>
+      {update && (
+        <>
+          <div className="row">
+            <b style={{ fontWeight: 580 }}>Papercraft {update.version} is available</b>
+            <span className="tiny">
+              {version} → {update.version}
+            </span>
+          </div>
+          <div className="flex wrap">
+            {update.installer ? (
+              <Btn variant="primary" onClick={() => bridge.openExternal(update.url)}>
+                Download {update.version}
+              </Btn>
+            ) : installed ? (
+              <Btn
+                variant="primary"
+                disabled={busy === 'restart'}
+                onClick={() => {
+                  setBusy('restart');
+                  setMessage('Updating dependencies and rebuilding… Papercraft restarts when this finishes.');
+                  bridge.relaunch({ rebuild: true }).catch((error) => {
+                    setBusy('');
+                    setMessage(`Rebuild failed: ${(error as Error).message}. Run npm run app in desktop/.`);
+                  });
+                }}
+              >
+                {busy === 'restart' && <Loader size={14} className="spin" />}
+                Restart now
+              </Btn>
+            ) : (
+              <Btn variant="primary" disabled={!!busy} onClick={install}>
+                {busy === 'install' && <Loader size={14} className="spin" />}
+                Install update
+              </Btn>
+            )}
+            {!update.installer && (
+              <>
+                <Btn variant="outline" onClick={() => bridge.openExternal(update.url)}>
+                  Release notes
+                </Btn>
+                <Btn variant="outline" onClick={() => bridge.openExternal(`https://github.com/aritroCoder/papercraft/compare/${update.current}...${update.target}`)}>
+                  Review changes
+                </Btn>
+              </>
+            )}
+          </div>
+        </>
+      )}
+      <div>
+        <Btn variant="outline" disabled={!!busy || installed} onClick={check}>
+          {busy === 'check' ? <Loader size={14} className="spin" /> : <RefreshCw size={14} />}
+          Check for updates
+        </Btn>
+      </div>
       <label className="check">
         <input
           type="checkbox"
@@ -515,62 +574,8 @@ function Updates() {
         />
         Check automatically a few seconds after launch and every hour
       </label>
-      <div className="card">
-        {update ? (
-          <>
-            <div className="row">
-              <h3>Update available</h3>
-              <span className="tiny">
-                {update.current.slice(0, 8)} → {update.target.slice(0, 8)}
-              </span>
-            </div>
-            <p>{update.subject}</p>
-            <div className="flex">
-              {update.installer ? (
-                <Btn variant="primary" onClick={() => bridge.openExternal('https://github.com/aritroCoder/papercraft/releases')}>
-                  Download the latest installer
-                </Btn>
-              ) : installed ? (
-                <Btn
-                  variant="primary"
-                  disabled={busy === 'restart'}
-                  onClick={() => {
-                    setBusy('restart');
-                    setMessage('Updating dependencies and rebuilding… Papercraft restarts when this finishes.');
-                    bridge.relaunch({ rebuild: true }).catch((error) => {
-                      setBusy('');
-                      setMessage(`Rebuild failed: ${(error as Error).message}. Run npm run app in desktop/.`);
-                    });
-                  }}
-                >
-                  {busy === 'restart' && <Loader size={14} className="spin" />}
-                  Restart now
-                </Btn>
-              ) : (
-                <Btn variant="primary" disabled={!!busy} onClick={install}>
-                  {busy === 'install' && <Loader size={14} className="spin" />}
-                  Install update
-                </Btn>
-              )}
-              <Btn variant="outline" onClick={() => bridge.openExternal(`https://github.com/aritroCoder/papercraft/compare/${update.current}...${update.target}`)}>
-                Review changes
-              </Btn>
-            </div>
-            {!update.installer && !installed && (
-              <span className="tiny">This runs code from the repository, which can include unreleased changes.</span>
-            )}
-          </>
-        ) : (
-          <div>
-            <Btn variant="outline" disabled={!!busy} onClick={check}>
-              {busy === 'check' ? <Loader size={14} className="spin" /> : <RefreshCw size={14} />}
-              Check for updates
-            </Btn>
-          </div>
-        )}
-        {message && <div className="notice">{message}</div>}
-      </div>
-    </>
+      {message && <div className="notice">{message}</div>}
+    </div>
   );
 }
 
@@ -582,24 +587,30 @@ function About() {
     call<{ dataDir: string }>('app.paths').then(setPaths);
   }, []);
   return (
-    <div className="card">
-      <h3>Papercraft {version}</h3>
-      <span className="sub">A quiet desktop library for research papers.</span>
-      <div className="col" style={{ gap: 6, fontSize: 13 }}>
-        <div>
-          <b>Library folder</b> <span className="sub selectable">{root || 'None'}</span>
+    <>
+      <div className="card">
+        <h3>Papercraft</h3>
+        <span className="sub">A quiet desktop library for research papers.</span>
+        <div className="col" style={{ gap: 6, fontSize: 13 }}>
+          <div>
+            <b>Version</b> <span className="sub selectable">{version}</span>
+          </div>
+          <div>
+            <b>Library folder</b> <span className="sub selectable">{root || 'None'}</span>
+          </div>
+          <div>
+            <b>App data</b> <span className="sub selectable">{paths.dataDir}</span>
+          </div>
         </div>
+        <span className="tiny">Your PDFs stay where they are. Indexing and reading work offline.</span>
         <div>
-          <b>App data</b> <span className="sub selectable">{paths.dataDir}</span>
+          <Btn variant="outline" onClick={() => call('library.refresh', { force: true }).then(() => toast('Re-extracting all metadata…'), fail)}>
+            Re-extract all metadata
+          </Btn>
         </div>
       </div>
-      <span className="tiny">Your PDFs stay where they are. Indexing and reading work offline.</span>
-      <div>
-        <Btn variant="outline" onClick={() => call('library.refresh', { force: true }).then(() => toast('Re-extracting all metadata…'), fail)}>
-          Re-extract all metadata
-        </Btn>
-      </div>
-    </div>
+      <Updates />
+    </>
   );
 }
 
@@ -622,7 +633,6 @@ export function Settings() {
           {tab === 'Tags' && <Tags />}
           {tab === 'AI connections' && <Connections />}
           {tab === 'Connectors' && <Connectors />}
-          {tab === 'Updates' && <Updates />}
           {tab === 'About' && <About />}
         </div>
       </div>

@@ -53,13 +53,17 @@ export interface State {
   note: number;
   autoUpdates: boolean;
   update: Update | null;
+  updateChecked: number;
+  updateInstalled: boolean;
   packaged: boolean;
 }
 
 export interface Update {
+  version: string;
+  tag: string;
+  url: string;
   current: string;
   target: string;
-  subject: string;
   installer: boolean;
 }
 
@@ -96,6 +100,8 @@ let state: State = {
   note: 0,
   autoUpdates: true,
   update: null,
+  updateChecked: 0,
+  updateInstalled: false,
   packaged: false,
 };
 
