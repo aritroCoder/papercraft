@@ -582,7 +582,11 @@ and engine-memory limits.
 ## Installers and releases
 
 Installers are built locally on each target platform (see [Build locally](#build-locally));
-the repository has no hosted CI.
+the repository has no hosted build CI. A cleanup workflow
+([`.github/workflows/cleanup.yml`](.github/workflows/cleanup.yml)) runs daily and whenever a
+release is published. It keeps the two newest workflow artifacts and the two newest published
+releases and deletes the rest; deleted releases keep their Git tags. Run it from the Actions tab
+with **dry run** to preview what it would delete.
 
 | Platform | Output |
 | --- | --- |

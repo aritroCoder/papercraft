@@ -1,0 +1,62 @@
+name: Clean up artifacts and old releases
+
+# Keeps the two newest workflow artifacts and the two newest published releases;
+# everything older is deleted. Release tags are kept, so old versions stay checkable.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List what would be deleted without deleting it
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP: 2
+      DRY_RUN: ${{ inputs.dry_run || false }}
+    steps:
+      - name: Delete all but the newest workflow artifacts
+        run: |
+          # Finish pagination before deleting anything from the collection.
+          gh api --paginate "repos/$GH_REPO/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.created_at, (.expired | tostring), .id, .name] | @tsv' \
+            | sort -r > "$RUNNER_TEMP/artifacts.tsv"
+          kept=0
+          while IFS=$'\t' read -r created expired id name; do
+            if [[ "$expired" == "false" && "$kept" -lt "$KEEP" ]]; then
+              kept=$((kept + 1))
+              echo "Keep artifact $name ($created)"
+              continue
+            fi
+            echo "Delete artifact $name ($created)"
+            [[ "$DRY_RUN" == "true" ]] || gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$id"
+          done < "$RUNNER_TEMP/artifacts.tsv"
+
+      - name: Delete all but the newest published releases
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | [.published_at, .id, .tag_name] | @tsv' \
+            | sort -r > "$RUNNER_TEMP/releases.tsv"
+          tail -n +"$((KEEP + 1))" "$RUNNER_TEMP/releases.tsv" > "$RUNNER_TEMP/old-releases.tsv"
+          head -n "$KEEP" "$RUNNER_TEMP/releases.tsv" | cut -f3 | sed 's/^/Keep release /'
+          while IFS=$'\t' read -r published id tag; do
+            echo "Delete release $tag ($published); the tag stays"
+            [[ "$DRY_RUN" == "true" ]] || gh api --method DELETE "repos/$GH_REPO/releases/$id"
+          done < "$RUNNER_TEMP/old-releases.tsv"
