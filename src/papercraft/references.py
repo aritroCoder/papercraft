@@ -108,6 +108,11 @@ class ReferencePaper:
     references_status: str = ""
     semantic_id: str = ""
     europe_pmc_id: str = ""
+    publication_type: str = ""
+    publisher: str = ""
+    volume: str = ""
+    issue: str = ""
+    pages: str = ""
 
 
 @dataclass
@@ -221,6 +226,24 @@ class ReferenceStore:
                 "INSERT OR REPLACE INTO reference_overrides VALUES (?,?)",
                 (identity, normalize_doi(doi)),
             )
+
+    def with_linked_dois(self, root, papers):
+        """Resolve previously linked PDFs in one read while respecting file changes."""
+        with self.library.connect() as db:
+            links = {
+                row["path"]: row
+                for row in db.execute(
+                    """SELECT l.* FROM reference_links l JOIN library_files f ON f.path=l.path
+                       WHERE f.root=?""",
+                    (str(root),),
+                )
+            }
+        return [
+            replace(p, doi=row["doi"])
+            if (row := links.get(p.path)) and (p.size, p.mtime_ns) == (row["size"], row["mtime_ns"])
+            else p
+            for p in papers
+        ]
 
     def linked_doi(self, paper: Paper):
         with self.library.connect() as db:
@@ -487,6 +510,11 @@ class MetadataResolver:
             "abstract",
             "reference",
             "container-title",
+            "type",
+            "publisher",
+            "volume",
+            "issue",
+            "page",
             "_preview_url",
             "_landing_url",
             "_openalex_id",
@@ -1157,15 +1185,15 @@ def parse_work(item: dict) -> ReferencePaper:
         " ".join(filter(None, [a.get("given"), a.get("family")])) or a.get("name", "")
         for a in (item.get("author") or [])[:30]
     )
-    dates = next(
+    year = next(
         (
-            item[field]["date-parts"]
+            str(parts[0])
             for field in ("published-print", "published-online", "published", "issued")
-            if (item.get(field) or {}).get("date-parts")
+            for parts in (item.get(field) or {}).get("date-parts") or []
+            if parts and re.fullmatch(r"\d{4}", str(parts[0]))
         ),
-        [[]],
+        "",
     )
-    year = str(dates[0][0]) if dates[0] else ""
     # A PDF link alone is not evidence of open access. Require an explicit CC license.
     open_license = any(
         re.match(
@@ -1194,6 +1222,11 @@ def parse_work(item: dict) -> ReferencePaper:
         pdf_url,
         venue=plain("; ".join(filter(None, item.get("container-title") or [])))[:1000],
         source=item.get("_registry", "Crossref"),
+        publication_type=plain(str(item.get("type") or ""))[:80],
+        publisher=plain(str(item.get("publisher") or ""))[:500],
+        volume=plain(str(item.get("volume") or ""))[:80],
+        issue=plain(str(item.get("issue") or ""))[:80],
+        pages=plain(str(item.get("page") or ""))[:100],
         openalex_id=identifier,
         semantic_id=semantic,
         europe_pmc_id=europe,

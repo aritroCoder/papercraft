@@ -5,10 +5,16 @@
 A quiet, native desktop library for research papers. Choose a folder, browse your
 PDFs and their abstracts, and read the original papers inside the app.
 
-The application uses **Qt Widgets and Qt PDF through PySide6**, with SQLite for
-local persistence and pypdf for extraction. It does not use Electron, a webview,
-HTML UI, or Qt WebEngine. The earlier HTML mockups remain in `mockups/` as design
-references; they are not part of the application or installers.
+The desktop app in [`desktop/`](desktop) is built with **Electron, React and pdf.js**. Its
+window talks to a headless Python service (`papercraft.backend`) over line-delimited JSON on
+stdio. The service reuses the same SQLite library, indexing, OCR, metadata, Bedrock chat,
+review, citation-map and annotation code as before, so both front ends share one library,
+notes, chats and reviews. The original **Qt Widgets** window (`uv run papercraft`) is still
+available while the desktop app replaces it. The HTML mockups in `mockups/` are design
+references only.
+
+In the desktop app, tags replace the old **Saved** bookmark: filter by any tag from the
+sidebar or the library's **Filter** menu.
 
 ## What works
 
@@ -52,7 +58,53 @@ returns at the same path. Overlapping folders can share the same paper record.
 
 ## Run from source
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Node.js 22.12 or
+newer, then start the desktop app:
+
+```sh
+uv sync
+cd desktop
+npm install
+npm run app            # build once and open the app
+npm run dev            # or: hot-reload the window while you edit
+```
+
+The app starts the Python service from the repository's `.venv` (or `uv run` when there is
+none). Set `PAPERCRAFT_PYTHON` to use another interpreter. `npm start -- --folder=/path/to/papers`
+opens a folder immediately and `--data-dir=./local-state` keeps a separate test library.
+
+| Desktop app shortcut | Action |
+| --- | --- |
+| Ctrl/Cmd + O · B · R | Choose a folder · toggle the sidebar · refresh the library |
+| `/` or Ctrl/Cmd + F | Search the library or review; find inside an open PDF |
+| Ctrl/Cmd + Shift + A | Toggle Ask Anything |
+| V / P / H / E | Select, pen, highlighter, eraser in the reader |
+| Ctrl/Cmd + S · Z · Shift + Z | Save annotations into the PDF · undo · redo |
+| J / K, I / M / E / U, N, C, X, Z | Move, decide, note, cite, check and undo in a review |
+| Space in a review | Open the paper, or preview its PDF if it isn't in your folder |
+| `@` in a chat message | Mention another chat so the assistant can read it |
+
+Select text in any chat message to **Add to message** or **Ask in side chat**. A side chat
+floats beside the conversation, follows up on it, and is discarded when you close it.
+Note pages take pen and highlighter ink and export to PDF. Ink uses the Qt notebook's format
+and is measured from the page corner; the two apps lay text out slightly differently, so ink
+drawn over text in one can sit a little off that text in the other.
+
+Build an installer for the current operating system (a `.deb`, portable `.tar.gz` and
+AppImage on Linux, an `.exe` installer on Windows, a `.dmg` on macOS):
+
+```sh
+cd desktop
+npm run package        # freezes the Python service, builds the window, runs electron-builder
+```
+
+Installers land in `desktop/release/`. The app bundles its own Python service
+(`packaging/service.spec`), so users need neither Python nor uv. Installed builds check GitHub
+main in the background and link to the newest installer; source checkouts can **Install
+update** and **Restart now**, which runs `uv sync` and rebuilds the window first. Turn
+background checks off in **Settings → Updates**.
+
+To run the classic Qt window instead:
 
 ```sh
 uv sync
@@ -579,7 +631,14 @@ the distribution. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 uv run ruff check src tests scripts
 uv run ruff format --check src tests scripts
 uv run pytest -q
+cd desktop && npm run build
+PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs npm test   # drives the built app with Playwright
+PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs PAPERCRAFT_TEST_ONLINE=1 node tests/features.mjs
 ```
+
+`tests/features.mjs` covers side chats, chat mentions, note ink and PDF export, map column
+filters and, with `PAPERCRAFT_TEST_ONLINE=1`, a live citation map and reference preview.
+
 
 The tests generate real PDFs and exercise extraction, corrupt/scanned/encrypted
 documents, incremental updates, cancellation, persisted state, native widgets,

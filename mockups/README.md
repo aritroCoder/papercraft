@@ -1,5 +1,36 @@
 # Papercraft design previews
 
+## Research workspace redesign
+
+The desktop app in [`../desktop`](../desktop) implements this design. Its library has no
+**Saved** button; tags cover that job.
+
+Open [workspace.html](workspace.html) in a browser. This standalone prototype
+starts in a sample ML Research folder. It works offline with no setup.
+Reload to reset the session. The native application and library are untouched.
+
+The design gives the folder a permanent home in the sidebar. A paper in
+**Continue reading** goes straight to the last page. A paper in the list opens
+its overview first, so you can skim the abstract, change shelves, and cite it
+before opening the PDF. The covers are original mathematical illustrations.
+The paper thumbnails and page layouts are illustrative.
+
+| Start here | Try this |
+| --- | --- |
+| [Library](workspace.html#library) | Search with `/`, filter by a tag, switch to the grid, or move a paper between Seed and Survey from its menu. |
+| [Overview](workspace.html#overview) | Select a passage from the abstract and attach it to a question. |
+| [Reader and chat](workspace.html#chat) | Open the source picker, follow a page citation, or use `P`, `H`, and `E` to draw, highlight, and erase. |
+| [Notebook](workspace.html#notes) | Edit a note or task. Follow its page link to keep the note beside the paper. |
+| [Chat history](workspace.html#chats) | Search by message or paper, then open a conversation. |
+| [Review](workspace.html#explore) | Navigate with `J` and `K`, screen with `I`, `M`, or `E`, add a note with `N`, and cite with `C`. |
+| [Shared roots](workspace.html#map) | Select a node to see incoming citations. Change reference depth or collect a paper into the active review. |
+| [Settings](workspace.html#settings) | Switch between five palette studies, manage tags, or inspect the Bedrock connection form. |
+
+Search, imports, PDF rendering and saving, citation links, AI answers, and
+connection tests use sample data. No credentials, files, or network access are
+needed. **Save .bib** downloads an actual sample file. The research summaries
+and example references are for layout review only.
+
 ## Seed and Survey shelves
 
 [seed-and-survey.html](seed-and-survey.html) splits the library into two shelves.

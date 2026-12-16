@@ -1,0 +1,271 @@
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from papercraft.backend import Service, UserError
+
+
+class Recorder:
+    def __init__(self):
+        self.events = []
+        self.changed = threading.Condition()
+
+    def __call__(self, event, data):
+        with self.changed:
+            self.events.append((event, data))
+            self.changed.notify_all()
+
+    def first(self, name, timeout=20):
+        deadline = time.monotonic() + timeout
+        with self.changed:
+            while time.monotonic() < deadline:
+                for event, data in self.events:
+                    if event == name:
+                        return data
+                self.changed.wait(0.1)
+        raise TimeoutError(name)
+
+    def done(self, job_id, timeout=20):
+        deadline = time.monotonic() + timeout
+        with self.changed:
+            while time.monotonic() < deadline:
+                for event, data in self.events:
+                    if event == "job.done" and data["id"] == job_id:
+                        return data
+                self.changed.wait(0.1)
+        raise TimeoutError(job_id)
+
+
+@pytest.fixture
+def service(tmp_path, make_pdf):
+    folder = tmp_path / "papers"
+    make_pdf(folder / "memory.pdf", title="Compact memory for retrieval")
+    make_pdf(folder / "nested" / "graphs.pdf", title="Graph attention at scale")
+    events = Recorder()
+    service = Service(tmp_path / "data", events)
+    service.events = events
+    state = service.rpc_library_open(str(folder))
+    index = next(data for event, data in events.events if event == "library.indexing")
+    assert events.done(index["job"])["result"]["total"] == 2
+    service.folder = folder
+    assert state["root"] == str(folder.resolve())
+    return service
+
+
+def test_library_state_tags_shelves_and_recent(service):
+    state = service.rpc_library_state()
+    titles = sorted(p["title"] for p in state["papers"])
+    assert titles == ["Compact memory for retrieval", "Graph attention at scale"]
+    path = next(p["path"] for p in state["papers"] if p["title"].startswith("Compact"))
+
+    tag = service.rpc_tags_save("Retrieval", "#3368dc")
+    service.rpc_tags_assign(path, [tag["id"]])
+    service.rpc_library_setSeed([path], True)
+    service.rpc_library_setPage(path, 2)
+    state = service.rpc_library_state()
+    paper = next(p for p in state["papers"] if p["path"] == path)
+    assert [t["name"] for t in paper["tags"]] == ["Retrieval"]
+    assert paper["seed"] and paper["page"] == 2
+    assert state["recent"] == [path]
+    assert state["tags"][0]["count"] == 1
+    # Reopening the service keeps the folder and reading position.
+    restarted = Service(service.data_dir, lambda *_: None)
+    assert restarted.rpc_app_init()["root"] == str(service.folder.resolve())
+    assert next(p for p in restarted.papers if p.path == path).page == 2
+
+
+def test_thumbnails_render_once_and_are_cached(service):
+    path = service.papers[0].path
+    assert service.rpc_thumbs_get([path]) == {}
+    ready = service.events.first("thumb.ready")
+    assert ready["path"] == path
+    assert (service.thumbs / ready["name"]).stat().st_size > 1000
+    assert service.rpc_thumbs_get([path]) == {path: ready["name"]}
+
+
+def test_annotations_round_trip_with_recovery_draft(service):
+    path = service.papers[0].path
+    opened = service.rpc_pdf_open(path)
+    assert opened["marks"] == [] and opened["readOnly"] == "" and opened["view"] == path
+    ink = {
+        "id": "papercraft-ink",
+        "page": 0,
+        "kind": "ink",
+        "color": "#245ace",
+        "width": 2,
+        "opacity": 1,
+        "paths": [[[72, 100], [140, 110]]],
+        "quads": [],
+    }
+    highlight = {
+        **ink,
+        "id": "papercraft-highlight",
+        "kind": "highlight",
+        "color": "#ffd32d",
+        "opacity": 0.45,
+        "paths": [],
+        "quads": [[[50, 60], [200, 60], [200, 74], [50, 74]]],
+    }
+    service.rpc_pdf_draft(path, [ink])
+    assert service.rpc_pdf_open(path)["draft"][0]["id"] == "papercraft-ink"
+    saved = service.rpc_pdf_save(path, [ink, highlight])
+    assert {m["id"] for m in saved["marks"]} == {"papercraft-ink", "papercraft-highlight"}
+    assert saved["draft"] is None and saved["view"] != path
+    with pytest.raises(ValueError):
+        service.rpc_pdf_save(path, [{**ink, "page": 9}])
+
+
+def test_recovery_draft_saves_only_onto_the_pdf_it_was_made_for(service):
+    path = service.papers[0].path
+    service.rpc_pdf_open(path)
+    ink = {
+        "id": "papercraft-late",
+        "page": 0,
+        "kind": "ink",
+        "color": "#245ace",
+        "width": 2,
+        "opacity": 1,
+        "paths": [[[72, 100], [140, 110]]],
+        "quads": [],
+    }
+    service.rpc_pdf_draft(path, [ink])
+    service.rpc_pdf_close(path)
+    original = Path(path).read_bytes()
+    Path(path).write_bytes(original + b"\n%changed elsewhere\n")
+    with pytest.raises(ValueError, match="older PDF"):
+        service.rpc_pdf_saveDraft(path)
+    Path(path).write_bytes(original)
+    assert service.rpc_pdf_saveDraft(path) is True
+    assert [m["id"] for m in service.rpc_pdf_open(path)["marks"]] == ["papercraft-late"]
+
+
+def test_notes_reviews_and_citations(service):
+    note = service.rpc_notes_create("Reading list", "- [ ] [Memory · p.1](file:///x#page=1)")
+    service.rpc_notes_save(note["id"], {"title": "Weekly reading", "ignored": "x"})
+    assert [n["title"] for n in service.rpc_notes_list()] == ["Weekly reading"]
+
+    state = service.rpc_review_state()
+    assert state["reviews"][0]["name"] == "Default review" and len(state["entries"]) == 2
+    first = state["entries"][0]["source"]
+    service.rpc_review_update([first], decision="Included", note="Core")
+    entry = next(e for e in service.rpc_review_state()["entries"] if e["source"] == first)
+    assert (entry["decision"], entry["note"]) == ("Included", "Core")
+    with pytest.raises(UserError):
+        service.rpc_review_update([first], decision="Accepted")
+    assert service.rpc_review_format([first], "BibTeX").startswith("@misc{")
+    assert service.rpc_review_citePaper(service.papers[0].path, "LaTeX").startswith(r"\cite{")
+    created = service.rpc_review_create("Memory survey")
+    assert created["reviews"][-1]["name"] == "Memory survey" and created["entries"] == []
+
+
+def test_chat_requires_a_connection_and_saves_drafts(service):
+    conversation = service.rpc_chat_create()
+    service.rpc_chat_saveDraft(conversation, "What is new here?", {"text": "quoted", "page": 1})
+    loaded = service.rpc_chat_get(conversation)
+    assert loaded["conversation"]["draft"] == "What is new here?"
+    assert loaded["conversation"]["quote"]["text"] == "quoted"
+    with pytest.raises(UserError, match="Bedrock connection"):
+        service.rpc_chat_send(conversation, "Hello")
+
+
+def test_note_ink_uses_the_notebook_stroke_format(service):
+    note = service.rpc_notes_create("Sketch")
+    strokes = [{"c": "#3569ce", "w": 2.2, "p": [[30, 40], [80, 45]]}]
+    saved = service.rpc_notes_save(note["id"], {"ink": strokes})
+    assert json.loads(saved["ink"]) == strokes
+    with pytest.raises(UserError):
+        service.rpc_notes_save(note["id"], {"ink": [{"c": "#000000"}]})
+
+
+def test_side_chats_and_mentions_are_validated(service):
+    assert service.clean_mentions(
+        [{"thread_id": "abc", "title": "x" * 300}, {"title": "no id"}, "bad"]
+    ) == [{"thread_id": "abc", "title": "x" * 120}]
+    with pytest.raises(UserError, match="Bedrock connection"):
+        service.rpc_chat_sendSide("pane", "Follow up", parent={"thread_id": "abc"})
+    with pytest.raises(UserError, match="shorter passage"):
+        service.rpc_chat_sendSide("pane", "Follow up", quote={"text": "x" * 12_001})
+
+
+def test_preview_reports_papers_without_a_pdf(service, monkeypatch):
+    def unavailable(*_args, **_kwargs):
+        from papercraft.references import DiscoveryError
+
+        raise DiscoveryError("No readable online PDF was found.")
+
+    monkeypatch.setattr("papercraft.preview_pdf.prepare_preview", unavailable)
+    started = service.rpc_paper_preview({"id": "doi:10.1/x", "title": "Elsewhere"})
+    assert service.events.done(started["job"])["error"] == "No readable online PDF was found."
+
+
+def test_note_typed_before_switching_reviews_stays_in_its_review(service):
+    first = service.rpc_review_state()
+    source = first["entries"][0]["source"]
+    other = service.rpc_review_create("Second", seeds=False)["current"]
+    service.rpc_review_add([first["entries"][0]["paper"]])
+    service.rpc_review_update([source], review=first["current"], note="Default note")
+    assert next(e for e in service.rpc_review_state()["entries"])["note"] == ""
+    service.rpc_review_select(first["current"])
+    entry = next(e for e in service.rpc_review_state()["entries"] if e["source"] == source)
+    assert entry["note"] == "Default note" and other != first["current"]
+
+
+def test_instant_jobs_release_their_slot(tmp_path):
+    events = Recorder()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    service = Service(tmp_path / "data", events)
+    service.rpc_library_open(str(empty))
+    announced = events.first("library.indexing")
+    events.done(announced["job"])
+    assert service.index_job is None
+
+
+def test_source_update_installs_from_a_check_result(service, monkeypatch):
+    installed = []
+    monkeypatch.setattr("papercraft.updates.execute", lambda update=None: installed.append(update))
+    update = {"current": "a" * 40, "target": "b" * 40, "subject": "Fix", "installer": False}
+    started = service.rpc_updates_install(update)
+    assert service.events.done(started["job"])["error"] == ""
+    assert (installed[0].current, installed[0].target) == ("a" * 40, "b" * 40)
+
+
+def test_map_state_starts_from_seed_shelf(service):
+    path = service.papers[0].path
+    service.rpc_library_setSeed([path], True)
+    graph = service.rpc_map_state(latest=True)
+    assert [n["id"] for n in graph["nodes"]] == ["local:" + path]
+    assert graph["levels"] == {"local:" + path: 0}
+
+
+def test_stdio_protocol(tmp_path):
+    process = subprocess.Popen(
+        [sys.executable, "-m", "papercraft.backend", "--data-dir", str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert json.loads(process.stdout.readline())["event"] == "ready"
+        for request in (
+            {"id": 1, "method": "app.paths"},
+            {"id": 2, "method": "no.such"},
+            {"id": 3, "method": "notes.create"},
+        ):
+            process.stdin.write(json.dumps(request) + "\n")
+        process.stdin.flush()
+        replies = {}
+        while len(replies) < 3:
+            message = json.loads(process.stdout.readline())
+            replies[message["id"]] = message
+        assert replies[1]["result"]["dataDir"] == str(tmp_path.resolve())
+        assert replies[2]["error"] == "Unknown method no.such"
+        assert replies[3]["error"] == "Choose a library folder first."
+    finally:
+        process.stdin.close()
+        process.wait(10)

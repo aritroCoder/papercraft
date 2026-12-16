@@ -1,0 +1,289 @@
+// Electron main process: one window, one Python service, and a narrow IPC bridge.
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme } = require('electron');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const { pathToFileURL } = require('node:url');
+
+const repo = path.resolve(__dirname, '..', '..');
+const devServer = process.env.PAPERCRAFT_DEV_SERVER;
+const dataDirArg = process.argv.find((a) => a.startsWith('--data-dir='))?.slice(11) || process.env.PAPERCRAFT_DATA_DIR;
+const folderArg = process.argv.find((a) => a.startsWith('--folder='))?.slice(9);
+
+const dist = path.join(__dirname, '..', 'dist');
+const appOrigin = 'app://papercraft';
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: 'pcthumb', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
+
+let win = null;
+let backend = null;
+let thumbDir = '';
+let nextId = 1;
+const pending = new Map();
+let restarts = 0;
+
+function serviceCommand() {
+  if (app.isPackaged) {
+    const name = process.platform === 'win32' ? 'papercraft-service.exe' : 'papercraft-service';
+    return [path.join(process.resourcesPath, 'service', name)];
+  }
+  const module = ['-m', 'papercraft.backend'];
+  if (process.env.PAPERCRAFT_PYTHON) return [process.env.PAPERCRAFT_PYTHON, ...module];
+  const venv =
+    process.platform === 'win32'
+      ? path.join(repo, '.venv', 'Scripts', 'python.exe')
+      : path.join(repo, '.venv', 'bin', 'python');
+  if (fs.existsSync(venv)) return [venv, ...module];
+  return ['uv', 'run', '--project', repo, 'python', ...module];
+}
+
+function startBackend() {
+  const [command, ...args] = serviceCommand();
+  if (dataDirArg) args.push('--data-dir', dataDirArg);
+  backend = spawn(command, args, {
+    cwd: app.isPackaged ? process.resourcesPath : repo,
+    env: {
+      ...process.env,
+      PYTHONPATH: [path.join(repo, 'src'), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+      PYTHONUNBUFFERED: '1',
+      PYTHONUTF8: '1',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const child = backend;
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.id !== undefined && pending.has(message.id)) {
+      const { resolve } = pending.get(message.id);
+      pending.delete(message.id);
+      resolve(message);
+    } else if (message.event) {
+      if (message.event === 'ready') restarts = 0;
+      win?.webContents.send('pc:event', message);
+    }
+  });
+  child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+  child.on('exit', (code) => {
+    if (backend !== child) return;
+    backend = null;
+    for (const [, { resolve }] of pending) resolve({ error: 'The Papercraft service stopped. Retrying…' });
+    pending.clear();
+    if (app.isQuitting) return;
+    win?.webContents.send('pc:event', { event: 'backend.exit', data: { code } });
+    if (restarts++ < 3) setTimeout(startBackend, 400 * restarts);
+  });
+}
+
+function call(method, params = {}) {
+  return new Promise((resolve) => {
+    if (!backend) return resolve({ error: 'The Papercraft service is starting. Try again.' });
+    const id = nextId++;
+    pending.set(id, { resolve });
+    backend.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+  });
+}
+
+function createWindow() {
+  const mac = process.platform === 'darwin';
+  win = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    backgroundColor: '#ffffff',
+    title: 'Papercraft',
+    icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(repo, 'build', 'icons', 'papercraft.png'),
+    titleBarStyle: 'hidden',
+    ...(mac
+      ? { trafficLightPosition: { x: 18, y: 20 } }
+      : { titleBarOverlay: { color: '#00000000', symbolColor: '#59616d', height: 56 } }),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      spellcheck: true,
+      backgroundThrottling: false,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  // Debounced note, chat and annotation-draft writes finish before the window goes away.
+  let flushed = false;
+  let flushing = false;
+  win.on('close', (event) => {
+    if (flushed || win.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (flushing) return;
+    flushing = true;
+    const finish = () => {
+      if (flushed) return;
+      flushed = true;
+      clearTimeout(timer);
+      if (app.isQuitting) app.quit();
+      else win.close();
+    };
+    const timer = setTimeout(finish, 3000);
+    ipcMain.once('pc:flushed', finish);
+    win.webContents.send('pc:flush');
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(devServer || appOrigin)) {
+      event.preventDefault();
+      if (/^https?:/.test(url)) shell.openExternal(url);
+    }
+  });
+  win.loadURL(devServer || `${appOrigin}/index.html`);
+}
+
+function pdfPath(file) {
+  const resolved = path.resolve(String(file));
+  if (path.extname(resolved).toLowerCase() !== '.pdf') throw new Error('Only PDF files can be opened.');
+  return resolved;
+}
+
+ipcMain.handle('pc:call', (_event, method, params) => call(method, params));
+ipcMain.handle('pc:readPdf', async (_event, file) => {
+  const data = await fs.promises.readFile(pdfPath(file));
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+});
+ipcMain.handle('pc:chooseFolder', async (_event, current) => {
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Choose your research papers folder',
+    defaultPath: current || app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+ipcMain.handle('pc:choosePdfs', async (_event, { multiple = true, title = 'Choose PDFs', defaultPath } = {}) => {
+  const result = await dialog.showOpenDialog(win, {
+    title,
+    defaultPath,
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
+    properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
+  });
+  return result.canceled ? [] : result.filePaths;
+});
+ipcMain.handle('pc:saveFile', async (_event, { title, defaultPath, extension, name }) => {
+  const result = await dialog.showSaveDialog(win, {
+    title,
+    defaultPath,
+    filters: [{ name, extensions: [extension] }],
+  });
+  return result.canceled ? null : result.filePath;
+});
+ipcMain.handle('pc:openExternal', (_event, url) => {
+  if (/^https?:\/\//.test(url)) return shell.openExternal(url);
+});
+ipcMain.handle('pc:showItem', (_event, file) => shell.showItemInFolder(path.resolve(String(file))));
+ipcMain.handle('pc:theme', (_event, { background, symbol }) => {
+  if (!win || process.platform === 'darwin') return;
+  try {
+    win.setTitleBarOverlay({ color: background, symbolColor: symbol, height: 56 });
+  } catch {
+    // Older window managers may not support overlay updates.
+  }
+});
+ipcMain.handle('pc:startFolder', () => folderArg || null);
+ipcMain.handle('pc:printPdf', async (_event, { title, defaultPath }) => {
+  const choice = await dialog.showSaveDialog(win, {
+    title: 'Export note as PDF',
+    defaultPath,
+    filters: [{ name: 'PDF document', extensions: ['pdf'] }],
+  });
+  if (choice.canceled || !choice.filePath) return null;
+  const pdf = await win.webContents.printToPDF({
+    pageSize: 'A4',
+    printBackground: true,
+    margins: { top: 0.59, bottom: 0.59, left: 0.59, right: 0.59 },
+    generateDocumentOutline: false,
+  });
+  await fs.promises.writeFile(choice.filePath, pdf);
+  return choice.filePath;
+});
+ipcMain.handle('pc:appInfo', () => ({ packaged: app.isPackaged, version: app.getVersion() }));
+ipcMain.handle('pc:relaunch', async (_event, { rebuild }) => {
+  // A source checkout that pulled new commits needs fresh dependencies and a fresh build.
+  if (rebuild && !app.isPackaged) {
+    const run = (command, args, cwd) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+        child.on('exit', (code) => (code ? reject(new Error(`${command} ${args.join(' ')} failed`)) : resolve()));
+        child.on('error', reject);
+      });
+    try {
+      await run('uv', ['sync', '--locked'], repo);
+    } catch {
+      // Without uv, the existing environment is used, as the Qt updater does.
+    }
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    await run(npm, ['install', '--no-audit', '--no-fund'], path.join(repo, 'desktop'));
+    await run(npm, ['run', 'build'], path.join(repo, 'desktop'));
+  }
+  app.relaunch();
+  app.quit();
+});
+
+app.on('second-instance', () => {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+if (!app.requestSingleInstanceLock() && !dataDirArg) {
+  app.quit();
+} else {
+  app.whenReady().then(async () => {
+    nativeTheme.themeSource = 'light';
+    Menu.setApplicationMenu(
+      process.platform === 'darwin'
+        ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+        : null,
+    );
+    startBackend();
+    protocol.handle('app', (request) => {
+      const { host, pathname } = new URL(request.url);
+      const file = path.normalize(path.join(dist, decodeURIComponent(pathname)));
+      if (host !== 'papercraft' || !file.startsWith(dist + path.sep)) return new Response('', { status: 404 });
+      return net.fetch(pathToFileURL(file).toString());
+    });
+    protocol.handle('pcthumb', (request) => {
+      const name = path.basename(new URL(request.url).pathname);
+      if (!thumbDir || !/^[0-9a-f]{20}\.jpg$/.test(name)) return new Response('', { status: 404 });
+      return net.fetch(pathToFileURL(path.join(thumbDir, name)).toString());
+    });
+    call('app.paths').then((reply) => {
+      thumbDir = reply.result?.thumbDir || '';
+    });
+    createWindow();
+    if (devServer) win.webContents.on('before-input-event', (_e, input) => {
+      if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
+    });
+  });
+}
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
+});
+app.on('will-quit', () => {
+  if (backend) {
+    backend.stdin.end();
+    const child = backend;
+    setTimeout(() => child.kill(), 1500).unref();
+  }
+});
+app.on('window-all-closed', () => app.quit());
