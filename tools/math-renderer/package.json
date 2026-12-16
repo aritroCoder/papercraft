@@ -1,9 +1,0 @@
-{
-  "name": "papercraft-math-renderer",
-  "private": true,
-  "scripts": {
-    "build": "esbuild index.js --bundle --format=iife --global-name=PaperMath --platform=browser --target=es2020 --minify --outfile=../../src/papercraft/assets/mathjax.js"
-  },
-  "dependencies": { "mathjax-full": "3.2.2" },
-  "devDependencies": { "esbuild": "0.25.12" }
-}

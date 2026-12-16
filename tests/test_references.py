@@ -3,11 +3,14 @@ from threading import Event
 import httpx
 import pytest
 
-from papercraft.library import Paper
+from papercraft.indexing import index_folder
+from papercraft.library import Library, Paper
 from papercraft.references import (
     Cancelled,
     CrossrefClient,
     DiscoveryError,
+    ReferenceGraph,
+    ReferencePaper,
     ReferenceStore,
     build_graph,
     normalize_doi,
@@ -326,3 +329,23 @@ def test_venue_round_trips_in_saved_maps_and_older_maps_still_load(library, tmp_
         del payload["graph"]["nodes"]["a"]["venue"]
         db.execute("UPDATE reference_maps SET payload=?", (json.dumps(payload),))
     assert store.load(str(tmp_path)).graph.nodes["a"].venue == ""
+
+
+def test_existing_seeds_migrate_from_each_folders_latest_saved_map(library, tmp_path, make_pdf):
+    folder = tmp_path / "papers"
+    for name in "abc":
+        make_pdf(folder / f"{name}.pdf", title=f"{name.upper()} paper")
+    index_folder(library, folder)
+    root = str(folder)
+    a, b, c = (str(folder / f"{name}.pdf") for name in "abc")
+    node = ReferencePaper("a", "Agent identity", local_paths=(a,))
+    graph = ReferenceGraph(nodes={"a": node}, levels={"a": 0}, depth=1, complete=True)
+    maps = ReferenceStore(library).maps
+    papers = library.papers(root)
+    maps.save(root, {a}, papers, graph)
+    maps.save(root, {b, c}, papers, graph)
+    with library.connect() as db:
+        db.execute("UPDATE reference_maps SET used=json_array_length(payload, '$.seeds')")
+        db.execute("ALTER TABLE library_files DROP COLUMN seed")
+    migrated = Library(library.path)
+    assert {p.path for p in migrated.papers(root) if p.seed} == {b, c}

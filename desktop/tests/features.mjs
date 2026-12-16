@@ -124,7 +124,7 @@ try {
   const saved = await page.evaluate(() => window.papercraft.call('notes.list'));
   const ink = JSON.parse(saved.result.find((n) => n.title === 'Ink page').ink);
   assert.equal(ink.length, 2);
-  assert.ok(ink[0].c === '#3569ce' && ink[0].w === 2.2 && ink[1].hl === true, 'Qt-compatible strokes');
+  assert.ok(ink[0].c === '#3569ce' && ink[0].w === 2.2 && ink[1].hl === true, 'strokes keep their saved format');
   await shot('note-ink');
   const target = join(dataDir, 'Ink page.pdf');
   await app.evaluate(({ dialog }, file) => {

@@ -2,7 +2,6 @@
 
 import json
 import re
-import threading
 import time
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -11,7 +10,6 @@ from uuid import uuid4
 import httpx
 import keyring
 from pypdf import PdfReader
-from PySide6.QtCore import QObject, QRunnable, Signal
 
 from papercraft.library import Library
 
@@ -739,27 +737,3 @@ def service_error(code, message=""):
     error = ChatError("Bedrock request failed. " + hints.get(code, default))
     error.code = code
     return error
-
-
-class JobSignals(QObject):
-    done = Signal(object, object)  # result, safe error string
-    progress = Signal(object)
-
-
-class Job(QRunnable):
-    def __init__(self, function):
-        super().__init__()
-        self.signals = JobSignals()
-        self.cancelled = threading.Event()
-        self.function = function
-
-    def run(self):
-        try:
-            result = self.function(self.cancelled)
-            self.signals.done.emit(result, "" if not self.cancelled.is_set() else "Cancelled")
-        except ChatError as error:
-            self.signals.done.emit(None, str(error))
-        except Exception:
-            self.signals.done.emit(
-                None, "The request could not complete. Check Settings and retry."
-            )

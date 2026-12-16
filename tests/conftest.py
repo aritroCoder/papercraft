@@ -1,7 +1,4 @@
-import os
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from reportlab.pdfgen.canvas import Canvas
@@ -11,16 +8,8 @@ from papercraft.library import Library
 
 @pytest.fixture(autouse=True)
 def offline_metadata(monkeypatch):
-    # Routine GUI tests must never depend on a public metadata service.
+    # Routine tests must never depend on a public metadata service.
     monkeypatch.setattr("papercraft.enrichment.lookup_metadata", lambda *_args: {})
-
-
-@pytest.fixture(autouse=True)
-def offline_chat_titles(monkeypatch):
-    # Chat replies have their own mocks; automatic naming must also stay offline.
-    monkeypatch.setattr(
-        "papercraft.chat.bedrock_reply", lambda *_args: ("An automatic chat title", {})
-    )
 
 
 @pytest.fixture

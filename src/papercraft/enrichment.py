@@ -4,10 +4,8 @@ import logging
 import re
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
 
 import httpx
-from PySide6.QtCore import QObject, QRunnable, Signal
 
 from papercraft.ai import ChatError
 from papercraft.indexing import clean, extract_abstract
@@ -243,38 +241,3 @@ def enrich_paper(library, path, cancelled, progress=lambda _message: None):
         sources.append(f"DOI: {paper.doi}")
     paper = replace(paper, detail=" ".join(dict.fromkeys(sources)) or paper.detail)
     library.save_metadata(paper, stamp, retry_after)
-
-
-class EnrichmentSignals(QObject):
-    progress = Signal(str, str)
-    updated = Signal(str)
-    finished = Signal()
-
-
-class EnrichmentWorker(QRunnable):
-    def __init__(self, library, paths):
-        super().__init__()
-        self.library = library
-        self.paths = paths
-        self.cancelled = Event()
-        self.signals = EnrichmentSignals()
-
-    def run(self):
-        try:
-            for path in self.paths:
-                if self.cancelled.is_set():
-                    break
-                try:
-                    enrich_paper(
-                        self.library,
-                        path,
-                        self.cancelled,
-                        lambda message, path=path: self.signals.progress.emit(path, message),
-                    )
-                    if not self.cancelled.is_set():
-                        self.signals.updated.emit(path)
-                except Exception:
-                    if not self.cancelled.is_set():
-                        log.exception("Could not enrich paper %s", path)
-        finally:
-            self.signals.finished.emit()

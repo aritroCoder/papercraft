@@ -3,8 +3,8 @@
 Line-delimited JSON over stdio. Requests are ``{"id", "method", "params"}``; replies are
 ``{"id", "result"}`` or ``{"id", "error"}``; unsolicited ``{"event", "data"}`` messages
 report background progress. Every request runs off the reader thread, so a slow lookup
-never delays another call. Paper metadata, notes, chats and reviews share the Qt app's
-SQLite library, so both front ends see the same data.
+never delays another call. Paper metadata, notes, chats and reviews live in one SQLite
+library in the data directory.
 """
 
 import argparse

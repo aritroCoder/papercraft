@@ -2,11 +2,8 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from PySide6.QtPdf import QPdfDocument
-from PySide6.QtWidgets import QFileDialog
 
 from papercraft.openalex import normalize_work
-from papercraft.paper_preview import PaperPreview
 from papercraft.preview_pdf import cached_pdf, prepare_preview
 from papercraft.references import (
     Cancelled,
@@ -15,7 +12,6 @@ from papercraft.references import (
     ReferenceStore,
     parse_work,
 )
-from papercraft.themes import THEMES
 
 
 def paper(**kwargs):
@@ -157,125 +153,3 @@ def test_oa_pdf_links_are_separate_from_licensed_seed_downloads():
         }
     )
     assert not closed["_preview_url"]
-
-
-def test_preview_reads_cached_pdf_with_navigation_search_and_no_edits(
-    qtbot, library, make_pdf, tmp_path
-):
-    source = make_pdf(tmp_path / "source.pdf")
-    item = paper(abstract="Abstract with $x^2$.")
-    dialog = PaperPreview(
-        item, ReferenceStore(library), THEMES["Margin"], loader=lambda *_args: str(source)
-    )
-    qtbot.addWidget(dialog)
-    dialog.show()
-    qtbot.waitUntil(lambda: dialog.job is None and dialog.path == str(source), timeout=10000)
-    qtbot.waitUntil(lambda: dialog.reader.document.status() == QPdfDocument.Status.Ready)
-    assert dialog.tabs.tabText(0) == "PDF"
-    assert dialog.reader.document.pageCount() == 3
-    assert not dialog.reader.view.editable
-    assert not dialog.reader.view.allow_chat
-    assert not dialog.reader.annotation_toolbar.isVisible()
-    assert not dialog.reader.add_quote.isVisible()
-    dialog.reader.jump(1)
-    assert dialog.reader.view.pageNavigator().currentPage() == 1
-    dialog.reader.focus_search()
-    dialog.reader.search.setText("memory")
-    qtbot.waitUntil(lambda: dialog.reader.search_model.count() > 0)
-    dialog.reader.set_zoom("125%")
-    assert dialog.reader.view.zoomFactor() == 1.25
-    result = []
-    dialog.add_requested.connect(lambda *args: result.append(args))
-    survey = dialog.add.menu().actions()[1]
-    assert survey.text().startswith("Survey")
-    survey.trigger()
-    assert result == [(str(source), False)]
-    assert not dialog.isVisible()
-    assert dialog.reader.path == ""
-    assert not library.papers(str(tmp_path))
-
-
-def test_preview_local_file_fallback_and_close_cancel_background_work(
-    qtbot, library, make_pdf, tmp_path, monkeypatch
-):
-    source = make_pdf(tmp_path / "source.pdf")
-
-    def missing(*args):
-        raise DiscoveryError("No readable online PDF was found.")
-
-    dialog = PaperPreview(paper(), ReferenceStore(library), THEMES["Margin"], loader=missing)
-    qtbot.addWidget(dialog)
-    dialog.show()
-    qtbot.waitUntil(lambda: dialog.job is None and dialog.retry.isVisible())
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
-    dialog.choose.click()
-    qtbot.waitUntil(lambda: dialog.reader.document.status() == QPdfDocument.Status.Ready)
-    assert dialog.path == str(source)
-    dialog.reject()
-    assert dialog.reader.path == ""
-    assert source.is_file()
-
-    started = Event()
-
-    def waiting(paper, store, cancel, progress):
-        started.set()
-        assert cancel.wait(5)
-        raise Cancelled()
-
-    other = PaperPreview(paper(), ReferenceStore(library), THEMES["Margin"], loader=waiting)
-    qtbot.addWidget(other)
-    other.show()
-    qtbot.waitUntil(started.is_set)
-    other.close()
-    assert other.job.cancel.is_set()
-    qtbot.waitUntil(lambda: other.job is None and not other.isVisible())
-
-
-def test_add_paper_accepts_preview_file_without_another_picker(
-    qtbot, library, make_pdf, tmp_path, monkeypatch
-):
-    from papercraft.explore import ExplorePanel
-    from papercraft.indexing import index_folder
-    from papercraft.references import ReferenceGraph
-
-    folder = tmp_path / "papers"
-    make_pdf(folder / "seed.pdf")
-    index_folder(library, folder)
-    source = make_pdf(tmp_path / "preview.pdf", title="The discovered paper")
-    panel = ExplorePanel(library)
-    qtbot.addWidget(panel)
-    panel.set_library(str(folder), library.papers(str(folder)))
-    item = paper()
-    panel.show_graph(ReferenceGraph(nodes={item.id: item}, levels={item.id: 1}))
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: pytest.fail("Unexpected picker"))
-    monkeypatch.setattr(panel, "build_map", lambda **kwargs: None)
-    added = []
-    panel.library_changed.connect(added.append)
-    panel.add_paper(identity=item.id, source=source, seed=False)
-    qtbot.waitUntil(lambda: panel.job is None, timeout=10000)
-    assert len(added) == 1
-    assert Path(added[0]).is_relative_to(folder)
-    assert source.is_file()
-    papers = {p.path: p for p in library.papers(str(folder))}
-    assert len(papers) == 2
-    assert not papers[added[0]].seed
-    assert "Survey" in panel.status
-    assert panel.graph.nodes[item.id].local_paths == (added[0],)
-    assert panel.view.nodes[item.id].paper.local_paths == (added[0],)
-    assert panel.add_button.text() == "Move to Seed"
-
-
-def test_closing_preview_before_start_does_not_launch_download(qtbot, library):
-    calls = []
-    dialog = PaperPreview(
-        paper(),
-        ReferenceStore(library),
-        THEMES["Margin"],
-        loader=lambda *args: calls.append(args),
-    )
-    qtbot.addWidget(dialog)
-    dialog.show()
-    dialog.reject()
-    qtbot.wait(20)
-    assert not calls
-    assert dialog.job is None

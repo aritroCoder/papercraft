@@ -5,16 +5,13 @@
 A quiet, native desktop library for research papers. Choose a folder, browse your
 PDFs and their abstracts, and read the original papers inside the app.
 
-The desktop app in [`desktop/`](desktop) is built with **Electron, React and pdf.js**. Its
-window talks to a headless Python service (`papercraft.backend`) over line-delimited JSON on
-stdio. The service reuses the same SQLite library, indexing, OCR, metadata, Bedrock chat,
-review, citation-map and annotation code as before, so both front ends share one library,
-notes, chats and reviews. The original **Qt Widgets** window (`uv run papercraft`) is still
-available while the desktop app replaces it. The HTML mockups in `mockups/` are design
-references only.
+The app in [`desktop/`](desktop) is built with **Electron, React and pdf.js**. Its window
+talks to a headless Python service (`papercraft.backend`) over line-delimited JSON on stdio.
+The service owns the SQLite library, indexing, OCR, metadata, Bedrock chat, review,
+citation-map and annotation code. The HTML mockups in `mockups/` are design references only.
 
-In the desktop app, tags replace the old **Saved** bookmark: filter by any tag from the
-sidebar or the library's **Filter** menu.
+Tags replace the old **Saved** bookmark: filter by any tag from the sidebar or the library's
+**Filter** menu.
 
 ## What works
 
@@ -23,37 +20,39 @@ sidebar or the library's **Filter** menu.
 - Paper titles from document metadata or prominent front-page text, with filename fallback.
 - Extracted abstracts, available author metadata, page counts, and file sizes.
 - Background recovery of missing library details using local OCR and Explore's shared scholarly lookup.
-- Search by title, author, filename, or abstract; sort by title or file modification time.
-- Collapsible, resizable sidebar, with an icon-only filter for saved papers and tags.
+- Search by title, author, filename, or abstract, with sorting and tag filters.
 - Custom name-and-color tags, with multiple labels per paper and tag management in Settings.
-- **Reading / Explore** workspace switch, preserving the open PDF and chat draft.
+- **Library / Explore / Notes / Chats** in the sidebar, preserving the open PDF and chat draft.
+- Background checks for GitHub main, with an install prompt and optional restart.
+- Saved literature reviews per folder, keyboard screening, online scholarly search,
+  review notes, citation keys and BibTeX export.
 - **Shared roots** reference graph with 1–4 levels, shared-paper deduplication, and paper previews.
-- **Seed and Survey** headings in the library: Explore maps only Seed papers; Survey papers are
+- **Seed and Survey** shelves in the sidebar: Explore maps only Seed papers; Survey papers are
   kept for a literature review. New PDFs start in Survey.
 - **Add** imports a reference paper as a Seed or Survey paper, with any PDF found online.
-- Five persistent themes: **Fieldnotes, Margin, Moss, Prism, and Still**.
-- Native embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
+- Six persistent themes: **Still, Fieldnotes, Margin, Moss, Prism, and Night**.
+- Embedded PDF reader with page navigation, zoom, text search, selection, and password prompts.
 - PDF pen, text/freehand highlighter, whole-mark eraser, undo/redo, PDF saving, and recovery drafts.
-- **Ask Anything** in every theme, with a multi-paper picker inside the composer,
-  saved source selections, on-demand reading tools, activity, and source/page citations.
-- Native Markdown and offline LaTeX rendering, with selectable text and vector equations.
+- **Ask Anything**, with a multi-paper picker inside the composer, saved source selections,
+  on-demand reading tools, activity, and source/page citations.
+- Markdown and offline LaTeX rendering in chats, notes and abstracts.
 - Select a PDF passage or abstract text and **Add to chat** with its source page.
 - Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
 - A **Notes** tab per library folder: text, checklists, pen, and highlighter pages that open
   beside the paper or expanded, with page links that jump the reader and PDF export.
-- Per-paper bookmarks and remembered reading pages.
-- Folder drag-and-drop, native folder picker, and keyboard shortcuts.
+- Remembered reading pages.
+- Native folder picker and keyboard shortcuts.
 
 Your PDFs stay where they are. Indexing and reading work offline. Saving
 annotations explicitly updates the PDF; **Save a copy…** leaves the original
 unchanged. PDFs are not uploaded by the reader. Explore only adds a PDF when you
-choose **Add**. **Sending a question shares selected-paper metadata,
+choose **Add** or **Add to library**. **Sending a question shares selected-paper metadata,
 your question, any attached passage, and recent conversation with your Bedrock model.
 Paper text is sent only when the model calls reading tools.**
-It stores its index, notes, bookmarks, chat history, connection preferences, and
+It stores its index, notes, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
-from that library on refresh, but its bookmark and reading page are retained if it
+from that library on refresh, but its tags and reading page are retained if it
 returns at the same path. Overlapping folders can share the same paper record.
 
 ## Run from source
@@ -69,11 +68,12 @@ npm run app            # build once and open the app
 npm run dev            # or: hot-reload the window while you edit
 ```
 
+Python 3.12 is selected by `.python-version`; uv can install it automatically.
 The app starts the Python service from the repository's `.venv` (or `uv run` when there is
 none). Set `PAPERCRAFT_PYTHON` to use another interpreter. `npm start -- --folder=/path/to/papers`
 opens a folder immediately and `--data-dir=./local-state` keeps a separate test library.
 
-| Desktop app shortcut | Action |
+| Shortcut | Action |
 | --- | --- |
 | Ctrl/Cmd + O · B · R | Choose a folder · toggle the sidebar · refresh the library |
 | `/` or Ctrl/Cmd + F | Search the library or review; find inside an open PDF |
@@ -86,9 +86,8 @@ opens a folder immediately and `--data-dir=./local-state` keeps a separate test 
 
 Select text in any chat message to **Add to message** or **Ask in side chat**. A side chat
 floats beside the conversation, follows up on it, and is discarded when you close it.
-Note pages take pen and highlighter ink and export to PDF. Ink uses the Qt notebook's format
-and is measured from the page corner; the two apps lay text out slightly differently, so ink
-drawn over text in one can sit a little off that text in the other.
+Note pages take pen and highlighter ink and export to PDF. Ink is measured from the page
+corner, so ink drawn over text can sit a little off that text if the text later reflows.
 
 Build an installer for the current operating system (a `.deb`, portable `.tar.gz` and
 AppImage on Linux, an `.exe` installer on Windows, a `.dmg` on macOS):
@@ -104,83 +103,22 @@ main in the background and link to the newest installer; source checkouts can **
 update** and **Restart now**, which runs `uv sync` and rebuilds the window first. Turn
 background checks off in **Settings → Updates**.
 
-To run the classic Qt window instead:
-
-```sh
-uv sync
-uv run papercraft
-```
-
-Python 3.12 is selected by `.python-version`; uv can install it automatically.
-You can also open a library immediately:
-
-```sh
-uv run papercraft "/path/to/research papers"
-```
-
-Use a separate workspace for testing without touching your usual library:
-
-```sh
-uv run papercraft --data-dir ./local-state "/path/to/papers"
-```
-
-On Debian/Ubuntu, install desktop runtime dependencies if they are missing:
-
-```sh
-sudo apt-get install libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 \
-  libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
-  libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libx11-xcb1
-```
-
-Open **Settings → Appearance** to choose Fieldnotes, Margin, Moss, Prism, or Still.
-Settings opens inside the main window. **Back to paper** returns to your open
-paper and chat. The title bar, sidebar, reader controls, and chat follow your theme.
-The book icon in the title bar opens the File, View, and Help menus.
-Refresh checks for added, changed, or removed PDFs. The library also refreshes
-on startup. **File → Re-extract all metadata** bypasses the cache after an
-extraction upgrade. Folder contents are not watched continuously.
+Open **Settings → Appearance** to choose a theme. Refresh checks for added, changed, or
+removed PDFs. The library also refreshes on startup. **Settings → About → Re-extract all
+metadata** bypasses the cache after an extraction upgrade. Folder contents are not watched
+continuously.
 
 Create labels in **Settings → Tags**, choosing a name and color for each. Select
-an existing tag to rename or recolor it. In a paper’s overview, use **Add tags** or
-**Edit tags** to select multiple labels; the tag icon in the top bar also works
-while reading a PDF. Changes apply immediately and survive restarts and reindexing.
-Type a new name in the paper’s tag picker and click **Create tag** or press Enter
-to create and apply it immediately. New tags use the default blue; change their
-color in **Settings → Tags**.
-Deleting a tag removes its assignments without deleting papers, bookmarks, or notes.
-
-The filter icon beside the library sort control combines **Saved only** with a
-searchable tag checklist. Papers match **any** selected tag; Saved only and the
-library search further narrow those results. The icon shows the number of active
-filters. Use **Clear all** in the popup to reset tag and saved filters. Tags are
-shared across folders; filters apply to the current folder and reset when changing
-folders or restarting the app.
-
-| Shortcut | Action |
-| --- | --- |
-| Ctrl/Cmd + O | Choose a folder |
-| Ctrl/Cmd + F | Search the active library, PDF, or Explore map |
-| Ctrl/Cmd + B | Toggle the library sidebar |
-| Ctrl/Cmd + R | Refresh the library |
-| Enter on a selected paper | Open the embedded reader |
-| Ctrl/Cmd + Shift + A | Toggle Ask Anything |
-| Ctrl/Cmd + , | Open Settings |
-| Enter in chat / Shift + Enter | Send / insert a line break |
-| Ctrl/Cmd + C in the reader | Copy the selected PDF text |
-| Ctrl/Cmd + A in the reader | Select text on the current PDF page |
-| Ctrl/Cmd + S in the reader | Save annotations into the PDF |
-| Ctrl/Cmd + Z / platform redo in the reader | Undo / redo an annotation |
-| P / H / E with PDF focus | Pen / highlighter / eraser |
-| Escape | Close a tool menu, cancel drawing/select, or return to the abstract |
+an existing tag to rename or recolor it. Changes apply immediately and survive restarts
+and reindexing. Deleting a tag removes its assignments without deleting papers or notes.
+Papers match **any** selected tag filter. Tags are shared across folders.
 
 ## Annotate PDFs
 
-Use the annotation toolbar below page navigation. **Pen** draws with a mouse or
-stylus using a fixed width. **Highlighter** defaults to selectable text; its menu
-also offers **Freehand** for scans and figures. Use each tool's chevron for color
-and thickness settings. Menus open directly below their buttons. **Eraser** removes
-an entire supported mark; undo/redo includes erasing and works across pages.
-Select mode retains Copy and Add to chat, and its context menu includes Highlight.
+Choose a tool from the reader toolbar or press **V**, **P**, **H** or **E**. **Pen** draws
+with a mouse or stylus. **Highlighter** defaults to selectable text and also offers
+**Freehand** for scans and figures. **Eraser** removes an entire supported mark; undo/redo
+includes erasing and works across pages. Select mode keeps Copy and Add to chat.
 
 **Save** writes standard editable ink and highlight annotations into the open
 PDF, with appearance streams for other readers. **Save a copy…** exports to another
@@ -203,9 +141,47 @@ text, signatures, and collaborative annotations are not implemented.
 
 ## Explore papers
 
-Use the **Reading / Explore** menu below the Papercraft logo (also available in
-**View**) to switch workspaces. Reading retains your open page, notes, chat, and
-unsent question. Explore uses the **Shared roots** layout: folder papers are
+Choose **Explore** in the sidebar. The reader keeps your open page, notes, chat, and
+unsent question while you are away.
+
+### Saved reviews
+
+Every folder starts with a **Default review** that collects its library papers.
+Choose **List** to screen them. Use **+** beside the review selector to start a
+named review, either empty or with the current Seed papers. Each review remembers
+its candidates, decisions, notes, bibliography, list selection, filters, sort
+order and last submitted online query. Reopening a folder restores its active
+review locally. The Seed and Survey shelves, citation map and citation keys
+belong to the folder and are shared across its reviews.
+
+- **Collect papers.** In List, select a sidebar paper to inspect it. Choose
+  **Add to review** to keep it. **Add papers** can collect the current map or
+  all the folder's papers. Individual map cards also offer **Add to review**.
+  Adding the same identified work again preserves its decision and notes.
+- **Search online.** Enter a topic, title, author, DOI or OpenAlex ID and
+  press Enter or **Search**. This sends the query to the shared metadata
+  services and returns up to ten works. No AI connection is required.
+  Add individual results or use the checkboxes for several at once.
+  **Add to review** stores metadata locally. **Add to library** also looks for
+  a PDF and asks which shelf to use. Reviews keep their metadata when a PDF
+  leaves the folder.
+- **Screen and take notes.** With the list focused, use **J/K** to move,
+  **I/M/E** to include, mark as maybe or exclude, and **U** to clear.
+  A decision advances to the next unreviewed match. **Undo** reverses the
+  latest decision or batch. Use **Space** to preview, **N** for a review
+  note and **/** for search. The decision tabs and **Filters** narrow the
+  list. Checked rows can be screened or cited together.
+- **Cite and export.** Press **C** or select **Cite**. Edit the shared key,
+  copy BibTeX, a LaTeX citation, Markdown, plain references or DOIs, or add
+  papers to the review's **Bibliography**. The bibliography can add all
+  included papers at once. **Save .bib…** exports the displayed set as UTF-8
+  BibTeX regardless of the clipboard format. Check the metadata before
+  submitting. Unclassified records use `@misc`, and missing DOIs are omitted
+  from the DOI-only output.
+
+### Citation map
+
+Choose **Map** for the **Shared roots** layout. Seed papers are
 level 0, direct references level 1, their references level 2, and so on through
 level 4. A referenced paper appears once with multiple incoming links; cycles
 are drawn without recursively duplicating nodes. Depth is the shortest citation
@@ -254,22 +230,22 @@ distance from any seed.
    just that column. Options survive map updates and workspace/theme changes,
    and reset when changing folders or restarting the app. Rebuild older saved maps
    to fetch venue metadata that was not previously stored.
-4. **Preview** opens a discovered paper in a native PDF reader with page navigation,
+4. **Preview** opens a discovered paper in a PDF reader with page navigation,
    zoom, and text search, alongside an **Abstract and details** tab. It tries available
    PDF sources and caches validated downloads outside the library folder, so
    previewing does not add the paper to your library. If a readable online copy cannot be found, use
    **Choose local PDF…** or **Open paper page**. Downloads can be cancelled.
    **Add** can copy the previewed PDF into your folder as a Seed or Survey paper when
-   you want to keep it. For local papers, **Preview in Reading** opens the full PDF directly.
+   you want to keep it. Local papers open directly in the reader.
 5. **Add** asks whether the paper is a Seed or a Survey paper, then looks for a PDF
    the same way **Preview** does. If none is found, the paper is still added with its
-   metadata and marked **PDF needed**; select it in Reading and use **Find PDF…** to
+   metadata and marked **PDF needed**; select it in the library and use **Find PDF…** to
    choose the file yourself (papers without a PDF can also be removed from their
    right-click menu). **Choose local PDF…** adds a PDF you already have. The PDF is
    validated, copied into the active folder without overwriting files, and indexed. A new Seed paper becomes level 0 and the map
    rebuilds around the expanded seed set; a new Survey paper leaves the map unchanged. Imports are limited to 64 MB; encrypted
    or invalid PDFs must be replaced with a valid, unlocked copy. Existing notes,
-   bookmarks, reading pages, and source files are preserved.
+   tags, reading pages, and source files are preserved.
 
 Reading, Explore, and PDF previews use one **MetadataResolver**, backed by eight
 metadata services:
@@ -346,7 +322,7 @@ a four-second budget and leave discovered links visible when a source stalls.
 Abstracts are fetched separately when a reference is inspected. Progress
 redraws are throttled so large maps do not redraw per request.
 
-Enable **Parents** in Explore to follow incoming citations up to two levels
+Enable **Cited by** in Explore to follow incoming citations up to two levels
 to the left of the seeds. Papercraft batches OpenAlex lookups and distributes
 work across OpenAlex, Semantic Scholar, and Europe PMC based on available
 identifiers, latency, pacing, and queued requests. It tries another source
@@ -455,8 +431,7 @@ PDFium/OCR access remains serialized for thread safety. **Settings → AI connec
 answer (default **20**), including a final request to answer using available evidence.
 The model provider's context window still applies. Tool activity shows each call's
 search, reading/OCR progress, completion, and errors; expand it after an answer to inspect the calls. Failed
-reads are returned to the model explicitly. **Retry question** retries a completed
-answer that encountered unavailable evidence. The protocol follows
+reads are returned to the model explicitly. The protocol follows
 [AWS's client-side Converse tool flow](https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-client-side.html).
 
 Conversations are global across papers and folders. Open **All chats** from the
@@ -486,7 +461,7 @@ for editing or retrying. Changing papers preserves the active chat, draft, and
 selected sources. Removing a paper from the active library stops the current
 answer. Citation buttons open the original source and page. Closing waits for
 background AI work with bounded network timeouts. Main-chat questions are saved
-before requests start, and a failed answer save exposes **Retry save**. PDF
+before requests start. PDF
 passwords stay in memory and are never persisted. You can also chat without papers.
 
 ### Connectors and web search
@@ -519,12 +494,12 @@ also updates Reading immediately. Papers without a DOI can use a verified
 OpenAlex record. Only identifiers and bibliographic search hints leave the
 device; PDF files and body text stay local. No API key is needed.
 The overview and search update automatically, with the metadata source shown
-below the abstract. Existing metadata, notes, tags, bookmarks, and reading
+below the abstract. Existing metadata, notes, tags, and reading
 position are preserved. Locked PDFs must still be unlocked in the reader.
 
 Results are saved locally. Unsuccessful matches are cached for a day; connection
-failures can be retried by refreshing after 15 minutes. **File → Re-extract all
-metadata** clears the lookup cache immediately. If offline, recovered local text
+failures can be retried by refreshing after 15 minutes. **Settings → About →
+Re-extract all metadata** clears the lookup cache immediately. If offline, recovered local text
 is still available. Coverage varies, and some records omit abstracts. Older
 metadata attempts are retried automatically with the expanded shared resolver.
 
@@ -553,36 +528,54 @@ Equation/align environments also work without delimiters when placed in their
 own block. Fractions, roots, sums, integrals, matrices, cases, aligned equations,
 AMS/mathtools notation, and explicit equation tags are supported.
 
-Qt's native text document renders Markdown; bundled MathJax runs in an isolated
-V8 context to generate vector paths, which Qt SVG paints directly. No webview,
-CDN, network connection, Node installation, or system TeX installation is needed.
-Wide equations, tables, and code can scroll horizontally within a message without
-stretching the chat sidebar. Model answers prepare their equations in the chat
-worker, and rendered paths are cached for subsequent display and theme changes.
+KaTeX renders equations offline inside the window. No CDN, network connection, or
+system TeX installation is needed. Wide equations, tables, and code can scroll
+horizontally within a message without stretching the chat sidebar.
 
-Use a message's **Copy** button or **Copy Markdown** context-menu action to copy
-its original Markdown/LaTeX. Copying selected rendered text preserves equations
-as LaTeX instead of placeholder characters. External links open only when clicked;
-remote/local images remain descriptive alt text, and raw HTML is displayed
-literally. The renderer never loads model-supplied files, scripts, or stylesheets.
+Use a message's **Copy** button to copy its original Markdown/LaTeX. External links
+open only when clicked; remote/local images remain descriptive alt text, and raw HTML
+is displayed literally. The renderer never loads model-supplied files, scripts, or
+stylesheets.
 
-Notes accept the same LaTeX delimiters and environments. An equation renders as
-soon as the caret leaves it, and clicking it (or pressing Backspace/Delete into
-it) reopens the source for editing. The **Σ** tool wraps the selection as inline
-math. Invalid LaTeX stays as text with a red underline, a lone `$` such as
-"$5 and $10" stays literal, and notes save and copy the original LaTeX.
-Display math written over several lines is saved on one line.
+Notes accept the same LaTeX delimiters and environments, and save the original LaTeX.
 
 This is a mathematical LaTeX renderer, not a full TeX document compiler. Arbitrary
 LaTeX packages, TikZ, and shell/file commands are not supported. Incomplete,
 unsupported, or excessively complex equations remain visible as their source;
-the rest of the answer still renders. Each equation has source-size, execution-time,
-and engine-memory limits.
+the rest of the answer still renders.
+
+## Updating Papercraft
+
+Open **Settings → Updates** and choose **Check for updates**. By default the app also
+checks shortly after launch and once per hour while open; turn off automatic checks
+there to check only on request. Background failures stay quiet. Use the manual check
+for an error message.
+
+Papercraft follows the commit on [GitHub main](https://github.com/aritroCoder/papercraft/tree/main),
+including changes that keep the same application version. A newer commit
+shows **Update available** in the sidebar. Review the commit summary and
+IDs before installing. Updates rely on GitHub HTTPS and the repository's
+maintainers. They have no separate publisher signature. Checks contact GitHub
+without sending library files, notes or chat data.
+
+- **Running from source.** **Install update** requires a clean checkout of `main`
+  with `origin` pointing to this repository. It fetches the branch and
+  fast-forwards to the approved commit only. Local edits, untracked files,
+  a different branch, a changed remote tip or diverging history stop the
+  update. Papercraft never resets or stashes work. **Restart now** runs
+  `uv sync --locked` (when uv is on PATH), reinstalls the window's npm packages,
+  rebuilds the window and relaunches. This runs code from the repository and can
+  include unreleased changes.
+- **Installed desktop app.** The app compares its bundled commit with GitHub main
+  and links to the newest installer on the
+  [releases page](https://github.com/aritroCoder/papercraft/releases). Builds made
+  without Git revision information cannot check for updates.
 
 ## Installers and releases
 
-Installers are built locally on each target platform (see [Build locally](#build-locally));
-the repository has no hosted build CI. A cleanup workflow
+Installers are built locally on each target platform with `npm run package` (see
+[Run from source](#run-from-source)); electron-builder does not cross-compile them.
+The repository has no hosted build CI. A cleanup workflow
 ([`.github/workflows/cleanup.yml`](.github/workflows/cleanup.yml)) runs daily and whenever a
 release is published. It keeps the two newest workflow artifacts and the two newest published
 releases and deletes the rest; deleted releases keep their Git tags. Run it from the Actions tab
@@ -590,44 +583,23 @@ with **dry run** to preview what it would delete.
 
 | Platform | Output |
 | --- | --- |
-| Windows 10/11, x64 | Per-user `.exe` installer with uninstall and shortcuts |
-| macOS 14+, Apple Silicon | `.dmg` with an Applications shortcut |
-| macOS 14+, Intel | Separate x64 `.dmg` |
-| Linux x64, Ubuntu 22.04+ / comparable glibc desktop | `.deb` and portable `.tar.gz` |
+| Windows 10/11, x64 | Per-user NSIS `.exe` installer with uninstall and shortcuts |
+| macOS, Apple Silicon or Intel | `.dmg` for the architecture it was built on |
+| Linux x64 | `.deb`, portable `.tar.gz` and AppImage |
 
-The packaging script smoke-tests PDF rendering from the frozen executable. On
-Windows it also silently installs, tests, and uninstalls the `.exe`; on Linux it
-verifies the staged package payload; on macOS it verifies the generated DMG. Each
-installer gets a SHA-256 checksum.
+The packaging script freezes the Python service with PyInstaller and smoke-tests it over its
+stdio protocol before electron-builder runs. A `.deb` can be installed with
+`sudo apt install ./desktop/release/*.deb`.
 
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
-such as `v0.0.1-rc1`. Build the installers on each platform, then attach them and
-their checksums to a GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`).
+such as `v0.0.1-rc1`. Build the installers on each platform, then attach them to a
+GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`).
 
 **Signing:** Windows Authenticode certificates and Apple Developer signing /
 notarization credentials are not configured. Current builds are suitable for
-development distribution, not a signed public release. macOS bundles use
-PyInstaller's default ad-hoc signing; they are not notarized. Platform trust
-prompts may appear.
-
-## Build locally
-
-Build on the operating system you are targeting; PyInstaller does not
-cross-compile these installers. Windows requires Inno Setup 6. macOS uses the
-built-in `hdiutil`; Linux `.deb` packaging requires `dpkg-deb`.
-
-```sh
-uv sync --group build
-uv run --group build python scripts/build.py
-uv run --group build python scripts/package.py
-```
-
-The standalone application is in `dist/`; installers and checksums are in
-`artifacts/`. A `.deb` can be installed with `sudo apt install ./Papercraft-*.deb`.
-For the portable Linux build, extract the archive and run `Papercraft/Papercraft`.
-Native dependencies remain shared libraries and third-party notices accompany
-the distribution. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+development distribution, not a signed public release. Platform trust prompts may
+appear. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled components.
 
 ## Development checks
 
@@ -643,18 +615,11 @@ PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs PAPERCRAFT_TEST_ONLINE=1 node tests/f
 `tests/features.mjs` covers side chats, chat mentions, note ink and PDF export, map column
 filters and, with `PAPERCRAFT_TEST_ONLINE=1`, a live citation map and reference preview.
 
-
-The tests generate real PDFs and exercise extraction, corrupt/scanned/encrypted
-documents, incremental updates, cancellation, persisted state, native widgets,
-all themes, embedded PDF rendering/search/selection, credential isolation,
-Bedrock request signing, chat cancellation, global history and migration, temporary side chats, Markdown structure,
-LaTeX typesetting, equation copying, resource isolation, and theme changes. Bedrock tests
-use mocked HTTP/SDK responses; they do not require credentials or call AWS. They run with Qt's offscreen
-platform plugin so a display server is not needed. To smoke-test the whole app:
-
-```sh
-QT_QPA_PLATFORM=offscreen uv run python -m papercraft --smoke-test
-```
+The Python tests generate real PDFs and exercise extraction, corrupt/scanned/encrypted
+documents, incremental updates, cancellation, persisted state, PDF annotation saving,
+credential isolation, Bedrock request signing, chat cancellation, history migration,
+metadata lookup and the desktop service's protocol. Bedrock tests use mocked HTTP/SDK
+responses; they do not require credentials or call AWS.
 
 ## Current limits
 
@@ -670,5 +635,4 @@ still need correction in the original file.
 
 Index cancellation finishes the current PDF before stopping. Extremely large
 or damaged PDFs can take time to parse. Notebooks belong to a folder's absolute
-path; automatic relocation, cloud synchronization, and automatic
-app updates are not implemented.
+path. Automatic relocation and cloud synchronization are not implemented.

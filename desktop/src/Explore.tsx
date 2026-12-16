@@ -1042,7 +1042,7 @@ const SORTS: [string, string][] = [
   ['venue_asc', 'Venue A–Z'],
 ];
 
-// Column options outlive map updates and reset with the folder, like the Qt map.
+// Column options outlive map updates and reset with the folder.
 let columnOptions: Record<number, ColumnOptions> = {};
 let columnRoot = '';
 

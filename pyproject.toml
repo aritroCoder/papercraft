@@ -9,14 +9,9 @@ description = "A quiet, native desktop library for research papers."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [
-    "PySide6-Essentials>=6.12,<6.13",
-    "PySide6-Pdf>=6.12,<6.13",
     "boto3>=1.44.2",
     "httpx>=0.28.1",
     "keyring>=25.7.0",
-    "markdown-it-py>=4,<5",
-    "mdit-py-plugins>=0.5,<0.6",
-    "mini-racer>=0.14,<0.15",
     "onnxruntime>=1.20,<2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "pypdf[crypto]>=6,<7",
@@ -24,19 +19,18 @@ dependencies = [
     "rapidocr==3.10.0",
 ]
 
-[project.gui-scripts]
-papercraft = "papercraft.app:main"
+[project.scripts]
+papercraft-service = "papercraft.backend:main"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.12", "reportlab>=4,<5", "pyyaml>=6"]
-build = ["pyinstaller>=6.16,<7", "pillow>=11,<13"]
+dev = ["pytest>=8,<10", "ruff>=0.12", "reportlab>=4,<5", "pyyaml>=6"]
+build = ["pyinstaller>=6.16,<7"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/papercraft"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-qt_api = "pyside6"
 
 [tool.ruff]
 line-length = 100

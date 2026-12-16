@@ -7,7 +7,6 @@ import httpx
 import pypdfium2 as pdfium
 import pytest
 from pypdf import PdfWriter
-from PySide6.QtCore import QSettings
 
 from papercraft import enrichment, ocr
 from papercraft.ai import ChatError
@@ -15,7 +14,6 @@ from papercraft.enrichment import enrich_paper, lookup_metadata
 from papercraft.indexing import index_folder
 from papercraft.library import Library, Paper
 from papercraft.references import CrossrefClient, ReferenceGraph, ReferenceStore, parse_work
-from papercraft.window import MainWindow
 
 ABSTRACT = "A sufficiently long abstract describing reliable retrieval across research documents."
 TITLE = "Reliable retrieval across research documents"
@@ -275,55 +273,6 @@ def test_explore_metadata_does_not_update_cancelled_or_changed_papers(
     assert not library.get(str(path)).abstract
 
 
-def test_explore_updates_reading_even_after_a_cached_unsuccessful_lookup(
-    qtbot, library, tmp_path, make_pdf
-):
-    root = tmp_path / "papers"
-    path = make_pdf(root / "paper.pdf", title=TITLE, abstract=False)
-    index_folder(library, root)
-    library.upsert(str(root), replace(library.get(str(path)), authors=""))
-    library.set_seed(str(root), str(path), True)
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    settings.setValue("folder", str(root))
-    window = MainWindow(library, settings, auto_index=False)
-    qtbot.addWidget(window)
-    window.show()
-    qtbot.waitUntil(lambda: window.enrichment_worker is None)
-    assert not library.metadata_due(str(path), enrichment.metadata_stamp(path))
-
-    class LocalClient:
-        def __init__(self, *_):
-            pass
-
-        def resolve(self, _paper):
-            return {**WORK, "reference": []}
-
-        def close(self):
-            pass
-
-    window.explore.client_factory = LocalClient
-    window.read_paper()
-    window.reader.jump(1)
-    window.chat.composer.setPlainText("Keep my draft")
-    window.new_note()
-    window.note_pane.page.text.setPlainText("Keep my notes")
-    window.set_workspace("explore")
-    window.explore.build_map()
-    qtbot.waitUntil(lambda: window.explore.job is None)
-    qtbot.waitUntil(lambda: window.current.abstract == ABSTRACT)
-    window.set_workspace("reading")
-    assert window.abstract_label.text() == ABSTRACT
-    assert window.current.authors == "Maya Chen" and window.current.year == "2025"
-    assert window.current.doi == DOI and window.current.status == "ready"
-    assert window.stack.currentWidget() is window.reader
-    assert window.reader.view.pageNavigator().currentPage() == 1
-    assert window.chat.composer.toPlainText() == "Keep my draft"
-    assert window.note_pane.page.text.toPlainText() == "Keep my notes"
-    assert Library(library.path).get(str(path)).abstract == ABSTRACT
-    window.close()
-    qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
-
-
 def test_scan_enriches_without_opening_reader_and_survives_restart(
     library, make_pdf, tmp_path, monkeypatch
 ):
@@ -457,49 +406,6 @@ def test_lookup_still_runs_when_local_text_recovery_fails(library, make_pdf, tmp
     assert "Local text recovery unavailable" in result.detail
 
 
-def test_enrichment_updates_overview_without_disrupting_reader_or_chat(
-    qtbot, library, make_pdf, tmp_path, monkeypatch
-):
-    root = tmp_path / "papers"
-    path = make_pdf(root / "paper.pdf", abstract=False)
-    index_folder(library, root)
-    started, release = Event(), Event()
-
-    def lookup(*_):
-        started.set()
-        release.wait(5)
-        return {"abstract": ABSTRACT, "year": "2025", "doi": DOI}
-
-    monkeypatch.setattr(enrichment, "lookup_metadata", lookup)
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    settings.setValue("folder", str(root))
-    window = MainWindow(library, settings, auto_index=False)
-    qtbot.addWidget(window)
-    window.show()
-    try:
-        qtbot.waitUntil(started.is_set)
-        window.read_paper()
-        window.reader.jump(1)
-        window.chat.composer.setPlainText("Keep my draft")
-        window.new_note()
-        window.note_pane.page.text.setPlainText("Keep my notes")
-        release.set()
-        qtbot.waitUntil(lambda: window.enrichment_worker is None)
-        assert window.current.path == str(path)
-        assert window.abstract_label.text() == ABSTRACT
-        assert "2025" in window.authors_label.text()
-        assert DOI in window.extraction_note.text()
-        assert window.stack.currentWidget() is window.reader
-        assert window.reader.view.pageNavigator().currentPage() == 1
-        assert window.chat.composer.toPlainText() == "Keep my draft"
-        assert window.note_pane.page.text.toPlainText() == "Keep my notes"
-    finally:
-        release.set()
-        window.close()
-        qtbot.waitUntil(lambda: window.enrichment_worker is None)
-        qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
-
-
 def test_existing_database_migrates_without_losing_papers(tmp_path):
     path = tmp_path / "old.sqlite3"
     library = Library(path)
@@ -510,59 +416,3 @@ def test_existing_database_migrates_without_losing_papers(tmp_path):
         db.execute("PRAGMA user_version=2")
     paper = Library(path).get("/papers/paper.pdf")
     assert paper.title == TITLE and paper.notes == "Keep" and paper.doi == ""
-
-
-def test_bulk_enrichment_includes_unselected_papers(
-    qtbot, library, make_pdf, tmp_path, monkeypatch
-):
-    root = tmp_path / "papers"
-    first = make_pdf(root / "first.pdf", title="A first research paper", abstract=False)
-    second = make_pdf(root / "second.pdf", title="B second research paper", abstract=False)
-    calls = []
-    monkeypatch.setattr(
-        enrichment,
-        "lookup_metadata",
-        lambda paper, *_: calls.append(paper.path) or {"abstract": ABSTRACT},
-    )
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    window = MainWindow(library, settings, auto_index=False)
-    qtbot.addWidget(window)
-    window.show()
-    window.set_folder(root)
-    qtbot.waitUntil(lambda: window.worker is None)
-    qtbot.waitUntil(lambda: window.enrichment_worker is None)
-    assert set(calls) == {str(first), str(second)}
-    assert window.current.path == str(first)
-    assert all(paper.abstract == ABSTRACT for paper in window.all_papers)
-    window.close()
-    qtbot.waitUntil(lambda: not window.chat.text_preparation.workers)
-
-
-def test_close_cancels_pending_metadata_without_saving_result(
-    qtbot, library, make_pdf, tmp_path, monkeypatch
-):
-    root = tmp_path / "papers"
-    path = make_pdf(root / "paper.pdf", abstract=False)
-    index_folder(library, root)
-    started, release = Event(), Event()
-
-    def lookup(*_):
-        started.set()
-        release.wait(5)
-        return {"abstract": ABSTRACT}
-
-    monkeypatch.setattr(enrichment, "lookup_metadata", lookup)
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    settings.setValue("folder", str(root))
-    window = MainWindow(library, settings, auto_index=False)
-    qtbot.addWidget(window)
-    window.show()
-    try:
-        qtbot.waitUntil(started.is_set)
-        window.close()
-        assert window.enrichment_worker.cancelled.is_set()
-        assert window.isVisible()
-    finally:
-        release.set()
-    qtbot.waitUntil(lambda: not window.isVisible())
-    assert not library.get(str(path)).abstract

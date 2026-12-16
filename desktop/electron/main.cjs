@@ -103,7 +103,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#ffffff',
     title: 'Papercraft',
-    icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(repo, 'build', 'icons', 'papercraft.png'),
+    icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(repo, 'assets', 'icon.png'),
     titleBarStyle: 'hidden',
     ...(mac
       ? { trafficLightPosition: { x: 18, y: 20 } }
@@ -227,7 +227,7 @@ ipcMain.handle('pc:relaunch', async (_event, { rebuild }) => {
     try {
       await run('uv', ['sync', '--locked'], repo);
     } catch {
-      // Without uv, the existing environment is used, as the Qt updater does.
+      // Without uv, the existing environment is used.
     }
     const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     await run(npm, ['install', '--no-audit', '--no-fund'], path.join(repo, 'desktop'));

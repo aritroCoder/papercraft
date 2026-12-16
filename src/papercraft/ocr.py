@@ -4,16 +4,13 @@ Only the worker touches PDFium and the OCR engine. Page text is cached locally;
 PDF files are never modified. Encrypted documents are kept in memory only.
 """
 
-import logging
 import os
 import re
 import sys
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Lock
-
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from threading import Lock
 
 from papercraft.ai import ChatError
 
@@ -217,116 +214,3 @@ def prepare_text(
         if source is not None:
             source.close()
         _pdf_lock.release()
-
-
-@dataclass
-class TextTask:
-    path: str
-    stamp: str
-    password: str = field(repr=False)
-    cancelled: Event = field(default_factory=Event)
-    done: Event = field(default_factory=Event)
-    result: PaperText | None = None
-    error: str = ""
-    message: str = "Preparing paper text…"
-
-    def wait(self, cancelled):
-        while not self.done.wait(0.1):
-            check_cancelled(cancelled)
-        check_cancelled(cancelled)
-        check_cancelled(self.cancelled)
-        if self.error:
-            raise ChatError(self.error)
-        if fingerprint(self.path) != self.stamp:
-            raise ChatError("This PDF changed. Reopen it before sending your question.")
-        return self.result
-
-
-class TextSignals(QObject):
-    progress = Signal(object, str)
-    finished = Signal(object)
-
-
-class TextWorker(QRunnable):
-    def __init__(self, library, task):
-        super().__init__()
-        self.library, self.task = library, task
-        self.signals = TextSignals()
-
-    def run(self):
-        task = self.task
-        try:
-            task.result = prepare_text(
-                self.library,
-                task.path,
-                task.password,
-                task.cancelled,
-                lambda message: self.signals.progress.emit(task, message),
-            )
-        except ChatError as error:
-            task.error = str(error)
-        except Exception:
-            logging.getLogger(__name__).exception("Local PDF text preparation failed")
-            task.error = "Local text recognition failed. Reopen the paper to retry."
-        finally:
-            task.password = ""
-            task.done.set()
-            self.signals.finished.emit(task)
-
-
-class TextPreparation(QObject):
-    updated = Signal(str, str)
-    idle = Signal()
-
-    def __init__(self, library, parent=None):
-        super().__init__(parent)
-        self.library = library
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(1)
-        self.current = None
-        self.workers = []
-
-    def open(self, path, password=""):
-        stamp = fingerprint(path)
-        task = self.current
-        if (
-            task
-            and task.path == path
-            and task.stamp == stamp
-            and not task.cancelled.is_set()
-            and not task.error
-            and (task.done.is_set() or task.password == password)
-        ):
-            return task
-        self.cancel()
-        task = self.current = TextTask(path, stamp, password)
-        worker = TextWorker(self.library, task)
-        worker.signals.progress.connect(self.progress)
-        worker.signals.finished.connect(self.finished)
-        self.workers.append(worker)
-        self.updated.emit(path, task.message)
-        self.pool.start(worker)
-        return task
-
-    def cancel(self):
-        for worker in self.workers:
-            worker.task.cancelled.set()
-        self.current = None
-
-    def progress(self, task, message):
-        if task is self.current and not task.cancelled.is_set():
-            task.message = message
-            self.updated.emit(task.path, message)
-
-    def finished(self, task):
-        self.workers = [worker for worker in self.workers if worker.task is not task]
-        if task is self.current and not task.cancelled.is_set():
-            if task.error:
-                task.message = task.error
-            elif task.result.ocr_pages:
-                task.message = f"Text ready · {task.result.ocr_pages} pages read with local OCR"
-            else:
-                task.message = ""
-            self.updated.emit(task.path, task.message)
-        if not self.workers:
-            self.idle.emit()

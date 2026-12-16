@@ -1,17 +1,13 @@
 import json
-from dataclasses import replace
 from threading import Barrier, Event
 
 import httpx
 import pytest
-from PySide6.QtCore import QSettings
 
 from papercraft import connectors, paper_tools
 from papercraft.ai import ChatError, ChatStore, Connection
-from papercraft.chat import ChatPanel
 from papercraft.connectors import Connector, ConnectorStore, tavily_search
 from papercraft.paper_tools import PaperTools, paper_reply, paper_request_body
-from papercraft.settings import ConnectionSettings
 
 
 class MemoryVault:
@@ -248,58 +244,6 @@ def test_enabled_tool_parallel_search_pairing_progress_and_citations(store, monk
     assert "secret" not in json.dumps(tools.events)
 
 
-def test_connector_settings_navigation_and_key_persistence(qtbot, store):
-    page = ConnectionSettings(store, page="connectors")
-    qtbot.addWidget(page)
-    page.show()
-    assert page.connectors_button.isChecked()
-    assert not page.connections_sidebar.isVisible()
-    editor = page.connectors_page
-    assert editor.categories.count() == 1
-    assert editor.categories.item(0).text() == "Web search"
-    assert editor.provider.count() == 1 and editor.provider.currentText() == "Tavily"
-    editor.enabled.setChecked(True)
-    assert not editor.save()
-    editor.api_key.setText("tvly-test-key")
-    assert "tvly-test-key" not in editor.api_key.displayText()
-    assert editor.save()
-    reopened = ConnectionSettings(ChatStore(store.library, store.vault), page="connectors")
-    qtbot.addWidget(reopened)
-    assert reopened.connectors_page.enabled.isChecked()
-    assert reopened.connectors_page.api_key.text() == "tvly-test-key"
-    editor.forget()
-    assert not store.connectors.get().enabled
-    assert not editor.api_key.text()
-
-
-def test_chat_with_no_papers_receives_enabled_connector(qtbot, store, tmp_path, monkeypatch):
-    store.save_connection(Connection(model="test.model"))
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    panel = ChatPanel(store, settings, lambda _: "")
-    qtbot.addWidget(panel)
-    assert panel.send_button.isEnabled()
-    store.connectors.save(Connector(enabled=True, session_only=True), "secret")
-    panel.refresh_connections()
-    assert panel.send_button.isEnabled()
-    calls = []
-
-    def reply(_connection, _secrets, body, tools):
-        calls.append(body)
-        assert tools.web_search is not None
-        assert not tools.papers
-        return "Web answer", {}
-
-    monkeypatch.setattr("papercraft.chat.paper_reply", reply)
-    panel.composer.setPlainText("Search outside my papers")
-    panel.send()
-    qtbot.waitUntil(lambda: panel.job is None)
-    assert calls and "web_search" in json.dumps(calls[0])
-    assert "secret" not in json.dumps(store.turns(panel.conversation))
-    store.connectors.save(replace(store.connectors.get(), enabled=False))
-    panel.refresh_connections()
-    assert panel.send_button.isEnabled()
-
-
 def test_disabling_after_tool_exposure_prevents_network_call(store, monkeypatch):
     store.connectors.save(Connector(enabled=True), "secret")
     tools = PaperTools(store.library, [], Event(), web_search=store.connectors.search)
@@ -309,20 +253,3 @@ def test_disabling_after_tool_exposure_prevents_network_call(store, monkeypatch)
     assert result["toolResult"]["status"] == "error"
     assert "disabled" in result["toolResult"]["content"][0]["json"]["error"]
     assert tools.events[-1]["state"] == "error"
-
-
-def test_disabling_from_settings_does_not_require_rewriting_unchanged_key(
-    qtbot, store, monkeypatch
-):
-    store.connectors.save(Connector(enabled=True), "secret")
-    page = ConnectionSettings(store, page="connectors")
-    qtbot.addWidget(page)
-
-    def locked(*_):
-        raise ChatError("Locked keyring")
-
-    monkeypatch.setattr(store.vault, "get", locked)
-    monkeypatch.setattr(store.vault, "set", locked)
-    page.connectors_page.enabled.setChecked(False)
-    assert page.connectors_page.save()
-    assert not store.connectors.get().enabled

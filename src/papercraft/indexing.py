@@ -12,7 +12,6 @@ from threading import Event
 
 from pypdf import PdfReader
 from pypdf.errors import DependencyError
-from PySide6.QtCore import QObject, QRunnable, Signal
 
 from papercraft.library import Library, Paper
 
@@ -89,7 +88,8 @@ def extract_paper(path: Path) -> Paper:
             try:
                 unlocked = reader.decrypt("")
             except DependencyError:
-                # Qt PDF can still unlock AES PDFs without pypdf's optional crypto package.
+                # The pdf.js reader can still unlock AES PDFs without pypdf's optional crypto
+                # package.
                 unlocked = False
             if not unlocked:
                 return Paper(
@@ -229,29 +229,3 @@ def index_folder(
     else:
         library.reconcile(root, seen)
     return result
-
-
-class IndexSignals(QObject):
-    progress = Signal(int, int, str)
-    finished = Signal(object)
-    failed = Signal(str)
-
-
-class IndexWorker(QRunnable):
-    def __init__(self, library: Library, folder: Path, force=False):
-        super().__init__()
-        self.signals = IndexSignals()
-        self.cancel = Event()
-        self.library = library
-        self.folder = folder
-        self.force = force
-
-    def run(self):
-        try:
-            result = index_folder(
-                self.library, self.folder, self.cancel, self.signals.progress.emit, self.force
-            )
-            self.signals.finished.emit(result)
-        except Exception as error:
-            log.exception("Folder indexing failed")
-            self.signals.failed.emit(str(error))

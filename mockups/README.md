@@ -73,7 +73,7 @@ connection/model selectors. Chat history rows have no leading icons.
 This mockup stores **demo state only** in browser storage when available, under
 `papercraft-global-chat-design-v1`. Responses, automatic naming, connections, and
 save indicators are simulated. No AI requests are sent from the mockup and application data is untouched.
-The native Qt app now implements this workflow. Model choices here are illustrative.
+The desktop app implements this workflow. Model choices here are illustrative.
 The mockup adapts to the host theme and collapses the paper view on small screens.
 
 The intended implementation must persist all main chats, drafts,
@@ -130,7 +130,7 @@ Each theme includes three interactive views:
 
 No requests are sent, credentials are not persisted, and replies are scripted.
 Use dummy credentials. All state is reset on reload. These changes are design
-previews; the native Qt app is unchanged.
+previews; the desktop app is unchanged.
 
 The model catalog is illustrative, not a current list from an AWS account.
 Implementation should discover accessible models/profiles and validate their

@@ -1,3 +1,3 @@
-from papercraft.app import main
+from papercraft.backend import main
 
 raise SystemExit(main())

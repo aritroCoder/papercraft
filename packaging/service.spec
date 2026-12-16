@@ -1,6 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# The Electron app's headless service. It only needs QtCore for the shared worker classes,
-# so every other Qt module stays out of the bundle.
+# The Electron app's headless service.
 import subprocess
 from pathlib import Path
 
@@ -20,14 +19,6 @@ licenses = [(str(root / "packaging" / "licenses"), "licenses")]
 if (root / "build" / "licenses").is_dir():
     licenses.append((str(root / "build" / "licenses"), "licenses"))
 
-qt_gui = [
-    "PySide6." + name
-    for name in (
-        "QtGui QtWidgets QtPdf QtPdfWidgets QtSvg QtSvgWidgets QtNetwork QtOpenGL "
-        "QtOpenGLWidgets QtPrintSupport QtQml QtQuick QtQuickWidgets QtWebEngineCore "
-        "QtWebEngineWidgets QtWebEngineQuick QtMultimedia QtDBus QtXml QtTest"
-    ).split()
-]
 a = Analysis(
     [str(root / "packaging" / "service_launcher.py")],
     pathex=[str(root / "src")],
@@ -39,7 +30,7 @@ a = Analysis(
     ]
     + collect_data_files("rapidocr", includes=["*.yaml", "models/*.onnx"]),
     hiddenimports=[],
-    excludes=[*qt_gui, "tkinter", "py_mini_racer", "papercraft.window", "papercraft.app"],
+    excludes=["tkinter"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

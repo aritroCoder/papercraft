@@ -60,11 +60,11 @@
         "to": "service"
       },
       {
-        "from": "../build/icons/papercraft.png",
+        "from": "../assets/icon.png",
         "to": "icon.png"
       }
     ],
-    "icon": "../build/icons/papercraft.png",
+    "icon": "../assets/icon.png",
     "linux": {
       "target": [
         "deb",

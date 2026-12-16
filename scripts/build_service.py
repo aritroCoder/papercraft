@@ -1,15 +1,52 @@
 """Freeze the desktop app's Python service and smoke-test it over its stdio protocol."""
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import distribution
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+from packaging.requirements import Requirement
 
-from build import prepare_assets  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def runtime_distributions():
+    pending = [("papercraft", frozenset())]
+    visited = set()
+    found = {}
+    while pending:
+        name, extras = pending.pop()
+        key = (name.lower().replace("_", "-"), extras)
+        if key in visited:
+            continue
+        visited.add(key)
+        dist = distribution(name)
+        found[dist.metadata["Name"]] = dist
+        for raw in dist.requires or []:
+            requirement = Requirement(raw)
+            if requirement.marker is None or any(
+                requirement.marker.evaluate({"extra": extra}) for extra in {"", *extras}
+            ):
+                pending.append((requirement.name, frozenset(requirement.extras)))
+    return found
+
+
+def collect_licenses():
+    # Preserve license files supplied with all installed runtime distributions.
+    licenses = ROOT / "build" / "licenses"
+    shutil.rmtree(licenses, ignore_errors=True)
+    licenses.mkdir(parents=True)
+    for name, dist in runtime_distributions().items():
+        for entry in dist.files or []:
+            if any(word in str(entry).lower() for word in ("license", "copying", "notice")):
+                source = Path(dist.locate_file(entry))
+                if source.is_file():
+                    destination = licenses / name / str(entry).replace("..", "_")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(source.read_bytes())
 
 
 def smoke_test(executable):
@@ -42,7 +79,7 @@ def smoke_test(executable):
 
 
 def main():
-    prepare_assets()
+    collect_licenses()
     subprocess.run(
         [
             sys.executable,
