@@ -2,6 +2,8 @@
 
 # Papercraft
 
+**Reading at inference speed for the agentic era**
+
 A quiet, native desktop library for research papers. Choose a folder, browse your
 PDFs and their abstracts, and read the original papers inside the app.
 
