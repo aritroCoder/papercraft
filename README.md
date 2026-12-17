@@ -5,6 +5,16 @@
 A quiet, native desktop library for research papers. Choose a folder, browse your
 PDFs and their abstracts, and read the original papers inside the app.
 
+## Screenshots
+
+<img src="assets/screenshots/library.png" width="720" alt="The library, with continue reading, search, tags, and Seed and Survey shelves">
+
+<img src="assets/screenshots/overview.png" width="720" alt="A paper overview, with authors, abstract, and actions to read, ask, or cite">
+
+<img src="assets/screenshots/alphaxiv.png" width="720" alt="The alphaXiv tab, with the paper in alphaXiv's reader and a citation preview">
+
+<img src="assets/screenshots/explore.png" width="720" alt="Explore's shared-roots citation map">
+
 The app in [`desktop/`](desktop) is built with **Electron, React and pdf.js**. Its window
 talks to a headless Python service (`papercraft.backend`) over line-delimited JSON on stdio.
 The service owns the SQLite library, indexing, OCR, metadata, Bedrock chat, review,
