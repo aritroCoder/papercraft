@@ -395,10 +395,6 @@ function Guest({
         </Btn>
         {page > 0 && <span className="tiny">p. {page}</span>}
         <div className="grow" />
-        <Btn tip="Open this page in Papercraft’s PDF reader" onClick={() => showInPdf(paper.path, page)} disabled={paper.status === 'missing'}>
-          <FileText size={14} />
-          PDF tab
-        </Btn>
         <Btn variant="icon" tip="Open in your browser" onClick={() => bridge.openExternal(url())}>
           <ExternalLink size={15} />
         </Btn>
