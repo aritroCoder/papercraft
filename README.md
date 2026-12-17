@@ -628,6 +628,10 @@ The packaging script freezes the Python service with PyInstaller and smoke-tests
 stdio protocol before electron-builder runs. A `.deb` can be installed with
 `sudo apt install ./desktop/release/*.deb`.
 
+The Windows installer also removes a Papercraft 0.0.1-rc20 or older (Qt) installation, which
+used a separate Inno Setup installer, so only one Papercraft remains in the Start menu. Library
+data, notes and chats are kept.
+
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
 such as `v0.0.1-rc23`. GitHub Actions will build and attach all desktop installers automatically.

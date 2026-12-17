@@ -85,7 +85,8 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "../packaging/windows-installer.nsh"
     },
     "mac": {
       "target": [
