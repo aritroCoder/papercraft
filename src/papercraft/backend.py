@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -622,8 +623,8 @@ class Service:
     # ---- tags ------------------------------------------------------------------------------
 
     def tag_list(self):
-        usage = self.library.tag_usage()
-        return [{**asdict(t), "count": usage.get(t.id, 0)} for t in self.library.tags()]
+        usage = Counter(t.id for p in self.papers for t in p.tags)
+        return [{**asdict(t), "count": usage[t.id]} for t in self.library.tags()]
 
     def rpc_tags_save(self, name, color, id=None):
         tag = self.library.save_tag(name, color, id)

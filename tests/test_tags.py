@@ -49,7 +49,6 @@ def test_tags_survive_reindex_removal_return_and_overlapping_roots(library, make
     renamed = reopened.save_tag("Foundations", "#ffffff", tags[0].id)
     assert reopened.papers(str(root))[0].tags == (renamed, tags[1])
     assert reopened.papers(str(child))[0].tags == (renamed, tags[1])
-    assert reopened.tag_usage() == {t.id: 1 for t in tags}
     reopened.delete_tag(renamed.id)
     result = reopened.get(str(path))
     assert result.tags == (tags[1],)

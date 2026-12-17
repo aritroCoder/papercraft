@@ -217,11 +217,6 @@ class Library:
         with self.connect() as db:
             db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
 
-    def tag_usage(self) -> dict[int, int]:
-        with self.connect() as db:
-            rows = db.execute("SELECT tag_id,COUNT(*) FROM paper_tags GROUP BY tag_id").fetchall()
-        return dict(rows)
-
     def set_paper_tags(self, path: str, tag_ids):
         # One transaction: a stale tag ID must not discard existing assignments.
         with self.connect() as db:

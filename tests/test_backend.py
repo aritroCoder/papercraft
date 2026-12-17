@@ -79,6 +79,19 @@ def test_library_state_tags_shelves_and_recent(service):
     assert next(p for p in restarted.papers if p.path == path).page == 2
 
 
+def test_tag_counts_cover_only_the_open_folder(service, make_pdf, tmp_path):
+    tag = service.rpc_tags_save("Retrieval", "#3368dc")
+    for paper in service.papers:
+        service.rpc_tags_assign(paper.path, [tag["id"]])
+    assert service.rpc_library_state()["tags"][0]["count"] == 2
+    other = tmp_path / "other"
+    make_pdf(other / "solo.pdf", title="An untagged paper")
+    service.rpc_library_open(str(other))
+    index = [data for event, data in service.events.events if event == "library.indexing"][-1]
+    service.events.done(index["job"])
+    assert service.rpc_library_state()["tags"][0]["count"] == 0
+
+
 def test_thumbnails_render_once_and_are_cached(service):
     path = service.papers[0].path
     assert service.rpc_thumbs_get([path]) == {}
