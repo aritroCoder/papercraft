@@ -30,6 +30,7 @@ exe = EXE(
     exclude_binaries=True,
     name="papercraft-service",
     console=True,
+    icon=str(root / "assets" / "icon.png"),
     strip=False,
     upx=False,
 )

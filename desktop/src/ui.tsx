@@ -30,12 +30,12 @@ export function Btn({ variant = '', tip, className = '', children, ...rest }: Bt
 
 export function Logo({ size = 28 }: { size?: number }) {
   return (
-    <svg viewBox="0 0 34 34" width={size} height={size} aria-hidden="true">
-      <path d="M1 7 16 1 32 7 17 14Z" fill="#ff9165" />
-      <path d="M1 7 17 14 17 33 1 25Z" fill="#f0522b" />
-      <path d="M17 14 32 7 32 16 17 23Z" fill="#c7331b" />
-      <path d="M17 23 29 17.5 29 27 17 33Z" fill="#ff7b43" />
-      <path d="M9 10.5 24 4" stroke="white" strokeWidth="1.4" />
+    <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true">
+      <rect width="64" height="64" rx="14" fill="#526744" />
+      <path d="M15 15h13c4 0 6 3 6 6v31c-2-4-5-6-10-6h-9z" fill="#f7f5e9" />
+      <path d="M49 15H36c-4 0-6 3-6 6v31c2-4 5-6 10-6h9z" fill="#dce5cf" />
+      <path d="M32 22v27" fill="none" stroke="#526744" strokeWidth="2" />
+      <path d="M19 23h7m-7 6h7m12-6h7m-7 6h7" fill="none" stroke="#8c9c7e" strokeWidth="2" />
     </svg>
   );
 }
