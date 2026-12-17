@@ -1,0 +1,197 @@
+name: Release desktop installers
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and attach installers to (e.g. v0.0.1-rc22)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tag and test suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check tag format
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]; then
+            echo "Expected a version tag like v0.0.1-rc22 or v1.0.0, got: $RELEASE_TAG" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - name: Install Python dependencies
+        run: uv sync --frozen
+      - name: Check release version matches tag
+        run: uv run python scripts/check_version.py
+      - name: Lint and format check
+        run: |
+          uv run ruff check src tests scripts
+          uv run ruff format --check src tests scripts
+      - name: Run Python test suite
+        run: uv run pytest -q
+
+  package:
+    name: Package ${{ matrix.name }}
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-22.04
+            platform: linux
+            arch: x64
+          - name: windows-x64
+            os: windows-2022
+            platform: windows
+            arch: x64
+          - name: macos-arm64
+            os: macos-15
+            platform: macos
+            arch: arm64
+          - name: macos-x64
+            os: macos-15-intel
+            platform: macos
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      TARGET_PLATFORM: ${{ matrix.platform }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install locked Python build dependencies
+        run: uv sync --frozen --group build
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Build frozen service and desktop installers
+        working-directory: desktop
+        run: npm run package
+      - name: Stage normalized installers
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import os
+          import shutil
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          platform = os.environ["TARGET_PLATFORM"]
+          arch = os.environ["TARGET_ARCH"]
+          release_dir = Path("desktop/release")
+          out_dir = Path("installers")
+          shutil.rmtree(out_dir, ignore_errors=True)
+          out_dir.mkdir(parents=True)
+
+          files = sorted(p for p in release_dir.iterdir() if p.is_file())
+          print("Built files:", [p.name for p in files])
+
+          def copy_one(predicate, dest_name):
+              matches = [p for p in files if predicate(p.name)]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected 1 file for {dest_name}, found {[p.name for p in matches]}")
+              shutil.copy2(matches[0], out_dir / dest_name)
+              print(f"Staged {matches[0].name} -> {dest_name}")
+
+          if platform == "macos":
+              copy_one(lambda n: n.endswith(".dmg"), f"Papercraft-{version}-{arch}.dmg")
+          elif platform == "windows":
+              copy_one(lambda n: n.endswith(".exe"), f"Papercraft-{version}-windows-{arch}-setup.exe")
+          elif platform == "linux":
+              copy_one(lambda n: n.endswith(".deb"), f"Papercraft-{version}-linux-amd64.deb")
+              copy_one(lambda n: n.endswith(".tar.gz"), f"Papercraft-{version}-linux-x64.tar.gz")
+              copy_one(lambda n: n.endswith(".AppImage"), f"Papercraft-{version}-linux-x86_64.AppImage")
+          else:
+              raise SystemExit(f"Unknown platform: {platform}")
+          PY
+      - name: Upload installers
+        uses: actions/upload-artifact@v7
+        with:
+          name: papercraft-${{ matrix.name }}
+          path: installers/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Publish release installers
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: papercraft-*
+          merge-multiple: true
+          path: installers
+      - name: Generate combined SHA-256 checksums
+        shell: bash
+        run: |
+          cd installers
+          rm -f SHA256SUMS.txt
+          LC_ALL=C sha256sum Papercraft-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        shell: bash
+        run: |
+          release_flags=()
+          if [[ "$RELEASE_TAG" == *-rc* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" installers/* --clobber
+            if [[ "$RELEASE_TAG" == *-rc* ]]; then
+              gh release edit "$RELEASE_TAG" --prerelease --latest=false
+            fi
+          else
+            gh release create "$RELEASE_TAG" installers/* \
+              --verify-tag \
+              --generate-notes \
+              --title "Papercraft ${RELEASE_TAG#v}" \
+              "${release_flags[@]}"
+          fi

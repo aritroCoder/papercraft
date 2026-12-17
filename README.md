@@ -604,13 +604,19 @@ files, notes or chat data.
 
 ## Installers and releases
 
-Installers are built locally on each target platform with `npm run package` (see
-[Run from source](#run-from-source)); electron-builder does not cross-compile them.
-The repository has no hosted build CI. A cleanup workflow
-([`.github/workflows/cleanup.yml`](.github/workflows/cleanup.yml)) runs daily and whenever a
-release is published. It keeps the two newest workflow artifacts and the two newest published
-releases and deletes the rest; deleted releases keep their Git tags. Run it from the Actions tab
-with **dry run** to preview what it would delete.
+Pushing a version tag (`vX.Y.Z` or `vX.Y.Z-rcN`) runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies the tag and Python
+test suite, builds installers on macOS (arm64 and x64), Windows (x64), and Linux (x64), generates
+`SHA256SUMS.txt`, and publishes or updates the GitHub Release (marked as a prerelease for
+`vX.Y.Z-rcN`). You can also trigger it manually from the Actions tab with an existing tag.
+
+To build locally for your current operating system, run `npm run package` in `desktop/` (see
+[Run from source](#run-from-source)); electron-builder does not cross-compile across OSes.
+
+A cleanup workflow ([`.github/workflows/cleanup.yml`](.github/workflows/cleanup.yml)) runs daily
+and whenever a release is published. It keeps the two newest workflow artifacts and the two newest
+published releases and deletes the rest; deleted releases keep their Git tags. Run it from the
+Actions tab with **dry run** to preview what it would delete.
 
 | Platform | Output |
 | --- | --- |
@@ -624,9 +630,8 @@ stdio protocol before electron-builder runs. A `.deb` can be installed with
 
 To release, update the version in both `pyproject.toml` and
 `src/papercraft/__init__.py`, run `uv lock`, commit, and push a matching version tag
-such as `v0.0.1-rc1`. Build the installers on each platform, then attach them to a
-GitHub Release for that tag (a prerelease for `vX.Y.Z-rcN`). Publishing the release is what
-offers the update to existing installs, so attach the installers before publishing.
+such as `v0.0.1-rc23`. GitHub Actions will build and attach all desktop installers automatically.
+Publishing the release is what offers the update to existing installs.
 
 **Signing:** Windows Authenticode certificates and Apple Developer signing /
 notarization credentials are not configured. Current builds are suitable for
