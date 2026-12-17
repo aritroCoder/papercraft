@@ -10,6 +10,7 @@ from reportlab.pdfgen.canvas import Canvas
 from papercraft.doi_matching import (
     PdfEvidence,
     arxiv_dois,
+    arxiv_id,
     bibliographic_match,
     corroborates_pdf,
     extract_dois,
@@ -347,6 +348,15 @@ def test_datacite_title_fallback_and_arxiv_pdf_evidence(library, tmp_path):
     )
     assert pdf_evidence(str(path), Event()).identifiers == ["10.48550/arxiv.1706.03762"]
     assert datacite_work(dc_record())["title"] == [TITLE]
+
+
+def test_arxiv_id_reads_dois_links_and_typed_ids():
+    assert arxiv_id("10.48550/arxiv.1706.03762") == "1706.03762"
+    assert arxiv_id("https://www.alphaxiv.org/pdf/2307.12307v2") == "2307.12307"
+    assert arxiv_id("arxiv.org/abs/hep-th/9901001") == "hep-th/9901001"
+    assert arxiv_id(" arXiv: 1706.03762v7 ") == "1706.03762"
+    assert arxiv_id("10.1145/3292500.3330701") == ""
+    assert arxiv_id("1706.03762 and more") == ""
 
 
 def test_request_budget_is_partial_not_a_manual_resolution_failure(library):

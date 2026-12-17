@@ -171,9 +171,46 @@ function closeSide() {
   setData({ side: null });
 }
 
-function openSide(parent: { thread_id: string; title: string }, quote: Quote, sources: string[]) {
+function openSide(parent: { thread_id: string; title: string }, quote: Quote, sources: string[], draft = '') {
   closeSide();
-  setData({ side: { id: crypto.randomUUID(), parent, sources, quote, turns: [], draft: '' } });
+  const side: SideChat = { id: crypto.randomUUID(), parent, sources, quote, turns: [], draft };
+  setData({ side });
+  return side;
+}
+
+// A passage from a paper opens a side chat beside the active chat, which it follows up on.
+// When a question is provided and a Bedrock connection is ready, it asks right away.
+export async function askInSideChat(quote: Quote, question?: string) {
+  if (quote.text.length > 12000) return toast('Select a shorter passage (up to 12,000 characters).');
+  store.set({ side: store.get().view === 'chats' ? '' : 'chat' });
+  try {
+    const id = await ensureChat();
+    const thread = data.threads[id];
+    const sources = [...new Set([...(thread?.sources ?? []), ...(quote.path ? [quote.path] : [])])];
+    const parent = { thread_id: id, title: thread?.conversation.title ?? 'Chat' };
+    const side = openSide(parent, quote, sources, question ?? '');
+    if (!question) return;
+    if (!data.connections.length) await loadConnections().catch(() => {});
+    const saved = localStorage.getItem('chatConnection') ?? '';
+    const chosen = data.connections.find((c) => c.id === saved) ?? data.connections[0];
+    if (!chosen) return;
+    const reply = await call<{ job: string; turn: Turn }>('chat.sendSide', {
+      side: side.id,
+      question,
+      quote,
+      sources,
+      connection: chosen.id,
+      parent,
+      history: [],
+      mentions: [],
+    });
+    if (data.side?.id !== side.id) return;
+    if (!finishedEarly(reply.job))
+      setData({ running: { ...data.running, [sideKey(side.id)]: { job: reply.job, tools: [], turn: reply.turn } } });
+    setData({ side: { ...data.side, draft: '', quote: null } });
+  } catch (error) {
+    fail(error);
+  }
 }
 
 window.addEventListener('papercraft:ask', async (event) => {

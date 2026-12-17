@@ -1,5 +1,5 @@
 // Electron main process: one window, one Python service, and a narrow IPC bridge.
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, session } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -18,6 +18,138 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: 'pcthumb', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
+
+// alphaXiv runs in its own persistent session; it never shares cookies or storage with Papercraft.
+const alphaxivPartition = 'persist:alphaxiv';
+const alphaxivHost = (url) => {
+  try {
+    const { protocol: scheme, hostname } = new URL(url);
+    return scheme === 'https:' && (hostname === 'alphaxiv.org' || hostname.endsWith('.alphaxiv.org'));
+  } catch {
+    return false;
+  }
+};
+const alphaxivPaperId = (url) => {
+  try {
+    if (!alphaxivHost(url)) return '';
+    const match = /^\/(?:pdf|abs|overview)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?\/?$/i.exec(
+      new URL(url).pathname,
+    );
+    return match ? match[1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+};
+const alphaxivAuthPath = (url) => {
+  try {
+    return (
+      alphaxivHost(url) &&
+      /^\/(?:signin|signup|login|logout|auth|oauth|sso|callback|api\/auth)(?:\/|$)/i.test(new URL(url).pathname)
+    );
+  } catch {
+    return false;
+  }
+};
+const samePaperOrAuth = (url, expectedId) =>
+  (Boolean(expectedId) && alphaxivPaperId(url) === expectedId) || alphaxivAuthPath(url);
+// Sign-in providers offered by alphaXiv; their pages may continue to other auth pages.
+const signInHost = (url) => {
+  try {
+    const { protocol: scheme, hostname } = new URL(url);
+    return scheme === 'https:' && ['accounts.google.com', 'appleid.apple.com', 'huggingface.co'].includes(hostname);
+  } catch {
+    return false;
+  }
+};
+const alphaxivGuests = new Set();
+let alphaxivDark = false;
+
+function colorGuest(guest) {
+  try {
+    if (!guest.debugger.isAttached()) guest.debugger.attach('1.3');
+    guest.debugger.sendCommand('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: alphaxivDark ? 'dark' : 'light' }],
+    });
+  } catch {
+    // An open DevTools session owns the debugger; alphaXiv then keeps its own theme.
+  }
+}
+
+function openOutside(url) {
+  if (/^https?:\/\//.test(url)) shell.openExternal(url);
+}
+
+function configureAlphaxiv(guest) {
+  alphaxivGuests.add(guest);
+  guest.once('destroyed', () => alphaxivGuests.delete(guest));
+  colorGuest(guest);
+  let expectedId = alphaxivPaperId(guest.getURL());
+  let inAuth = false;
+  guest.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
+    if (isMainFrame && !expectedId) expectedId = alphaxivPaperId(url);
+  });
+  guest.on('did-navigate', (_event, url) => {
+    if (alphaxivHost(url)) inAuth = false;
+  });
+  guest.setWindowOpenHandler(({ url }) => {
+    if (signInHost(url) || url === 'about:blank') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: { parent: win, width: 520, height: 720, autoHideMenuBar: true, title: 'Sign in' },
+      };
+    }
+    if (samePaperOrAuth(url, expectedId)) guest.loadURL(url);
+    else openOutside(url);
+    return { action: 'deny' };
+  });
+  guest.on('did-create-window', (popup) => {
+    popup.webContents.setWindowOpenHandler(({ url }) => (openOutside(url), { action: 'deny' }));
+  });
+  // Only this paper and sign-in stay in the tab; other papers and sites open in the browser.
+  guest.on('will-navigate', (event, url) => {
+    if (samePaperOrAuth(url, expectedId)) {
+      inAuth = false;
+      return;
+    }
+    if (signInHost(url)) {
+      inAuth = true;
+      return;
+    }
+    if (inAuth && !alphaxivHost(url)) return;
+    event.preventDefault();
+    openOutside(url);
+  });
+  guest.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    if (!isMainFrame) return;
+    if (samePaperOrAuth(url, expectedId)) {
+      inAuth = false;
+      return;
+    }
+    if (signInHost(url)) {
+      inAuth = true;
+      return;
+    }
+    if (inAuth) {
+      if (!alphaxivHost(url)) return;
+      inAuth = false;
+      event.preventDefault();
+      if (expectedId) guest.loadURL(`https://www.alphaxiv.org/pdf/${expectedId}`);
+      return;
+    }
+    event.preventDefault();
+    openOutside(url);
+  });
+}
+
+function prepareAlphaxivSession() {
+  const ses = session.fromPartition(alphaxivPartition);
+  const own = new RegExp(`\\s(?:Electron|${app.getName().replace(/[^\w-]/g, '')})/\\S+`, 'g');
+  // Sign-in providers refuse embedded-browser user agents.
+  ses.setUserAgent(ses.getUserAgent().replace(own, ''));
+  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
+  ses.setPermissionRequestHandler((_contents, permission, callback) => callback(allowed.has(permission)));
+  ses.setPermissionCheckHandler((_contents, permission) => allowed.has(permission));
+}
 
 let win = null;
 let backend = null;
@@ -114,8 +246,22 @@ function createWindow() {
       sandbox: true,
       spellcheck: true,
       backgroundThrottling: false,
+      webviewTag: true,
     },
   });
+  // The renderer may only embed alphaXiv, always with Papercraft's preload in a locked-down guest.
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    if (!alphaxivPaperId(params.src)) return event.preventDefault();
+    delete webPreferences.preloadURL;
+    webPreferences.preload = path.join(__dirname, 'alphaxiv.cjs');
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.partition = alphaxivPartition;
+  });
+  win.webContents.on('did-attach-webview', (_event, guest) => configureAlphaxiv(guest));
   win.once('ready-to-show', () => win.show());
   // Debounced note, chat and annotation-draft writes finish before the window goes away.
   let flushed = false;
@@ -189,7 +335,9 @@ ipcMain.handle('pc:openExternal', (_event, url) => {
   if (/^https?:\/\//.test(url)) return shell.openExternal(url);
 });
 ipcMain.handle('pc:showItem', (_event, file) => shell.showItemInFolder(path.resolve(String(file))));
-ipcMain.handle('pc:theme', (_event, { background, symbol }) => {
+ipcMain.handle('pc:theme', (_event, { background, symbol, dark }) => {
+  alphaxivDark = Boolean(dark);
+  alphaxivGuests.forEach(colorGuest);
   if (!win || process.platform === 'darwin') return;
   try {
     win.setTitleBarOverlay({ color: background, symbolColor: symbol, height: 56 });
@@ -255,6 +403,7 @@ if (!app.requestSingleInstanceLock() && !dataDirArg) {
         : null,
     );
     startBackend();
+    prepareAlphaxivSession();
     protocol.handle('app', (request) => {
       const { host, pathname } = new URL(request.url);
       const file = path.normalize(path.join(dist, decodeURIComponent(pathname)));

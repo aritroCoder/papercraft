@@ -51,6 +51,32 @@ def arxiv_dois(text):
     return list(dict.fromkeys("10.48550/arxiv." + value.casefold() for value in ids))
 
 
+def arxiv_id(value):
+    """The versionless arXiv identifier in an arXiv DOI, arXiv/alphaXiv URL or typed ID."""
+    value = re.sub(
+        r"^(?:https?://)?(?:www\.)?(?:alphaxiv|arxiv)\.org/(?:abs|pdf)/|^10\.48550/arxiv\.|^arxiv\s*:\s*",
+        "",
+        str(value or "").strip(),
+        flags=re.I,
+    )
+    match = re.fullmatch(
+        r"(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?(?:\.pdf)?/?", value, re.I
+    )
+    return match[1] if match else ""
+
+
+def arxiv_stamp(text):
+    """The unique arXiv margin stamp (e.g. 'arXiv:1706.03762v7 [cs.CL]') in front matter."""
+    stamps = re.findall(
+        r"arxiv\s*:\s*(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?"
+        r"\s*\[[a-z-]+(?:\.[a-z-]+)?\]",
+        str(text or ""),
+        re.I,
+    )
+    unique = list(dict.fromkeys(value.casefold() for value in stamps))
+    return unique[0] if len(unique) == 1 else ""
+
+
 @dataclass
 class PdfEvidence:
     identifiers: list[str] = field(default_factory=list)

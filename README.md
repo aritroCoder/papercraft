@@ -37,6 +37,8 @@ Tags replace the old **Saved** bookmark: filter by any tag from the sidebar or t
   on-demand reading tools, activity, and source/page citations.
 - Markdown and offline LaTeX rendering in chats, notes and abstracts.
 - Select a PDF passage or abstract text and **Add to chat** with its source page.
+- An **alphaXiv** tab beside Overview and PDF that opens arXiv papers in alphaXiv's reader,
+  with selections, page links and reading position shared with Papercraft.
 - Multiple AWS Bedrock connections, model catalog lookup, and OS-protected credentials.
 - A **Notes** tab per library folder: text, checklists, pen, and highlighter pages that open
   beside the paper or expanded, with page links that jump the reader and PDF export.
@@ -49,6 +51,8 @@ unchanged. PDFs are not uploaded by the reader. Explore only adds a PDF when you
 choose **Add** or **Add to library**. **Sending a question shares selected-paper metadata,
 your question, any attached passage, and recent conversation with your Bedrock model.
 Paper text is sent only when the model calls reading tools.**
+The **alphaXiv** tab loads alphaxiv.org, which follows alphaXiv's privacy policy; finding a
+paper's arXiv ID by title sends the title to arXiv.
 It stores its index, notes, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
@@ -138,6 +142,31 @@ Encrypted and signed PDFs remain readable, but annotation editing is disabled to
 preserve their protection. Unsupported, hidden, locked, or complex third-party
 annotations are preserved and cannot be erased. Pressure-sensitive ink, typed PDF
 text, signatures, and collaborative annotations are not implemented.
+
+## Read in alphaXiv
+
+Open a paper and choose **alphaXiv** next to Overview and PDF. Papercraft opens the
+paper in [alphaXiv](https://www.alphaxiv.org)'s own reader, so citation previews, Skim
+highlights and future reader updates appear without a Papercraft update. Papercraft
+doesn't load the alphaXiv browser extension, and disables alphaXiv's built-in AI
+assistant and selection AI toolbar so all AI features stay inside Papercraft.
+
+Papercraft finds the arXiv ID from an arXiv DOI, the PDF's arXiv stamp or links, or a
+unique exact title match on arXiv. If it can't, choose **Enter arXiv ID…** and paste an
+ID or an arXiv or alphaXiv link; the arXiv ID chip in the tab's toolbar changes or clears
+it. Papers that aren't on arXiv can't open in alphaXiv.
+
+Selecting text in alphaXiv shows Papercraft's **Add to chat**, **Side chat**, **Explain**
+and **Copy** actions; right-click a selection for the same actions plus **Show page N in
+the PDF tab**. Quotes keep their page. Chat and note page links jump within alphaXiv, the
+tab remembers your reading page, **Link page** in Notes works there, and Papercraft
+shortcuts such as Ctrl/Cmd + B and Ctrl/Cmd + Shift + A keep working. alphaXiv uses its
+dark theme with Papercraft's Night theme. Links that leave alphaXiv open in your browser.
+
+alphaXiv runs in its own persistent browser session, so signing in once keeps you signed
+in, and Papercraft can't read that session's cookies. Sign in with email, Apple or
+Hugging Face if Google declines an embedded browser. Page numbers follow the arXiv
+version alphaXiv shows, which can differ from your PDF.
 
 ## Explore papers
 
@@ -613,6 +642,7 @@ uv run pytest -q
 cd desktop && npm run build
 PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs npm test   # drives the built app with Playwright
 PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs PAPERCRAFT_TEST_ONLINE=1 node tests/features.mjs
+npm run test:alphaxiv                                 # drives alphaXiv's live site; needs network
 ```
 
 `tests/features.mjs` covers side chats, chat mentions, note ink and PDF export, map column

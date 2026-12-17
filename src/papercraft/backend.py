@@ -1549,6 +1549,97 @@ class Service:
 
         return self.start_job("preview", run, {"identity": work.id})
 
+    def rpc_paper_arxiv(self, path, refresh=False):
+        """Find the arXiv identifier that alphaXiv needs to open a library paper."""
+        from papercraft.doi_matching import (
+            PdfEvidence,
+            arxiv_id,
+            arxiv_stamp,
+            candidate_titles,
+            pdf_evidence,
+            title_key,
+        )
+        from papercraft.metadata_providers import lookup
+        from papercraft.references import DiscoveryError, MetadataResolver
+
+        paper = next((p for p in self.papers if p.path == path), None) or self.library.get(path)
+        if not paper:
+            raise UserError("This paper is no longer in the library.")
+        linked = self.prefs.get("arxivLinks", {}).get(path, "")
+        stamp = [paper.mtime_ns, paper.title, paper.doi]
+
+        def run(job):
+            if linked:
+                return {"id": linked, "manual": True}
+            if not refresh:
+                cached = self.prefs.get("arxivCache", {}).get(path)
+                if isinstance(cached, dict) and cached.get("id") and cached.get("stamp") == stamp:
+                    return {"id": cached["id"], "manual": False}
+
+            def finish(identifier):
+                if identifier:
+                    cache = dict(self.prefs.get("arxivCache", {}))
+                    cache[path] = {"id": identifier, "stamp": stamp}
+                    self.prefs.update(arxivCache=cache)
+                return {"id": identifier, "manual": False}
+
+            for doi in (paper.doi, self.refs.linked_doi(paper)):
+                if identifier := arxiv_id(doi):
+                    return finish(identifier)
+            evidence = (
+                pdf_evidence(path, job.cancel) if paper.status != "missing" else PdfEvidence()
+            )
+            for doi in evidence.explicit:
+                if identifier := arxiv_id(doi):
+                    return finish(identifier)
+            if identifier := arxiv_stamp(evidence.frontmatter):
+                return finish(identifier)
+            body_dois = [d for d in evidence.identifiers if arxiv_id(d)]
+            if not paper.title:
+                return finish("")
+            target_key = title_key(paper.title)
+            client = MetadataResolver(self.refs, job.cancel)
+            try:
+                for doi in body_dois:
+                    items = lookup("arxiv", client.request, doi=doi)
+                    if any(
+                        title_key(t) == target_key for item in items for t in candidate_titles(item)
+                    ):
+                        return finish(arxiv_id(doi))
+                candidates = lookup("arxiv", client.request, query=paper.title)
+            except DiscoveryError as error:
+                raise UserError(
+                    "arXiv could not be reached. Try again, or enter the arXiv ID."
+                ) from error
+            finally:
+                client.close()
+            # Only an exact, unambiguous title match is trusted, like every other lookup.
+            found = {
+                arxiv_id(item["DOI"])
+                for item in candidates
+                if title_key(item["title"][0]) == title_key(paper.title)
+            }
+            return finish(found.pop() if len(found) == 1 else "")
+
+        return self.start_job("arxiv", run, {"path": path})
+
+    def rpc_paper_linkArxiv(self, path, value):
+        from papercraft.doi_matching import arxiv_id
+
+        identifier = arxiv_id(value)
+        if value and not identifier:
+            raise UserError("Enter an arXiv ID such as 1706.03762, or an arXiv or alphaXiv link.")
+        links = dict(self.prefs.get("arxivLinks", {}))
+        if identifier:
+            links[path] = identifier
+            self.prefs.update(arxivLinks=links)
+        else:
+            links.pop(path, None)
+            cache = dict(self.prefs.get("arxivCache", {}))
+            cache.pop(path, None)
+            self.prefs.update(arxivLinks=links, arxivCache=cache)
+        return identifier
+
     def rpc_paper_import(self, paper, seed=False, source=None):
         from papercraft.paper_import import import_paper
 

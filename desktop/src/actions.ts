@@ -1,5 +1,5 @@
 import { bridge, call, job, on, start } from './api';
-import { store, type Side, type Update, type View } from './store';
+import { PAPER_VIEWS, store, type Side, type Update, type View } from './store';
 import type { LibraryState, Paper, Quote } from './types';
 import { THEMES } from './themes';
 
@@ -25,7 +25,7 @@ function applyLibrary(data: LibraryState) {
     filterTags: s.filterTags.filter((id) => data.tags.some((t) => t.id === id)),
     paper: data.papers.some((p) => p.path === s.paper) ? s.paper : '',
     view:
-      !data.papers.some((p) => p.path === s.paper) && (s.view === 'overview' || s.view === 'reader')
+      !data.papers.some((p) => p.path === s.paper) && PAPER_VIEWS.includes(s.view)
         ? 'library'
         : s.view,
   }));
@@ -37,7 +37,7 @@ export function applyTheme(name: string) {
   for (const [key, value] of Object.entries(theme.vars)) root.style.setProperty(key, value);
   root.dataset.theme = name;
   root.style.colorScheme = theme.dark ? 'dark' : 'light';
-  bridge.setTheme({ background: theme.vars['--rail'], symbol: theme.vars['--soft'] });
+  bridge.setTheme({ background: theme.vars['--rail'], symbol: theme.vars['--soft'], dark: Boolean(theme.dark) });
   store.set({ theme: name });
 }
 
@@ -121,15 +121,15 @@ export function go(view: View) {
 
 export function back() {
   const { view, previous } = store.get();
-  if (view === 'reader') return go('overview');
-  go(previous && previous !== view && previous !== 'overview' && previous !== 'reader' ? previous : 'library');
+  if (view === 'reader' || view === 'alphaxiv') return go('overview');
+  go(previous && previous !== view && !PAPER_VIEWS.includes(previous) ? previous : 'library');
 }
 
 export function openPaper(path: string, view: View = 'overview') {
   store.set((s) => ({
     paper: path,
     view,
-    previous: ['overview', 'reader'].includes(s.view) ? s.previous : s.view,
+    previous: PAPER_VIEWS.includes(s.view) ? s.previous : s.view,
   }));
 }
 
@@ -140,7 +140,8 @@ export function read(path: string, page?: number) {
 
 export function jumpTo(path: string, page: number) {
   const s = store.get();
-  if (s.paper !== path || s.view !== 'reader') openPaper(path, 'reader');
+  // The alphaXiv tab follows page links for its own paper; it falls back to the PDF tab.
+  if (s.paper !== path || (s.view !== 'reader' && s.view !== 'alphaxiv')) openPaper(path, 'reader');
   store.set({ jump: { path, page, nonce: Date.now() } });
 }
 

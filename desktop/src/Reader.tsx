@@ -15,6 +15,7 @@ import {
   MessageSquarePlus,
   Minus,
   MousePointer2,
+  PanelRightOpen,
   PenTool,
   Plus,
   Redo2,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { bridge, call } from './api';
 import { addToChat, fail, toast } from './actions';
+import { askInSideChat } from './Chat';
 import { store, useApp } from './store';
 import type { Mark } from './types';
 import { Btn, MenuItem, openMenu, prompt, useDebounced } from './ui';
@@ -245,6 +247,7 @@ export default function Reader() {
         if (target.page > 1) viewer.currentPageNumber = Math.min(target.page, viewer.pagesCount);
       }
       setPage(viewer.currentPageNumber);
+      store.set({ readerPage: viewer.currentPageNumber });
       loadedPath.current = loadingPath.current;
       setLoaded(loadingPath.current);
     });
@@ -908,6 +911,16 @@ export default function Reader() {
           >
             <MessageSquarePlus size={15} />
             Add to chat
+          </Btn>
+          <Btn
+            tip="Ask about this passage in a temporary side chat"
+            onClick={() => {
+              askInSideChat({ text: selection.text, page: selection.page, title: paper?.title, path });
+              setSelection(null);
+            }}
+          >
+            <PanelRightOpen size={15} />
+            Side chat
           </Btn>
           {!readOnly && (
             <Btn

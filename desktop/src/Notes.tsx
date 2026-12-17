@@ -365,7 +365,7 @@ function Editor({ note, wide }: { note: Note; wide: boolean }) {
     },
   };
 
-  const canLink = view === 'reader' && paper;
+  const canLink = (view === 'reader' || view === 'alphaxiv') && Boolean(paper) && readerPage > 0;
   const linkPage = () => {
     if (!paper) return;
     const words = paper.title.split(/\s+/);

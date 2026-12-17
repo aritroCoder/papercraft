@@ -37,7 +37,7 @@ import {
   toggleSide,
   openPaper,
 } from './actions';
-import { store, useApp, type View } from './store';
+import { PAPER_VIEWS, store, useApp, type View } from './store';
 import { Btn, Logo, MenuItem, ModalHost, openMenu, PopoverHost, prompt, Toasts } from './ui';
 import { Library } from './Library';
 import { Overview, paperMenu, tagPicker } from './Overview';
@@ -48,6 +48,7 @@ import { Settings } from './Settings';
 import { TAG_COLORS } from './themes';
 
 const Reader = lazy(() => import('./Reader'));
+const Alphaxiv = lazy(() => import('./Alphaxiv'));
 
 const mac = bridge.platform === 'darwin';
 
@@ -74,7 +75,7 @@ function Rail() {
   const enriching = useApp((s) => s.enriching);
   const update = useApp((s) => s.update);
   const seeds = papers.filter((p) => p.seed).length;
-  const libraryLike = ['library', 'overview', 'reader'].includes(view);
+  const libraryLike = view === 'library' || PAPER_VIEWS.includes(view);
   const nav = (key: View, Icon: typeof LibraryBig, label: string, count?: number, active = view === key) => (
     <Btn className={`nav ${active ? 'active' : ''}`} onClick={() => go(key)} aria-current={active ? 'page' : undefined}>
       <Icon size={17} />
@@ -205,7 +206,7 @@ function Toolbar() {
   const exploreMode = useApp((s) => s.exploreMode);
   const paper = useApp((s) => s.byPath.get(s.paper));
   const home = ['library', 'seed', 'survey'].includes(view);
-  const book = (view === 'overview' || view === 'reader') && paper;
+  const book = PAPER_VIEWS.includes(view) && paper;
   const title = book
     ? paper.title
     : ({ settings: 'Settings', notes: 'Notes', chats: 'Chats' } as Record<string, string>)[view] ?? '';
@@ -268,6 +269,13 @@ function Toolbar() {
               onClick={() => openPaper(paper.path, 'reader')}
             >
               PDF
+            </Btn>
+            <Btn
+              className={view === 'alphaxiv' ? 'current' : ''}
+              tip="Read this paper in alphaXiv, with citation previews and Skim"
+              onClick={() => openPaper(paper.path, 'alphaxiv')}
+            >
+              alphaXiv
             </Btn>
           </div>
           <span className="divider" />
@@ -338,6 +346,11 @@ function Workspace() {
   const root = useApp((s) => s.root);
   const ready = useApp((s) => s.ready);
   const paper = useApp((s) => s.paper);
+  const [warmAlphaxiv, setWarmAlphaxiv] = useState('');
+  useEffect(() => {
+    if (view === 'alphaxiv' && paper) setWarmAlphaxiv(paper);
+    else if (!paper || (warmAlphaxiv && paper !== warmAlphaxiv)) setWarmAlphaxiv('');
+  }, [view, paper, warmAlphaxiv]);
   if (!ready)
     return (
       <div className="workspace">
@@ -347,7 +360,8 @@ function Workspace() {
       </div>
     );
   const needsRoot = !root && view !== 'settings' && view !== 'chats';
-  let body;
+  const keepAlphaxiv = !needsRoot && Boolean(paper) && (view === 'alphaxiv' || warmAlphaxiv === paper);
+  let body = null;
   if (needsRoot) body = <Onboarding />;
   else if (view === 'overview' && paper) body = <Overview />;
   else if (view === 'reader' && paper)
@@ -356,6 +370,7 @@ function Workspace() {
         <Reader />
       </Suspense>
     );
+  else if (view === 'alphaxiv' && paper) body = null;
   else if (view === 'explore') body = <Explore />;
   else if (view === 'notes') body = <NotesView />;
   else if (view === 'chats') body = <ChatsView />;
@@ -364,6 +379,11 @@ function Workspace() {
   return (
     <div className="workspace">
       {body}
+      {keepAlphaxiv && (
+        <Suspense fallback={view === 'alphaxiv' ? <div className="reader" /> : null}>
+          <Alphaxiv key={paper} active={view === 'alphaxiv'} />
+        </Suspense>
+      )}
       {!needsRoot && side === 'chat' && view !== 'chats' && <ChatPanel />}
       {!needsRoot && side === 'notes' && view !== 'notes' && <NotesPanel />}
     </div>

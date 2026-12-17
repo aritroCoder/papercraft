@@ -203,6 +203,72 @@ def test_preview_reports_papers_without_a_pdf(service, monkeypatch):
     assert service.events.done(started["job"])["error"] == "No readable online PDF was found."
 
 
+def test_alphaxiv_ids_come_from_links_pdfs_and_exact_arxiv_titles(service, monkeypatch):
+    from papercraft.doi_matching import PdfEvidence
+
+    paper = service.papers[0]
+    found = lambda refresh=False: service.events.done(  # noqa: E731
+        service.rpc_paper_arxiv(paper.path, refresh=refresh)["job"]
+    )
+    calls = 0
+
+    def search(provider, _request, *, doi="", query=""):
+        nonlocal calls
+        calls += 1
+        assert provider == "arxiv"
+        if doi:
+            return by_doi.get(doi, [])
+        assert query == paper.title
+        return results
+
+    monkeypatch.setattr("papercraft.metadata_providers.lookup", search)
+    by_doi = {
+        "10.48550/arxiv.9999.00001": [
+            {"DOI": "10.48550/arxiv.9999.00001", "title": ["Cited Other Paper With Long Title"]}
+        ]
+    }
+    results = [
+        {"DOI": "10.48550/arxiv.2401.00001", "title": [paper.title.upper()]},
+        {"DOI": "10.48550/arxiv.2401.00002", "title": ["A different paper"]},
+    ]
+    # A body-text or title-page footnote citation to another arXiv paper must not hijack this paper.
+    monkeypatch.setattr(
+        "papercraft.doi_matching.pdf_evidence",
+        lambda *_args: PdfEvidence(
+            identifiers=["10.1/x", "10.48550/arxiv.9999.00001"],
+            frontmatter="Companion note: Cited Other Paper With Long Title (arXiv:9999.00001)",
+        ),
+    )
+    assert found()["result"] == {"id": "2401.00001", "manual": False}
+    # A second lookup reuses the cached ID without hitting arXiv again.
+    prior_calls = calls
+    assert found()["result"] == {"id": "2401.00001", "manual": False}
+    assert calls == prior_calls
+
+    results.append({"DOI": "10.48550/arxiv.2401.00003", "title": [paper.title]})
+    assert found(refresh=True)["result"] == {"id": "", "manual": False}
+
+    # A front-page arXiv stamp identifies the paper directly.
+    monkeypatch.setattr(
+        "papercraft.doi_matching.pdf_evidence",
+        lambda *_args: PdfEvidence(
+            identifiers=["10.48550/arxiv.1706.03762"],
+            frontmatter="arXiv:1706.03762v7 [cs.CL] 2 Aug 2023",
+        ),
+    )
+    assert found(refresh=True)["result"] == {"id": "1706.03762", "manual": False}
+
+    assert (
+        service.rpc_paper_linkArxiv(paper.path, "https://arxiv.org/abs/2312.99999v3")
+        == "2312.99999"
+    )
+    assert found()["result"] == {"id": "2312.99999", "manual": True}
+    with pytest.raises(UserError, match="arXiv ID"):
+        service.rpc_paper_linkArxiv(paper.path, "not an id")
+    assert service.rpc_paper_linkArxiv(paper.path, "") == ""
+    assert found()["result"] == {"id": "1706.03762", "manual": False}
+
+
 def test_note_typed_before_switching_reviews_stays_in_its_review(service):
     first = service.rpc_review_state()
     source = first["entries"][0]["source"]

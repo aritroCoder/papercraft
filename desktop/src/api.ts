@@ -8,7 +8,7 @@ interface Bridge {
   saveFile(options: { title: string; defaultPath: string; extension: string; name: string }): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   showItem(path: string): Promise<void>;
-  setTheme(colors: { background: string; symbol: string }): Promise<void>;
+  setTheme(colors: { background: string; symbol: string; dark: boolean }): Promise<void>;
   startFolder(): Promise<string | null>;
   printPdf(options: { title: string; defaultPath: string }): Promise<string | null>;
   appInfo(): Promise<{ packaged: boolean; version: string }>;
