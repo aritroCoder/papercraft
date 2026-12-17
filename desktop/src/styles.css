@@ -485,6 +485,13 @@ button.badge:hover {
 .nav.active .count {
   color: inherit;
 }
+.nav.more {
+  color: var(--sub);
+  font-size: 12.5px !important;
+}
+.nav.more:hover {
+  color: var(--ink);
+}
 .rail .label {
   margin: 20px 10px 6px;
   height: 22px;

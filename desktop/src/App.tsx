@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpCircle,
+  ChevronDown,
   ChevronsUpDown,
+  ChevronUp,
   Compass,
   Ellipsis,
   Folder,
@@ -51,6 +53,7 @@ const Reader = lazy(() => import('./Reader'));
 const Alphaxiv = lazy(() => import('./Alphaxiv'));
 
 const mac = bridge.platform === 'darwin';
+const TAG_PREVIEW = 5;
 
 export async function createTag(name?: string) {
   const value = name ?? (await prompt({ title: 'Create tag', label: 'Tag name', placeholder: 'e.g. Transformers', ok: 'Create' }));
@@ -74,6 +77,7 @@ function Rail() {
   const indexing = useApp((s) => s.indexing);
   const enriching = useApp((s) => s.enriching);
   const update = useApp((s) => s.update);
+  const [allTags, setAllTags] = useState(false);
   const seeds = papers.filter((p) => p.seed).length;
   const libraryLike = view === 'library' || PAPER_VIEWS.includes(view);
   const nav = (key: View, Icon: typeof LibraryBig, label: string, count?: number, active = view === key) => (
@@ -108,7 +112,7 @@ function Rail() {
           <Plus size={15} />
         </Btn>
       </div>
-      {tags.map((tag) => {
+      {(allTags ? tags : tags.slice(0, TAG_PREVIEW)).map((tag) => {
         const active = filterTags.includes(tag.id);
         return (
           <Btn
@@ -128,6 +132,12 @@ function Rail() {
           </Btn>
         );
       })}
+      {tags.length > TAG_PREVIEW && (
+        <Btn className="nav more" aria-expanded={allTags} onClick={() => setAllTags((v) => !v)}>
+          {allTags ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          <span className="ellipsis">{allTags ? 'Show less' : `Show ${tags.length - TAG_PREVIEW} more`}</span>
+        </Btn>
+      )}
       {!tags.length && <div className="tiny" style={{ padding: '2px 12px' }}>Create tags to group papers.</div>}
       <div className="bottom" />
       {update && (
