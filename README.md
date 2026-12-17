@@ -152,9 +152,11 @@ doesn't load the alphaXiv browser extension, and disables alphaXiv's built-in AI
 assistant and selection AI toolbar so all AI features stay inside Papercraft.
 
 Papercraft finds the arXiv ID from an arXiv DOI, the PDF's arXiv stamp or links, or a
-unique exact title match on arXiv. If it can't, choose **Enter arXiv ID…** and paste an
+unique exact title match on arXiv. If none of these find it, the tab says the paper isn't
+on arXiv and offers **Open PDF tab**, since papers that aren't on arXiv can't open in
+alphaXiv. If the paper does have an arXiv version, choose **Enter arXiv ID…** and paste an
 ID or an arXiv or alphaXiv link; the arXiv ID chip in the tab's toolbar changes or clears
-it. Papers that aren't on arXiv can't open in alphaXiv.
+it.
 
 Selecting text in alphaXiv shows Papercraft's **Add to chat**, **Side chat**, **Explain**
 and **Copy** actions; right-click a selection for the same actions plus **Show page N in

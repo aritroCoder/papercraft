@@ -562,13 +562,19 @@ export default function Alphaxiv({ active = true }: { active?: boolean }) {
             </>
           ) : (
             <>
-              <b>{lookup.state === 'missing' ? 'alphaXiv opens papers from arXiv' : 'arXiv could not be checked'}</b>
+              <b>{lookup.state === 'missing' ? 'This paper isn’t on arXiv' : 'arXiv could not be checked'}</b>
               <p className="tiny" style={{ maxWidth: 420 }}>
                 {lookup.state === 'missing'
-                  ? `Papercraft couldn’t match “${paper.title}” to an arXiv paper. If it has one, enter its arXiv ID or link.`
+                  ? 'Papercraft searched arXiv for this paper and found no match, so alphaXiv can’t open it. If you know it has an arXiv version, enter its ID or link.'
                   : lookup.message}
               </p>
               <div className="flex">
+                {lookup.state === 'missing' && paper.status !== 'missing' && (
+                  <Btn onClick={() => showInPdf(paper.path, 0)}>
+                    <FileText size={14} />
+                    Open PDF tab
+                  </Btn>
+                )}
                 <Btn variant="outline" onClick={relink}>
                   <Link2 size={14} />
                   Enter arXiv ID…
