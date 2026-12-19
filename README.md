@@ -177,10 +177,13 @@ tab remembers your reading page, **Link page** in Notes works there, and Papercr
 shortcuts such as Ctrl/Cmd + B and Ctrl/Cmd + Shift + A keep working. alphaXiv uses its
 dark theme with Papercraft's Night theme. Links that leave alphaXiv open in your browser.
 
-alphaXiv runs in its own persistent browser session, so signing in once keeps you signed
-in, and Papercraft can't read that session's cookies. Sign in with email, Apple or
-Hugging Face if Google declines an embedded browser. Page numbers follow the arXiv
-version alphaXiv shows, which can differ from your PDF.
+To use alphaXiv account features in Papercraft, choose **Sign in** and enter your email.
+If you usually sign in with Google, Apple or Hugging Face, enter the email associated
+with that account and choose **Email me a one-time code**. Papercraft hides those
+provider buttons because the tab has its own persistent session. Signing in through
+your browser only signs you in there.
+
+Page numbers follow the arXiv version alphaXiv shows, which can differ from your PDF.
 
 ## Explore papers
 

@@ -52,7 +52,7 @@ const alphaxivAuthPath = (url) => {
 };
 const samePaperOrAuth = (url, expectedId) =>
   (Boolean(expectedId) && alphaxivPaperId(url) === expectedId) || alphaxivAuthPath(url);
-// Sign-in providers offered by alphaXiv; their pages may continue to other auth pages.
+// Sign-in providers offered by alphaXiv. Their pages never load inside Papercraft.
 const signInHost = (url) => {
   try {
     const { protocol: scheme, hostname } = new URL(url);
@@ -84,60 +84,47 @@ function configureAlphaxiv(guest) {
   guest.once('destroyed', () => alphaxivGuests.delete(guest));
   colorGuest(guest);
   let expectedId = alphaxivPaperId(guest.getURL());
-  let inAuth = false;
   guest.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
     if (isMainFrame && !expectedId) expectedId = alphaxivPaperId(url);
   });
-  guest.on('did-navigate', (_event, url) => {
-    if (alphaxivHost(url)) inAuth = false;
-  });
-  guest.setWindowOpenHandler(({ url }) => {
-    if (signInHost(url) || url === 'about:blank') {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: { parent: win, width: 520, height: 720, autoHideMenuBar: true, title: 'Sign in' },
-      };
-    }
+  // Only this paper and alphaXiv's own sign-in pages stay in the tab; everything else opens in the browser.
+  // A provider's sign-in URL is tied to a state cookie in this session, so the browser gets the
+  // alphaXiv page that started it and the user signs in with the provider there.
+  const route = (url) => {
     if (samePaperOrAuth(url, expectedId)) guest.loadURL(url);
-    else openOutside(url);
+    else openOutside(signInHost(url) ? guest.getURL() : url);
+  };
+  guest.setWindowOpenHandler(({ url }) => {
+    // Pages that open a blank window and then point it somewhere get a hidden window that is routed on first navigation.
+    if (url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false } };
+    route(url);
     return { action: 'deny' };
   });
   guest.on('did-create-window', (popup) => {
-    popup.webContents.setWindowOpenHandler(({ url }) => (openOutside(url), { action: 'deny' }));
+    const contents = popup.webContents;
+    contents.setWindowOpenHandler(({ url }) => (route(url), { action: 'deny' }));
+    const leave = (event, url, isMainFrame = true) => {
+      if (!isMainFrame || popup.isDestroyed()) return;
+      event.preventDefault();
+      route(url);
+      popup.destroy();
+    };
+    contents.on('will-navigate', (event, url) => leave(event, url));
+    contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => leave(event, url, isMainFrame));
+    contents.on('did-start-navigation', (event, url, _isInPlace, isMainFrame) => {
+      if (url !== 'about:blank') leave(event, url, isMainFrame);
+    });
+    setTimeout(() => popup.isDestroyed() || popup.destroy(), 30000);
   });
-  // Only this paper and sign-in stay in the tab; other papers and sites open in the browser.
   guest.on('will-navigate', (event, url) => {
-    if (samePaperOrAuth(url, expectedId)) {
-      inAuth = false;
-      return;
-    }
-    if (signInHost(url)) {
-      inAuth = true;
-      return;
-    }
-    if (inAuth && !alphaxivHost(url)) return;
+    if (samePaperOrAuth(url, expectedId)) return;
     event.preventDefault();
-    openOutside(url);
+    route(url);
   });
   guest.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-    if (!isMainFrame) return;
-    if (samePaperOrAuth(url, expectedId)) {
-      inAuth = false;
-      return;
-    }
-    if (signInHost(url)) {
-      inAuth = true;
-      return;
-    }
-    if (inAuth) {
-      if (!alphaxivHost(url)) return;
-      inAuth = false;
-      event.preventDefault();
-      if (expectedId) guest.loadURL(`https://www.alphaxiv.org/pdf/${expectedId}`);
-      return;
-    }
+    if (!isMainFrame || samePaperOrAuth(url, expectedId)) return;
     event.preventDefault();
-    openOutside(url);
+    route(url);
   });
 }
 

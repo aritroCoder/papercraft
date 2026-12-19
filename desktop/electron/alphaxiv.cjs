@@ -39,6 +39,8 @@ addEventListener(
 
 const HIDE_STYLE_ID = 'papercraft-alphaxiv-style';
 const HIDE_CSS = `
+button[data-pc-provider],
+form > div:has(> button[data-pc-provider]) + div:has(> div + span + div),
 #workspace-panel:not([data-pc-allowed]),
 #workspace-panel:not([data-pc-allowed]) + .pointer-events-none.fixed,
 button[aria-label="Ask the assistant"],
@@ -49,6 +51,12 @@ button[aria-label="Ask the assistant"],
   visibility: hidden !important;
   pointer-events: none !important;
 }
+[data-pc-email-hint] {
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
 `;
 
 function ensureStyle() {
@@ -58,6 +66,29 @@ function ensureStyle() {
   style.id = HIDE_STYLE_ID;
   style.textContent = HIDE_CSS;
   host.appendChild(style);
+}
+
+// Browser sign-in can't authenticate this tab. alphaXiv offers providers both on
+// the email form and alongside the one-time code option for existing accounts.
+function syncSignIn() {
+  if (!/^\/(?:signin|signup|login)\/?$/i.test(location.pathname)) return;
+  for (const button of document.querySelectorAll('main button[type="button"]')) {
+    const provider = /Google|Apple|Hugging Face/i.test(button.textContent) && button.querySelector('img, svg');
+    button.toggleAttribute('data-pc-provider', Boolean(provider));
+  }
+  const group = document.querySelector('main form:has(input[type="email"]) > div:has(> button[data-pc-provider])');
+  if (!group) return;
+  let hint = group.querySelector('[data-pc-email-hint]');
+  if (!hint) {
+    hint = document.createElement('p');
+    hint.setAttribute('data-pc-email-hint', '');
+    hint.setAttribute('role', 'note');
+    group.appendChild(hint);
+  }
+  const message = /^\/signup/i.test(location.pathname)
+    ? 'Sign up with email to use your alphaXiv account in Papercraft.'
+    : 'Sign in with email to use your alphaXiv account in Papercraft. If you normally sign in with Google, Apple or Hugging Face, enter the same address and request a one-time code.';
+  if (hint.textContent !== message) hint.textContent = message;
 }
 
 let closeTimer = 0;
@@ -118,6 +149,7 @@ function scheduleSync() {
   syncScheduled = true;
   queueMicrotask(() => {
     syncScheduled = false;
+    syncSignIn();
     syncWorkspace();
     if (!current || !document.querySelector('.page[data-page-number]')) updatePage();
   });
@@ -126,6 +158,7 @@ function scheduleSync() {
 let observing = false;
 function startObserver() {
   ensureStyle();
+  syncSignIn();
   syncWorkspace();
   updatePage();
   const root = document.documentElement;
