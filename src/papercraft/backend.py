@@ -1243,7 +1243,25 @@ class Service:
                 "current": reviews.current,
                 "entries": entries,
                 "settings": reviews.settings,
+                "arxiv": self.known_arxiv(),
+                "root": self.root,
             }
+
+    def known_arxiv(self):
+        from papercraft.doi_matching import arxiv_id
+
+        links = self.prefs.get("arxivLinks", {})
+        cache = self.prefs.get("arxivCache", {})
+        known = {}
+        for paper in self.papers:
+            item = cache.get(paper.path, {})
+            identifier = links.get(paper.path) or arxiv_id(paper.doi)
+            stamp = [paper.mtime_ns, paper.title, paper.doi]
+            if not identifier and isinstance(item, dict) and item.get("stamp") == stamp:
+                identifier = item.get("id")
+            if identifier:
+                known[identifier.lower()] = paper.path
+        return known
 
     def rpc_review_state(self):
         return self.review_state()
@@ -1307,8 +1325,10 @@ class Service:
             reviews.update(ids, **changes)
         return True
 
-    def rpc_review_add(self, papers):
+    def rpc_review_add(self, papers, review=None):
         with self.lock:
+            if review is not None and review != self.reviews.current:
+                raise UserError("The active review changed.")
             ids = self.reviews.add([reference_from_json(p) for p in papers])
         return {"ids": ids, **self.review_state()}
 
@@ -1352,6 +1372,61 @@ class Service:
         temporary.write_text(text + "\n", encoding="utf-8")
         os.replace(temporary, target)
         return True
+
+    def rpc_review_discoveries(self, review, remove=None):
+        with self.lock, self.library.connect() as db:
+            if review != self.reviews.current or not review:
+                raise UserError("Select a review in this folder.")
+            if remove is not None:
+                db.execute("DELETE FROM discoveries WHERE review=? AND id=?", (review, remove))
+            rows = db.execute(
+                "SELECT * FROM discoveries WHERE review=? ORDER BY id DESC", (review,)
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "created": row["created"],
+                "search": json.loads(row["search"]),
+                "results": json.loads(row["results"]),
+            }
+            for row in rows
+        ]
+
+    def rpc_review_recommendations(self, review, root, search, text):
+        from papercraft.recommendations import recommendations
+        from papercraft.references import MetadataResolver, check_cancel
+
+        def check_review(db):
+            # A long search may finish while the user is reading or screening another review.
+            if not db.execute(
+                "SELECT 1 FROM reviews WHERE id=? AND root=?", (review, root)
+            ).fetchone():
+                raise UserError("The original review no longer exists.")
+
+        with self.library.connect() as db:
+            check_review(db)
+
+        def run(job):
+            client = MetadataResolver(self.refs, job.cancel)
+            try:
+                results = [reference_json(p) for p in recommendations(text, client)]
+            finally:
+                client.close()
+            with self.lock, self.library.connect() as db:
+                check_cancel(job.cancel)
+                check_review(db)
+                db.execute(
+                    "INSERT INTO discoveries(review,search,results) VALUES(?,?,?)",
+                    (review, json.dumps(search), json.dumps(results)),
+                )
+                db.execute(
+                    "DELETE FROM discoveries WHERE review=? AND id NOT IN "
+                    "(SELECT id FROM discoveries WHERE review=? ORDER BY id DESC LIMIT 12)",
+                    (review, review),
+                )
+            return True
+
+        return self.start_job("recommendations", run)
 
     def rpc_review_search(self, query):
         from papercraft.references import MetadataResolver

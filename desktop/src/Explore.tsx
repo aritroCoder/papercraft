@@ -7,6 +7,7 @@ import {
   CircleAlert,
   CircleHelp,
   Copy,
+  Compass,
   Download,
   ExternalLink,
   Eye,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import { bridge, call, isCancelled, on, start, type Running } from './api';
 import { fail, openPaper, toast } from './actions';
+import { Recommendations } from './Recommendations';
 import { store, useApp } from './store';
 import type { Decision, Graph, Reference, ReviewEntry, ReviewState } from './types';
 import { ask, authorList, Btn, MenuItem, ModalHead, openMenu, prompt, shortAuthors, showModal, useDebounced } from './ui';
@@ -1427,7 +1429,7 @@ export function Explore() {
   return (
     <div className="screen">
       <div className="explorebar">
-        {mode === 'List' ? <ReviewPicker /> : <h2>Citation map</h2>}
+        {mode === 'Map' ? <h2>Citation map</h2> : <ReviewPicker />}
         <div className="group">
           <Btn className={mode === 'List' ? 'current' : ''} onClick={() => store.set({ exploreMode: 'List' })}>
             <List size={15} />
@@ -1437,9 +1439,16 @@ export function Explore() {
             <Network size={15} />
             Map
           </Btn>
+          <Btn className={mode === 'Recommended' ? 'current' : ''} onClick={() => store.set({ exploreMode: 'Recommended', query: '' })}>
+            <Compass size={15} />
+            Recommended
+          </Btn>
         </div>
       </div>
-      {mode === 'List' ? (
+      {mode === 'Recommended' ? (
+        review?.current && review.root === root && <Recommendations key={root + ':' + review.current} review={review}
+          preview={preview} addToLibrary={addToLibraryMenu} reload={loadReview} />
+      ) : mode === 'List' ? (
         review ? (
           <ReviewList />
         ) : (

@@ -240,7 +240,7 @@ function Toolbar() {
             id="search"
             value={query}
             placeholder={
-              home ? 'Search papers, authors, abstracts…' : exploreMode === 'Map' ? 'Search this map…' : 'Search this review…'
+              home ? 'Search papers, authors, abstracts…' : exploreMode === 'Recommended' ? 'Filter recommendations…' : exploreMode === 'Map' ? 'Search this map…' : 'Search this review…'
             }
             aria-label="Search"
             onChange={(e) => store.set({ query: e.target.value })}

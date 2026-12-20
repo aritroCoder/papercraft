@@ -1,9 +1,10 @@
-import { memo, useDeferredValue, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
   ArrowDownWideNarrow,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Ellipsis,
   FileWarning,
   Layers3,
@@ -14,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { openPaper, read, savePref } from './actions';
-import { store, useApp, type State } from './store';
+import { openRecommendations, store, useApp, type State } from './store';
 import type { Paper } from './types';
 import { authorList, Btn, MenuItem, openMenu, shortAuthors, TagBadge, Thumb, usePaperThumb } from './ui';
 import { paperMenu } from './Overview';
@@ -45,21 +46,32 @@ function ResumeCard({ paper }: { paper: Paper }) {
   );
 }
 
-const Entry = memo(function Entry({ paper }: { paper: Paper }) {
+const Entry = memo(function Entry({ paper, checked, toggle }: {
+  paper: Paper;
+  checked?: boolean;
+  toggle: (path: string) => void;
+}) {
+  const selecting = checked !== undefined;
   const missing = paper.status === 'missing';
   return (
     <article
       tabIndex={0}
       className="entry"
-      onClick={() => openPaper(paper.path)}
+      onClick={() => selecting ? toggle(paper.path) : openPaper(paper.path)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') openPaper(paper.path, missing ? 'overview' : 'reader');
+        if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
+        if (selecting) toggle(paper.path);
+        else openPaper(paper.path, missing ? 'overview' : 'reader');
       }}
       onContextMenu={(e) => {
         e.preventDefault();
         paperMenu(new DOMRect(e.clientX, e.clientY, 0, 0), paper);
       }}
     >
+      {selecting && (
+        <input type="checkbox" aria-label={`Select ${paper.title}`} checked={checked}
+          onClick={(e) => e.stopPropagation()} onChange={() => toggle(paper.path)} />
+      )}
       <Thumb paper={paper} />
       <div className="grow">
         <h3>{paper.title}</h3>
@@ -178,6 +190,11 @@ export function Library() {
   const recent = useApp((s) => s.recent);
   const tags = useApp((s) => s.tags);
   const indexing = useApp((s) => s.indexing);
+  const [selection, select] = useState<string[] | null>(null);
+  const selected = selection?.filter((path) => byPath.has(path));
+  const toggle = useCallback((path: string) => select((paths) =>
+    !paths ? null : paths.includes(path) ? paths.filter((p) => p !== path) : [...paths, path],
+  ), []);
   const [offset, setOffset] = useState(0);
   const search = useDeferredValue(query);
 
@@ -197,7 +214,7 @@ export function Library() {
     () => recent.map((p) => byPath.get(p)).filter((p): p is Paper => !!p && p.status !== 'missing'),
     [recent, byPath],
   );
-  const featured = view === 'library' && !query && !filterTags.length && resume.length > 0;
+  const featured = !selection && view === 'library' && !query && !filterTags.length && resume.length > 0;
   const shown = resume.length ? [0, 1, 2].map((i) => resume[(offset + i) % resume.length]).slice(0, Math.min(3, resume.length)) : [];
   const heading = query ? 'Search results' : { library: 'All papers', seed: 'Seed papers', survey: 'Survey papers' }[view as 'library'];
 
@@ -230,7 +247,19 @@ export function Library() {
           <h2>
             {heading} <span className="count">{list.length}</span>
           </h2>
-          <div className="controls">
+          <div className="controls wrap">
+            {selected ? (
+              <>
+                <Btn variant="primary" disabled={!selected.length} onClick={() => openRecommendations(selected)}>
+                  Find related ({selected.length})
+                </Btn>
+                <Btn onClick={() => select(null)}>Cancel</Btn>
+              </>
+            ) : papers.length > 0 && (
+              <Btn variant="outline" onClick={() => select([])} tip="Select papers to find related work">
+                <Compass size={16} /> Find related
+              </Btn>
+            )}
             <Btn
               onClick={(e) =>
                 openMenu(
@@ -292,7 +321,7 @@ export function Library() {
         {list.length ? (
           <div className={grid ? 'tiles' : 'paperlist'}>
             {list.map((p) => (
-              <Entry key={p.path} paper={p} />
+              <Entry key={p.path} paper={p} checked={selected?.includes(p.path)} toggle={toggle} />
             ))}
           </div>
         ) : (

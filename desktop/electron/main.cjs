@@ -291,7 +291,45 @@ function pdfPath(file) {
   return resolved;
 }
 
-ipcMain.handle('pc:call', (_event, method, params) => call(method, params));
+function openAuthorization(url, redirect, fail, browser) {
+  if (browser) {
+    shell.openExternal(url).catch(() => fail(new Error('Could not open the browser.')));
+    return;
+  }
+  const popup = new BrowserWindow({
+    parent: win, width: 580, height: 740, autoHideMenuBar: true,
+    webPreferences: { partition: alphaxivPartition, sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  const contents = popup.webContents;
+  const guard = (event, target) => {
+    if (alphaxivHost(target) || target.startsWith(redirect + '?')) return;
+    event.preventDefault();
+    fail(new Error('Use “Connect in browser” for other sign-in providers.'));
+  };
+  contents.setWindowOpenHandler(() => {
+    fail(new Error('Use “Connect in browser” for other sign-in providers.'));
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', guard);
+  contents.on('will-redirect', (event, target, _inPlace, main) => main && guard(event, target));
+  popup.once('closed', () => fail(new Error('Cancelled')));
+  popup.loadURL(url).catch(() => fail(new Error('Could not load alphaXiv. Try connecting in your browser.')));
+  return () => { if (!popup.isDestroyed()) popup.destroy(); };
+}
+
+let discovery;
+ipcMain.handle('pc:call', async (event, method, params) => {
+  if (!method.startsWith('alphaxiv.')) return call(method, params);
+  if (event.senderFrame !== win?.webContents.mainFrame) return { error: 'Unavailable' };
+  try {
+    discovery ??= require('./discovery.cjs').createDiscovery(
+      path.join(app.getPath('userData'), 'alphaxiv.oauth'), require('electron').safeStorage, openAuthorization,
+    );
+    return { result: await discovery(method.slice('alphaxiv.'.length), params || {}) };
+  } catch (error) {
+    return { error: error.message };
+  }
+});
 ipcMain.handle('pc:readPdf', async (_event, file) => {
   const data = await fs.promises.readFile(pdfPath(file));
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);

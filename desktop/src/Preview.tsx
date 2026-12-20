@@ -11,7 +11,7 @@ import { ask, Btn, MenuItem, openMenu, showModal } from './ui';
 
 const asset = (folder: string) => new URL(`pdfjs/${folder}`, document.baseURI).href;
 
-function PdfView({ path }: { path: string }) {
+function PdfView({ path, startPage }: { path: string; startPage: number }) {
   const container = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<any>(null);
   const busRef = useRef<any>(null);
@@ -32,7 +32,10 @@ function PdfView({ path }: { path: string }) {
     linkService.setViewer(viewer);
     viewerRef.current = viewer;
     busRef.current = eventBus;
-    eventBus.on('pagesinit', () => (viewer.currentScaleValue = 'page-width'));
+    eventBus.on('pagesinit', () => {
+      viewer.currentScaleValue = 'page-width';
+      if (startPage > 1 && startPage <= viewer.pagesCount) viewer.currentPageNumber = startPage;
+    });
     eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => setPage(pageNumber));
     eventBus.on('scalechanging', ({ scale: value }: { scale: number }) => setScale(value));
     eventBus.on('updatefindmatchescount', ({ matchesCount }: any) => setMatches(matchesCount));
@@ -70,7 +73,7 @@ function PdfView({ path }: { path: string }) {
       viewer.setDocument(null);
       doc?.loadingTask.destroy();
     };
-  }, [path]);
+  }, [path, startPage]);
 
   const find = (type: '' | 'again', previous = false, text = query) =>
     busRef.current?.dispatch('find', {
@@ -205,7 +208,7 @@ async function add(paper: Reference, seed: boolean, source?: string) {
   }
 }
 
-function PreviewBody({ paper, close }: { paper: Reference; close: () => void }) {
+function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () => void; startPage: number }) {
   const [tab, setTab] = useState<'pdf' | 'details'>('pdf');
   const [path, setPath] = useState('');
   const [status, setStatus] = useState('Finding an available PDF…');
@@ -275,7 +278,7 @@ function PreviewBody({ paper, close }: { paper: Reference; close: () => void }) 
       )}
       {failed && <div className="banner">{failed}</div>}
       <div className="split" style={{ minHeight: 0 }}>
-        {tab === 'pdf' && path ? <PdfView path={path} /> : <Details paper={paper} />}
+        {tab === 'pdf' && path ? <PdfView path={path} startPage={startPage} /> : <Details paper={paper} />}
       </div>
       <div className="row" style={{ padding: '10px 16px', borderTop: '1px solid var(--line)' }}>
         <div className="flex">
@@ -318,10 +321,10 @@ function PreviewBody({ paper, close }: { paper: Reference; close: () => void }) 
   );
 }
 
-export function openPreview(paper: Reference) {
+export function openPreview(paper: Reference, startPage = 1) {
   const local = paper.local_paths.find((p) => store.get().byPath.has(p));
   if (local) return openPaper(local, 'reader');
-  showModal((close) => <PreviewBody paper={paper} close={() => close()} />, { size: 'full' });
+  showModal((close) => <PreviewBody paper={paper} startPage={startPage} close={() => close()} />, { size: 'full' });
 }
 
 export default openPreview;

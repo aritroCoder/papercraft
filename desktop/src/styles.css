@@ -1941,3 +1941,89 @@ button.badge:hover {
     animation: none !important;
   }
 }
+
+/* Explore · alphaXiv discovery */
+.discovery {
+  border-top: 1px solid var(--line);
+  container-type: inline-size;
+}
+.discovery-form {
+  flex: 0 0 clamp(288px, 33%, 380px);
+  border-right: 1px solid var(--line);
+  background: var(--pale);
+  padding: 16px 20px;
+  font-size: 13px;
+}
+.discovery-form > * {
+  display: flex;
+  margin-bottom: 12px;
+}
+.discovery-form > .btn {
+  width: 100%;
+}
+.discovery fieldset {
+  margin: 0 0 14px;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.discovery .stack {
+  min-width: 110px;
+}
+.discovery input[type='date'], .discovery select {
+  min-width: 0;
+  max-width: 100%;
+}
+.starting-papers {
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow: auto;
+}
+.starting-papers .flex {
+  border-left: 2px solid var(--brand);
+  padding-left: 8px;
+}
+.discovery summary {
+  cursor: pointer;
+  color: var(--on);
+  font-weight: 550;
+}
+.discovery details[open] summary {
+  margin-bottom: 6px;
+}
+.discovery .results-bar {
+  gap: 8px;
+  padding-block: 10px;
+  flex-shrink: 0;
+}
+.discovery .candidate {
+  cursor: default;
+  padding-block: 18px;
+  contain-intrinsic-size: auto 168px;
+  overflow-wrap: anywhere;
+}
+.discovery .candidate .col {
+  gap: 7px;
+  font-size: 13px;
+}
+.discovery .candidate p {
+  color: var(--soft);
+}
+.discovery .empty {
+  max-width: 460px;
+  margin: 4vh auto 0;
+}
+@container (max-width: 610px) {
+  .discovery-form {
+    flex-basis: 248px;
+    padding: 12px;
+  }
+  .discovery .candidate {
+    padding: 12px;
+    gap: 6px;
+  }
+}
+.discovery-abstract[open] + p {
+  display: none;
+}

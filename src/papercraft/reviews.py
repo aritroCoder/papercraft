@@ -71,6 +71,12 @@ class ReviewStore:
                     settings TEXT NOT NULL DEFAULT '{}', active INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(root,name)
                 );
+                CREATE TABLE IF NOT EXISTS discoveries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    review INTEGER NOT NULL REFERENCES reviews ON DELETE CASCADE,
+                    created INTEGER NOT NULL DEFAULT (unixepoch()),
+                    search TEXT NOT NULL, results TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS review_sources (
                     id INTEGER PRIMARY KEY, root TEXT NOT NULL, metadata TEXT NOT NULL,
                     citekey TEXT NOT NULL, UNIQUE(root,citekey)

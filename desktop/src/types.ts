@@ -143,6 +143,8 @@ export interface ReviewEntry {
 }
 
 export interface ReviewState {
+  root: string;
+  arxiv?: Record<string, string>;
   reviews: { id: number; name: string; total: number; reviewed: number }[];
   current: number | null;
   entries: ReviewEntry[];

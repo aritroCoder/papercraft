@@ -52,7 +52,9 @@ export interface State {
   jump: { path: string; page: number; nonce: number } | null;
   readerPage: number;
   settingsTab: string;
-  exploreMode: 'List' | 'Map';
+  exploreMode: 'List' | 'Map' | 'Recommended';
+  recommendFrom: string[];
+  discovery: { review: number; stage: string; cancel: () => void } | null;
   chat: string;
   note: number;
   autoUpdates: boolean;
@@ -103,6 +105,8 @@ let state: State = {
   readerPage: 1,
   settingsTab: 'Appearance',
   exploreMode: 'List',
+  recommendFrom: [],
+  discovery: null,
   chat: '',
   note: 0,
   autoUpdates: true,
@@ -133,4 +137,8 @@ export const store = {
 
 export function useApp<T>(selector: (s: State) => T): T {
   return useSyncExternalStore(store.subscribe, () => selector(state));
+}
+
+export function openRecommendations(recommendFrom: string[]) {
+  store.set({ view: 'explore', exploreMode: 'Recommended', recommendFrom, query: '', side: '' });
 }

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   Copy,
+  Compass,
   FileSearch,
   FileText,
   FolderOpen,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import { bridge, call } from './api';
 import { addToChat, fail, openPaper, read, setShelf, toast } from './actions';
-import { store, useApp } from './store';
+import { openRecommendations, store, useApp } from './store';
 import type { Paper } from './types';
 import { ask, Btn, ModalHead, MenuItem, openMenu, prompt, showModal, TagBadge, Thumb } from './ui';
 import { createTag } from './App';
@@ -96,6 +97,9 @@ export function paperMenu(anchor: Element | DOMRect, paper: Paper) {
       )}
       <MenuItem icon={<Sparkles size={16} />} onClick={() => askAbout(paper)}>
         Ask about this paper
+      </MenuItem>
+      <MenuItem icon={<Compass size={16} />} onClick={() => openRecommendations([paper.path])}>
+        Find related papers
       </MenuItem>
       <MenuItem
         icon={<TagIcon size={16} />}

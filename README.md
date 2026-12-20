@@ -64,8 +64,11 @@ choose **Add** or **Add to library**. **Sending a question shares selected-paper
 your question, any attached passage, and recent conversation with your Bedrock model.
 Paper text is sent only when the model calls reading tools.**
 The **alphaXiv** tab loads alphaxiv.org, which follows alphaXiv's privacy policy; finding a
-paper's arXiv ID by title sends the title to arXiv.
-It stores its index, notes, chat history, connection preferences, and
+paper's arXiv ID by title sends the title to arXiv. **Recommended** sends selected titles,
+your question, keywords and filters to alphaXiv when you run a search. It looks up
+result IDs on arXiv for full metadata. No local PDF, file path or review note is sent
+by this feature.
+Papercraft stores its index, notes, chat history, connection preferences, and
 log in your operating system's application data directory. API keys and access
 credentials are stored separately in the OS credential store or only in memory. A file removed from a folder disappears
 from that library on refresh, but its tags and reading page are retained if it
@@ -190,6 +193,44 @@ Page numbers follow the arXiv version alphaXiv shows, which can differ from your
 
 Choose **Explore** in the sidebar. The reader keeps your open page, notes, chat, and
 unsent question while you are away.
+
+### Recommended papers
+
+In the Library, choose **Find related**, select papers and confirm the selection.
+You can also use **Find related papers** in a paper’s menu or open **Explore →
+Recommended** and choose your starting papers there. This keeps your Seed and
+Survey shelves intact. The review picker determines where searches and saved
+candidates go.
+
+Choose **Connect alphaXiv** to authorize Papercraft using the sign-in session from
+the alphaXiv tab. Use **Connect in browser** if your sign-in provider needs a
+separate browser. OAuth credentials stay in Electron’s main process and use
+OS-backed encryption on disk where available. **This session only** means
+Papercraft will forget the tokens on exit. **Disconnect** removes local credentials
+and leaves your tab sign-in and saved searches intact.
+
+1. Enter a focused question, such as “Which methods reported worse results on
+   out-of-domain data?” Edit the suggested keywords to target exact method names.
+   **Deep** is the default. Higher effort can take longer. Each **Find papers**
+   request uses [alphaXiv assistant quota](https://www.alphaxiv.org/docs/mcp).
+   You can read or screen papers while a search runs.
+2. Try **Foundational** and **Newest** with the same question. Publication dates
+   are inclusive limits. Choose **All searches** to see which papers recur, with
+   each paper’s rank in the original searches. **Copy search log** copies the
+   settings and ranked links before filtering. The last 12 searches per review
+   are stored locally. Reopening one costs no quota. Delete a search with the
+   trash button to remove its history without changing screening decisions.
+3. **Hide known papers** filters by library identifiers, library title matches
+   and review DOIs. Turn it off to inspect possible preprint and journal versions.
+   Results cover identifiable arXiv papers. Check other databases via **Search
+   online** and citation links via **Map** for wider coverage.
+4. **Find relevant pages** sends the result’s arXiv link and your questions to
+   alphaXiv. Compare the extracted text with **Verify in PDF** before citing it.
+   Page numbers can differ between versions. **Use as starting paper** brings a
+   discovery into your next search without requiring a download.
+5. Check several candidates and choose **Add to review** for screening and
+   citation export. **Add to library** can also fetch the PDF. Check authors and
+   dates before citing, especially if only an abstract preview was available.
 
 ### Saved reviews
 
@@ -673,6 +714,8 @@ uv run pytest -q
 cd desktop && npm run build
 PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs npm test   # drives the built app with Playwright
 PAPERCRAFT_TEST_FOLDER=/path/to/a/few/pdfs PAPERCRAFT_TEST_ONLINE=1 node tests/features.mjs
+node --test tests/discovery.mjs                       # OAuth, token refresh and MCP transport
+node tests/recommendations.mjs                        # built app with simulated consent and MCP results
 npm run test:alphaxiv                                 # drives alphaXiv's live site; needs network
 ```
 
