@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('papercraft', {
   startFolder: () => ipcRenderer.invoke('pc:startFolder'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   printPdf: (options) => ipcRenderer.invoke('pc:printPdf', options),
+  update: (action, version) => ipcRenderer.invoke('pc:update', action, version),
   appInfo: () => ipcRenderer.invoke('pc:appInfo'),
   relaunch: (options) => ipcRenderer.invoke('pc:relaunch', options),
   onFlush(flush) {

@@ -97,6 +97,8 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - name: Test desktop updater
+        run: node --test desktop/tests/update.mjs
       - name: Install locked Python build dependencies
         run: uv sync --frozen --group build
       - name: Install desktop dependencies

@@ -1,4 +1,4 @@
-"""Release updates: installers link to the newest release, checkouts fast-forward to its tag."""
+"""Release updates: Electron installs packaged releases, Git fast-forwards source checkouts."""
 
 import html
 import os

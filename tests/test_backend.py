@@ -320,6 +320,27 @@ def test_source_update_installs_from_a_check_result(service, monkeypatch):
     assert installed == [found]
 
 
+def test_installed_update_offer_is_for_electron_only(service, monkeypatch):
+    from papercraft.updates import Update
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    found = Update(
+        "9.0.0", "v9.0.0", "https://github.com/aritroCoder/papercraft/releases/tag/v9.0.0"
+    )
+
+    def check(installed):
+        assert installed
+        return found
+
+    monkeypatch.setattr("papercraft.updates.execute", check)
+    checked = service.events.done(service.rpc_updates_check()["job"])["result"]
+    assert checked["installer"] and service.rpc_updates_offer() == checked
+    with pytest.raises(UserError, match="desktop app"):
+        service.rpc_updates_install(checked)
+    monkeypatch.setattr("papercraft.backend.__version__", found.version)
+    assert service.rpc_updates_offer() is None
+
+
 def test_found_release_survives_restart_until_reached(service, monkeypatch):
     newer = {"version": "9.0.0", "tag": "v9.0.0", "installer": False}
     service.prefs.update(update=newer)

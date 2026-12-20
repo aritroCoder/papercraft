@@ -472,10 +472,15 @@ function Updates() {
   const auto = useApp((s) => s.autoUpdates);
   const packaged = useApp((s) => s.packaged);
   const installed = useApp((s) => s.updateInstalled);
+  const stage = useApp((s) => s.updateStage);
+  const progress = useApp((s) => s.updateProgress);
+  const updateError = useApp((s) => s.updateError);
+  const working = stage === 'downloading' || stage === 'installing';
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const check = async () => {
     setBusy('check');
+    store.set({ updateError: '' });
     setMessage('');
     try {
       const found = await checkUpdates();
@@ -484,6 +489,19 @@ function Updates() {
       setMessage((error as Error).message);
     } finally {
       setBusy('');
+    }
+  };
+  const updateDesktop = async () => {
+    if (!update || working) return;
+    const ready = stage === 'ready';
+    setMessage('');
+    store.set({ updateStage: ready ? 'installing' : 'downloading', updateProgress: 0, updateError: '' });
+    try {
+      await bridge.update(ready ? 'install' : 'download', update.version);
+      if (!ready) store.set({ updateStage: 'ready' });
+    } catch (error) {
+      const reason = (error as Error).message.replace(/^Error invoking remote method 'pc:update': Error: /, '');
+      store.set({ updateStage: 'idle', updateError: reason });
     }
   };
   const install = async () => {
@@ -507,7 +525,7 @@ function Updates() {
       </div>
       <span className="sub">
         Papercraft updates to published GitHub releases. Checks send no library, note or chat data.{' '}
-        {packaged ? 'Installed builds update with the release’s installer.' : 'Source checkouts fast-forward to the release tag with Git.'}
+        {packaged ? 'Download and verify the update here, then restart when you’re ready.' : 'Source checkouts fast-forward to the release tag with Git.'}
       </span>
       {update && (
         <>
@@ -519,8 +537,12 @@ function Updates() {
           </div>
           <div className="flex wrap">
             {update.installer ? (
-              <Btn variant="primary" onClick={() => bridge.openExternal(update.url)}>
-                Download {update.version}
+              <Btn variant="primary" disabled={!!busy || working} onClick={updateDesktop}>
+                {working && <Loader size={14} className="spin" />}
+                {stage === 'downloading' && (progress ? `Downloading ${progress}%` : 'Downloading…')}
+                {stage === 'installing' && 'Installing…'}
+                {stage === 'idle' && 'Download update'}
+                {stage === 'ready' && 'Install and restart'}
               </Btn>
             ) : installed ? (
               <Btn
@@ -558,7 +580,7 @@ function Updates() {
         </>
       )}
       <div>
-        <Btn variant="outline" disabled={!!busy || installed} onClick={check}>
+        <Btn variant="outline" disabled={!!busy || installed || stage !== 'idle'} onClick={check}>
           {busy === 'check' ? <Loader size={14} className="spin" /> : <RefreshCw size={14} />}
           Check for updates
         </Btn>
@@ -574,7 +596,8 @@ function Updates() {
         />
         Check automatically a few seconds after launch and every hour
       </label>
-      {message && <div className="notice">{message}</div>}
+      {stage === 'ready' && <div className="notice">Download verified. Your system may ask for permission to install.</div>}
+      {(message || updateError) && <div className="notice" role="status">{message || updateError}</div>}
     </div>
   );
 }

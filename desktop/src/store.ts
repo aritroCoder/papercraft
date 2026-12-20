@@ -59,6 +59,9 @@ export interface State {
   update: Update | null;
   updateChecked: number;
   updateInstalled: boolean;
+  updateStage: 'idle' | 'downloading' | 'ready' | 'installing';
+  updateProgress: number;
+  updateError: string;
   packaged: boolean;
 }
 
@@ -106,6 +109,9 @@ let state: State = {
   update: null,
   updateChecked: 0,
   updateInstalled: false,
+  updateStage: 'idle',
+  updateProgress: 0,
+  updateError: '',
   packaged: false,
 };
 

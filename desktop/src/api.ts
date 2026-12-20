@@ -11,6 +11,7 @@ interface Bridge {
   setTheme(colors: { background: string; symbol: string; dark: boolean }): Promise<void>;
   startFolder(): Promise<string | null>;
   printPdf(options: { title: string; defaultPath: string }): Promise<string | null>;
+  update(action: 'download' | 'install', version: string): Promise<void>;
   appInfo(): Promise<{ packaged: boolean; version: string }>;
   relaunch(options: { rebuild: boolean }): Promise<void>;
   onFlush(flush: () => Promise<unknown>): void;

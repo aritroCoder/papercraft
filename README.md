@@ -115,8 +115,9 @@ npm run package        # freezes the Python service, builds the window, runs ele
 
 Installers land in `desktop/release/`. The app bundles its own Python service
 (`packaging/service.spec`), so users need neither Python nor uv. Installed builds check GitHub
-releases in the background and link to the newest one's installers; source checkouts can
-**Install update** and **Restart now**, which runs `uv sync` and rebuilds the window first.
+releases in the background. Use **Download update** and **Install and restart** in the
+app. Source checkouts offer **Install update** and **Restart now**, which runs
+`uv sync` and rebuilds the window first.
 Turn background checks off in **Settings → About**.
 
 Open **Settings → Appearance** to choose a theme. Refresh checks for added, changed, or
@@ -615,9 +616,13 @@ files, notes or chat data.
   ahead of the newest release has nothing to install. Papercraft never resets or
   stashes work. **Restart now** runs `uv sync --locked` (when uv is on PATH),
   reinstalls the window's npm packages, rebuilds the window and relaunches.
-- **Installed desktop app.** **Download** opens the release page, where you pick the
-  installer for your platform and run it. Installers don't replace themselves
-  automatically.
+- **Installed desktop app.** Choose **Download update** to fetch the matching installer
+  inside Papercraft. The app checks it against the release’s `SHA256SUMS.txt` before
+  enabling **Install and restart**. On Windows the installer runs after the app exits.
+  On macOS, run Papercraft from a writable Applications folder. Linux AppImages and
+  extracted archives update in place and need a writable location. Debian packages
+  request administrator approval through polkit (`pkexec`). Automatic checks only
+  notify you. They never install an update without your approval.
 
 ## Installers and releases
 

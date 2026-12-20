@@ -60,6 +60,7 @@ export async function init() {
     }
     if (kind === 'enrich') store.set({ enriching: '' });
   });
+  on('updates.progress', (updateProgress) => store.set({ updateProgress }));
   on('backend.exit', () => toast('The Papercraft service restarted. Your library is safe.'));
   const data = await call<LibraryState & { version: string; prefs: Record<string, any>; update: Update | null }>('app.init');
   const prefs = data.prefs;
@@ -206,15 +207,16 @@ export const paperOf = (path: string) => store.get().byPath.get(path);
 
 export async function checkUpdates() {
   const update = await job<Update | null>('updates.check');
-  if (!store.get().updateInstalled) store.set({ update, updateChecked: Date.now() / 1000 });
+  const { updateInstalled, updateStage } = store.get();
+  if (!updateInstalled && updateStage === 'idle') store.set({ update, updateChecked: Date.now() / 1000 });
   return update;
 }
 
 function scheduleUpdateChecks() {
   // Background checks stay quiet on failure; Settings → About reports errors.
   const tick = () => {
-    const { autoUpdates, updateInstalled } = store.get();
-    if (autoUpdates && !updateInstalled) checkUpdates().catch(() => {});
+    const { autoUpdates, updateInstalled, updateStage } = store.get();
+    if (autoUpdates && !updateInstalled && updateStage === 'idle') checkUpdates().catch(() => {});
   };
   setTimeout(tick, 5000);
   setInterval(tick, 3600_000);

@@ -6,6 +6,8 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { pathToFileURL } = require('node:url');
 
+const updater = require('./update.cjs');
+
 const repo = path.resolve(__dirname, '..', '..');
 const devServer = process.env.PAPERCRAFT_DEV_SERVER;
 const dataDirArg = process.argv.find((a) => a.startsWith('--data-dir='))?.slice(11) || process.env.PAPERCRAFT_DATA_DIR;
@@ -254,6 +256,7 @@ function createWindow() {
   let flushed = false;
   let flushing = false;
   win.on('close', (event) => {
+    if (installing) return event.preventDefault();
     if (flushed || win.webContents.isCrashed()) return;
     event.preventDefault();
     if (flushing) return;
@@ -350,6 +353,62 @@ ipcMain.handle('pc:printPdf', async (_event, { title, defaultPath }) => {
   return choice.filePath;
 });
 ipcMain.handle('pc:appInfo', () => ({ packaged: app.isPackaged, version: app.getVersion() }));
+
+let updateBusy = false;
+let installing = false;
+let stagedUpdate = null;
+const updateDir = () => path.join(app.getPath('userData'), 'installer-cache');
+
+ipcMain.handle('pc:update', async (event, action, version) => {
+  if (!app.isPackaged || event.senderFrame !== win?.webContents.mainFrame || updateBusy || app.isQuitting) {
+    throw new Error('The desktop updater is unavailable or already busy.');
+  }
+  updateBusy = true;
+  try {
+    if (action === 'download') {
+      const { result, error } = await call('updates.offer');
+      if (error) throw new Error(error);
+      const target = updater.targetFor(process, result, version);
+      await fs.promises.mkdir(updateDir(), { recursive: true, mode: 0o700 });
+      const directory = await fs.promises.mkdtemp(path.join(updateDir(), 'download-'));
+      stagedUpdate = await updater.download(target, directory, (percent) => {
+        win?.webContents.send('pc:event', { event: 'updates.progress', data: percent });
+      });
+    } else if (action === 'install' && stagedUpdate && stagedUpdate.version === version) {
+      installing = true;
+      const options = await updater.install(stagedUpdate);
+      if (stagedUpdate.kind === 'appimage') {
+        app.once('will-quit', () => {
+          app.releaseSingleInstanceLock();
+          updater.restartAppImage(options).unref();
+        });
+      } else if (app.relaunch(options) === false) {
+        throw new Error(stagedUpdate.kind === 'nsis'
+          ? 'Could not start the Windows installer. Try again.'
+          : 'Update installed. Close and reopen Papercraft to finish.');
+      }
+      installing = false;
+      app.quit();
+    } else {
+      throw new Error('Download the update again before installing.');
+    }
+  } catch (error) {
+    installing = false;
+    stagedUpdate = null;
+    await fs.promises.rm(updateDir(), { recursive: true, force: true }).catch(() => {});
+    if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) {
+      throw new Error('Papercraft needs write access to its installation folder to update.');
+    }
+    if (error.name === 'TimeoutError' || error.message === 'fetch failed') {
+      throw new Error('Update download failed. Check your connection and try again.');
+    }
+    if (error.code === 'ENOSPC') throw new Error('Free up disk space and try the update again.');
+    throw error;
+  } finally {
+    updateBusy = false;
+  }
+});
+
 ipcMain.handle('pc:relaunch', async (_event, { rebuild }) => {
   // A source checkout that pulled new commits needs fresh dependencies and a fresh build.
   if (rebuild && !app.isPackaged) {
@@ -383,6 +442,8 @@ if (!app.requestSingleInstanceLock() && !dataDirArg) {
   app.quit();
 } else {
   app.whenReady().then(async () => {
+    // Includes interrupted downloads and the previous Windows setup executable.
+    if (app.isPackaged) await fs.promises.rm(updateDir(), { recursive: true, force: true }).catch(() => {});
     nativeTheme.themeSource = 'light';
     Menu.setApplicationMenu(
       process.platform === 'darwin'
@@ -412,7 +473,8 @@ if (!app.requestSingleInstanceLock() && !dataDirArg) {
   });
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (installing) return event.preventDefault();
   app.isQuitting = true;
 });
 app.on('will-quit', () => {

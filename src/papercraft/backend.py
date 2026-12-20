@@ -312,7 +312,7 @@ class Service:
             "dataDir": str(self.data_dir),
             "thumbDir": str(self.thumbs),
             "prefs": self.prefs.values,
-            "update": self.known_update(),
+            "update": self.rpc_updates_offer(),
             **self.library_state(),
         }
 
@@ -1193,7 +1193,7 @@ class Service:
 
         return self.start_job("updates", run)
 
-    def known_update(self):
+    def rpc_updates_offer(self):
         """The last release a check found, kept across restarts until this build reaches it."""
         from papercraft.updates import version_key
 
@@ -1208,6 +1208,9 @@ class Service:
 
     def rpc_updates_install(self, update):
         from papercraft.updates import Update, execute
+
+        if getattr(sys, "frozen", False):
+            raise UserError("Installed updates are handled by the desktop app.")
 
         def run(job):
             execute(Update(**{k: update[k] for k in Update.__dataclass_fields__}))
