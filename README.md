@@ -203,8 +203,9 @@ Survey shelves intact. The review picker determines where searches and saved
 candidates go.
 
 Choose **Connect alphaXiv** to authorize Papercraft using the sign-in session from
-the alphaXiv tab. Use **Connect in browser** if your sign-in provider needs a
-separate browser. OAuth credentials stay in Electron’s main process and use
+the alphaXiv tab. Signing in with Google, Apple or Hugging Face continues in your
+browser. If Papercraft is still waiting after you sign in there, choose
+**Open again** and then **Continue to Papercraft**. OAuth credentials stay in Electron’s main process and use
 OS-backed encryption on disk where available. **This session only** means
 Papercraft will forget the tokens on exit. **Disconnect** removes local credentials
 and leaves your tab sign-in and saved searches intact.

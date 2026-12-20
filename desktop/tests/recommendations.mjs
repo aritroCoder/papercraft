@@ -57,7 +57,16 @@ try {
     await signin.close();
   }
   // Stub the two remote services in Electron. Keep the real loopback callback and Python review store.
-  await app.evaluate(({ shell }) => {
+  await app.evaluate(({ shell, session }) => {
+    // The first page redirects before it finishes loading, which must not leave the popup.
+    session.fromPartition('persist:alphaxiv').protocol.handle('https', async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/slow') await new Promise((resolve) => setTimeout(resolve, 2000));
+      return new Response(path === '/signin'
+        ? '<a href="https://accounts.google.com/o/oauth2/v2/auth">Continue with Google</a>'
+        : '<img src="/slow"><script>setTimeout(() => location.replace("https://www.alphaxiv.org/signin"), 50)</script>',
+      { headers: { 'Content-Type': 'text/html' } });
+    });
     const localFetch = globalThis.fetch;
     globalThis.fetch = async (url, opts) => {
       const issuer = 'https://api.alphaxiv.org/auth';
@@ -88,7 +97,10 @@ try {
       const text = '[ID=1706.03762] **Attention Is All You Need** (https://www.alphaxiv.org/abs/1706.03762)\nPublished: 2017-06-12\nAbstract: Attention networks.';
       return Response.json({ id, result: { content: [{ type: 'text', text }] } });
     };
+    globalThis.opened = [];
+    // The first browser visit signs in without returning; "Open again" finishes.
     shell.openExternal = async (url) => {
+      if (globalThis.opened.push(url) < 2) return;
       const params = new URL(url).searchParams;
       const callback = new URL(params.get('redirect_uri'));
       callback.searchParams.set('state', params.get('state'));
@@ -96,8 +108,18 @@ try {
       await localFetch(callback.href);
     };
   });
-  await button('Connect in browser').click();
+  const signin = app.waitForEvent('window');
+  await button('Connect alphaXiv').click();
+  await (await signin).getByText('Continue with Google').click();
+  await page.getByText('Waiting for your browser…').waitFor();
+  await shot('browser');
+  await button('Open again').click();
   await button('Find papers').click();
+  const opened = await app.evaluate(() => globalThis.opened);
+  assert.equal(opened.length, 2);
+  assert.equal(opened[0], opened[1]);
+  assert(opened[0].startsWith('https://api.alphaxiv.org/auth/oauth2/authorize?'));
+  assert.equal(app.windows().length, 1);
   await button('Add to review').waitFor();
   const search = await app.evaluate(() => globalThis.search);
   assert.match(search.question, /sparse graphs/);

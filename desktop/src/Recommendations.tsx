@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Compass, Copy, ExternalLink, Eye, Loader, Plus, Search, Trash2, X } from 'lucide-react';
-import { bridge, call, start } from './api';
+import { bridge, call, on, start } from './api';
 import { fail, openPaper, toast } from './actions';
 import { RelevantPages } from './RelevantPages';
 import { store, useApp } from './store';
@@ -24,6 +24,7 @@ type Discovery = {
   results: Reference[];
 };
 type Connection = { connected: boolean; persistent: boolean };
+const browserWait = 'Waiting for your browser…';
 const priorities = { default: 'Relevance', historical: 'Foundational', recency: 'Newest', popular: 'Most voted' };
 const initial: SearchSpec = { sources: [], question: '', keywords: '', priority: 'default', effort: 8, from: '', to: '' };
 const source = ({ title, path }: Paper): Source => ({ title, path });
@@ -179,13 +180,15 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
     return () => window.removeEventListener('papercraft:discovery', finished);
   }, [current, pending]);
 
-  async function connect(action: 'connect' | 'disconnect', browser = false) {
+  useEffect(() => on('alphaxiv.browser', () => connecting.current && setAuthStage(browserWait)), []);
+
+  async function connect(action: 'connect' | 'disconnect') {
     connecting.current = true;
     setAuthStage(action === 'connect' ? 'Waiting for alphaXiv…' : 'Disconnecting…');
     setError('');
 
     try {
-      setConnection(await call<Connection>('alphaxiv.' + action, { browser }));
+      setConnection(await call<Connection>('alphaxiv.' + action));
     } catch (e) {
       if ((e as Error).message !== 'Cancelled') setError((e as Error).message);
     } finally {
@@ -313,7 +316,12 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
         </fieldset>
         <small>Search sends titles, question, keywords and filters to alphaXiv and uses assistant quota. Only result IDs go to arXiv.</small>
         {busy ? (
-          <div className="row" role="status"><Loader size={15} className="spin" />{busy}<Btn variant="outline" onClick={() => pending ? pending.cancel() : void call('alphaxiv.cancel')}>Cancel</Btn></div>
+          <>
+            <div className="row" role="status"><Loader size={15} className="spin" />{busy}
+              {busy === browserWait && <Btn variant="link" onClick={() => void call('alphaxiv.reopen').catch(fail)}>Open again</Btn>}
+              <Btn variant="outline" onClick={() => pending ? pending.cancel() : void call('alphaxiv.cancel')}>Cancel</Btn></div>
+            {busy === browserWait && <small>Sign in, then choose “Continue to Papercraft”. Still waiting after that? Open it again.</small>}
+          </>
         ) : connection?.connected ? (
           <>
             <Btn variant="primary" disabled={!titles || invalidDates || tooLong} onClick={find}><Compass size={16} /> Find papers</Btn>
@@ -323,10 +331,7 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
             </div>
           </>
         ) : (
-          <>
-            <Btn variant="primary" onClick={() => connect('connect')}>Connect alphaXiv</Btn>
-            <Btn variant="link" onClick={() => connect('connect', true)}>Connect in browser</Btn>
-          </>
+          <Btn variant="primary" onClick={() => connect('connect')}>Connect alphaXiv</Btn>
         )}
         {error && <div className="notice warn" role="alert">{error}</div>}
       </div>
@@ -397,7 +402,7 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
               <h2>Find related work</h2>
               <p>Start with library papers and a question. Deep searches let alphaXiv follow up on its first results.</p>
               <p>Compare foundational and recent work across searches. The last 12 searches stay in this review.</p>
-              {!connection?.connected && <p>Connect with your alphaXiv tab’s sign-in or use your browser. Connecting sends no papers.</p>}
+              {!connection?.connected && <p>Connect with your alphaXiv account. Connecting sends no papers.</p>}
             </div>
           </div>
         )}

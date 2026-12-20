@@ -64,7 +64,9 @@ function fixture(t, secure = true) {
     return new Response(': keepalive\r\n\r\ndata: {"method":"progress"}\r\n\r\nevent: message\r\ndata: {"id":' + request.id + ',"result":{"content":[{"type":"text","text":"paper"}]}}\r\n\r\n',
       { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
   });
+  state.opened = [];
   state.client = () => createDiscovery(file, storage, (url, redirect, fail) => {
+    state.opened.push(url);
     const params = new URL(url).searchParams;
     state.challenge = params.get('code_challenge');
     assert.equal(redirect, state.redirect);
@@ -116,7 +118,12 @@ test('rejects untrusted metadata and closes the callback listener on cancellatio
   const pending = client('connect', {});
   while (!f.callback) await new Promise((resolve) => setImmediate(resolve));
   await f.callback;
+  await client('reopen');
+  assert.equal(f.opened.length, 2);
+  assert.equal(f.opened[0], f.opened[1]);
   await client('cancel');
   await assert.rejects(pending, /Cancelled/);
   await assert.rejects(localFetch(f.redirect));
+  await client('reopen');
+  assert.equal(f.opened.length, 2);
 });

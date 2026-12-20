@@ -293,6 +293,7 @@ function pdfPath(file) {
 
 function openAuthorization(url, redirect, fail, browser) {
   if (browser) {
+    win?.webContents.send('pc:event', { event: 'alphaxiv.browser' });
     shell.openExternal(url).catch(() => fail(new Error('Could not open the browser.')));
     return;
   }
@@ -301,19 +302,26 @@ function openAuthorization(url, redirect, fail, browser) {
     webPreferences: { partition: alphaxivPartition, sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   const contents = popup.webContents;
+  const cancel = () => fail(new Error('Cancelled'));
+  // Sign-in providers refuse embedded windows, so the same request continues in the browser.
+  const handoff = () => {
+    if (popup.isDestroyed()) return;
+    popup.off('closed', cancel);
+    popup.destroy();
+    openAuthorization(url, redirect, fail, true);
+  };
   const guard = (event, target) => {
     if (alphaxivHost(target) || target.startsWith(redirect + '?')) return;
     event.preventDefault();
-    fail(new Error('Use “Connect in browser” for other sign-in providers.'));
+    handoff();
   };
-  contents.setWindowOpenHandler(() => {
-    fail(new Error('Use “Connect in browser” for other sign-in providers.'));
-    return { action: 'deny' };
-  });
+  contents.setWindowOpenHandler(() => (handoff(), { action: 'deny' }));
   contents.on('will-navigate', guard);
   contents.on('will-redirect', (event, target, _inPlace, main) => main && guard(event, target));
-  popup.once('closed', () => fail(new Error('Cancelled')));
-  popup.loadURL(url).catch(() => fail(new Error('Could not load alphaXiv. Try connecting in your browser.')));
+  // -3 is ERR_ABORTED: a newer navigation, such as a page redirect, replaced this one.
+  contents.on('did-fail-load', (_event, code, _text, _url, main) => main && code !== -3 && handoff());
+  popup.once('closed', cancel);
+  popup.loadURL(url).catch(() => {});
   return () => { if (!popup.isDestroyed()) popup.destroy(); };
 }
 
