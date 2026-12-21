@@ -254,7 +254,7 @@ export function Library() {
                   Find related ({selected.length})
                 </Btn>
                 {list.length > 0 && list.every((p) => selected.includes(p.path))
-                  ? <Btn onClick={() => select([])}>Deselect all</Btn>
+                  ? <Btn onClick={() => select(selected.filter((path) => !list.some((p) => p.path === path)))}>Deselect all</Btn>
                   : <Btn disabled={!list.length} onClick={() => select([...new Set([...selected, ...list.map((p) => p.path)])])}>Select all</Btn>}
                 <Btn onClick={() => select(null)}>Cancel</Btn>
               </>

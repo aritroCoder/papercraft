@@ -312,7 +312,7 @@ export function OverviewPanel() {
           </Btn>
         </div>
       </div>
-      <Overview panel />
+      <Overview key={path} panel />
     </SidePanel>
   );
 }

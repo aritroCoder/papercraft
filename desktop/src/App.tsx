@@ -403,7 +403,7 @@ function Workspace() {
       )}
       {!needsRoot && side === 'chat' && view !== 'chats' && <ChatPanel />}
       {!needsRoot && side === 'notes' && view !== 'notes' && <NotesPanel />}
-      {!needsRoot && side === 'overview' && <OverviewPanel />}
+      {!needsRoot && side === 'overview' && paper && <OverviewPanel />}
     </div>
   );
 }
