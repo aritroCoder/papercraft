@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -327,12 +327,19 @@ export function Overview({ panel = false }: { panel?: boolean }) {
     const ids = new Set(paper.tags.map((t) => t.id));
     return papers.filter((p) => p.path !== path && p.tags.some((t) => ids.has(t.id))).slice(0, 4);
   }, [papers, paper, path]);
+  const abstract = useRef<HTMLParagraphElement>(null);
+  const [selection, setSelection] = useState('');
+  useEffect(() => {
+    const check = () => {
+      const s = window.getSelection();
+      const inside = s && abstract.current?.contains(s.anchorNode) && abstract.current.contains(s.focusNode);
+      setSelection(inside ? s.toString().trim() : '');
+    };
+    document.addEventListener('selectionchange', check);
+    return () => document.removeEventListener('selectionchange', check);
+  }, []);
   if (!paper) return null;
   const missing = paper.status === 'missing';
-  const attach = () => {
-    const selection = window.getSelection()?.toString().trim();
-    addToChat({ text: selection || paper.abstract, title: paper.title, path: paper.path, page: 0 });
-  };
   return (
     <div className="scroll">
       <div className="content overview col">
@@ -379,17 +386,21 @@ export function Overview({ panel = false }: { panel?: boolean }) {
           </Btn>
         </div>
         <div className="rule" />
-        <div className="row">
+        <div className="row" style={{ minHeight: 32 }}>
           <h2>Abstract</h2>
-          {paper.abstract && (
-            <Btn variant="ghost-accent" tip="Attach the selected text, or the whole abstract" onClick={attach}>
+          {selection && (
+            <Btn
+              variant="ghost-accent"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => addToChat({ text: selection, title: paper.title, path: paper.path, page: 0 })}
+            >
               <MessageSquarePlus size={15} />
-              Add to chat
+              Add selection to chat
             </Btn>
           )}
         </div>
         {paper.abstract ? (
-          <p className="abstract selectable">{paper.abstract}</p>
+          <p ref={abstract} className="abstract selectable">{paper.abstract}</p>
         ) : (
           <p className="sub">{enriching ? 'Recovering the abstract with local OCR and scholarly lookups…' : 'No abstract found.'}</p>
         )}

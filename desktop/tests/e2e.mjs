@@ -42,6 +42,15 @@ try {
   // Clicking a paper opens its overview in the one right-hand panel, which Ask Anything replaces.
   await page.locator('.entry').first().click();
   await page.waitForSelector('.side .overview h1');
+  const addSelection = page.getByRole('button', { name: 'Add selection to chat' });
+  if (await page.locator('.overview .abstract').count()) {
+    assert.equal(await addSelection.count(), 0, 'abstract quoting needs a selection');
+    await page.locator('.overview .abstract').click({ clickCount: 3 });
+    await addSelection.click();
+    await page.waitForSelector('.side .quote-card');
+    await page.locator('.entry').first().click();
+    await page.waitForSelector('.side .overview h1');
+  }
   await page.locator('.toolbar .ask').click();
   await page.waitForSelector('.side .overview', { state: 'detached' });
   await page.locator('.entry').first().click();

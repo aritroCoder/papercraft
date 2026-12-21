@@ -477,7 +477,8 @@ stored credentials.
 
 Drag across text in the PDF, then click **Add to chat** in the reader toolbar or
 right-click the selection. Selection is confined to one PDF page at a time.
-Abstract text also has **Add to chat** in its context menu. The exact selection
+Selecting abstract text in a paper's overview shows **Add selection to chat**;
+**Ask about this paper** focuses the chat on the whole paper. The exact selection
 is attached with its PDF page number; attaching does not send it. Quotes and
 questions are limited to 12,000 characters each. Click a response's page button
 to check the cited page in the embedded reader. Model citations can be mistaken;
