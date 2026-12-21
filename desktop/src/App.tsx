@@ -42,7 +42,7 @@ import {
 import { PAPER_VIEWS, store, useApp, type View } from './store';
 import { Btn, Logo, MenuItem, ModalHost, openMenu, PopoverHost, prompt, Toasts } from './ui';
 import { Library } from './Library';
-import { Overview, paperMenu, tagPicker } from './Overview';
+import { Overview, OverviewPanel, paperMenu, tagPicker } from './Overview';
 import { ChatPanel, ChatsView } from './Chat';
 import { NotesPanel, NotesView } from './Notes';
 import { Explore, openOnlineSearch } from './Explore';
@@ -403,6 +403,7 @@ function Workspace() {
       )}
       {!needsRoot && side === 'chat' && view !== 'chats' && <ChatPanel />}
       {!needsRoot && side === 'notes' && view !== 'notes' && <NotesPanel />}
+      {!needsRoot && side === 'overview' && <OverviewPanel />}
     </div>
   );
 }

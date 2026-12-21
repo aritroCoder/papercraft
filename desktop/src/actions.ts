@@ -132,7 +132,12 @@ export function openPaper(path: string, view: View = 'overview') {
     paper: path,
     view,
     previous: PAPER_VIEWS.includes(s.view) ? s.previous : s.view,
+    side: s.side === 'overview' ? '' : s.side,
   }));
+}
+
+export function peekPaper(path: string) {
+  store.set({ paper: path, side: 'overview' });
 }
 
 export function read(path: string, page?: number) {

@@ -86,6 +86,7 @@ try {
 
   await page.waitForSelector('.entry', { timeout: 30000 });
   await page.locator('.entry').first().click();
+  await page.getByRole('button', { name: 'Open full page' }).click();
   await page.waitForSelector('.overview h1');
   await page.locator('.toolbar').getByRole('button', { name: 'alphaXiv' }).click();
   await page.waitForSelector('.alphaxiv webview', { timeout: 30000 });
@@ -294,6 +295,7 @@ try {
   await page.getByRole('button', { name: /Night/ }).click();
   await page.locator('.rail').getByRole('button', { name: /^Library/ }).click();
   await page.locator('.entry').first().click();
+  await page.getByRole('button', { name: 'Open full page' }).click();
   await page.locator('.toolbar').getByRole('button', { name: 'alphaXiv' }).click();
   await page.waitForSelector('.alphaxiv webview');
   await until('dark alphaXiv', () => guest(`matchMedia('(prefers-color-scheme: dark)').matches && document.querySelectorAll('.page[data-page-number]').length > 0`));

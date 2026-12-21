@@ -14,7 +14,7 @@ import {
   Sprout,
   X,
 } from 'lucide-react';
-import { openPaper, read, savePref } from './actions';
+import { peekPaper, read, savePref } from './actions';
 import { openRecommendations, store, useApp, type State } from './store';
 import type { Paper } from './types';
 import { authorList, Btn, MenuItem, openMenu, shortAuthors, TagBadge, Thumb, usePaperThumb } from './ui';
@@ -57,11 +57,11 @@ const Entry = memo(function Entry({ paper, checked, toggle }: {
     <article
       tabIndex={0}
       className="entry"
-      onClick={() => selecting ? toggle(paper.path) : openPaper(paper.path)}
+      onClick={() => selecting ? toggle(paper.path) : peekPaper(paper.path)}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
         if (selecting) toggle(paper.path);
-        else openPaper(paper.path, missing ? 'overview' : 'reader');
+        else peekPaper(paper.path);
       }}
       onContextMenu={(e) => {
         e.preventDefault();

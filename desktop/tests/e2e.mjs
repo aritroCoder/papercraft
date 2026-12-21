@@ -39,8 +39,14 @@ try {
   await page.fill('#search', '');
 
   // Tags: create from the overview tag picker and filter by it.
+  // Clicking a paper opens its overview in the one right-hand panel, which Ask Anything replaces.
   await page.locator('.entry').first().click();
-  await page.waitForSelector('.overview h1');
+  await page.waitForSelector('.side .overview h1');
+  await page.locator('.toolbar .ask').click();
+  await page.waitForSelector('.side .overview', { state: 'detached' });
+  await page.locator('.entry').first().click();
+  await page.waitForSelector('.side .overview h1');
+  assert.equal(await page.locator('.side').count(), 1, 'one side panel');
   await page.getByRole('button', { name: /Add tags|Edit tags/ }).first().click();
   await page.fill('.popover input', 'Transformers');
   await page.keyboard.press('Enter');

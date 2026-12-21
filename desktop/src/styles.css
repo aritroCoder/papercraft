@@ -814,6 +814,12 @@ button.badge:hover {
   max-width: 860px;
   padding-top: 44px;
 }
+.side .overview {
+  padding: 20px 20px 40px;
+}
+.side .overview h1 {
+  font-size: 22px;
+}
 .overview .abstract {
   font-size: 15.5px;
   line-height: 1.75;

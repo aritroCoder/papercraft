@@ -10,6 +10,7 @@ import {
   Layers3,
   Link2,
   Loader,
+  Maximize2,
   MessageSquarePlus,
   Plus,
   Quote,
@@ -17,6 +18,7 @@ import {
   Sprout,
   Tag as TagIcon,
   Trash2,
+  X,
 } from 'lucide-react';
 import { bridge, call, job } from './api';
 import { addToChat, fail, openPaper, read, setShelf, toast } from './actions';
@@ -24,6 +26,7 @@ import { openRecommendations, store, useApp } from './store';
 import type { Paper } from './types';
 import { ask, Btn, ModalHead, MenuItem, openMenu, prompt, showModal, TagBadge, Thumb } from './ui';
 import { createTag } from './App';
+import { SidePanel } from './Chat';
 
 export async function findPdf(paper: Paper) {
   const [file] = await bridge.choosePdfs({ multiple: false, title: `Choose the PDF for “${paper.title}”` });
@@ -291,7 +294,30 @@ function TagPicker({ path }: { path: string }) {
   );
 }
 
-export function Overview() {
+export function OverviewPanel() {
+  const path = useApp((s) => s.paper);
+  return (
+    <SidePanel>
+      <div className="panel-title">
+        <b className="flex">
+          <FileText size={17} />
+          Overview
+        </b>
+        <div className="flex" style={{ gap: 2 }}>
+          <Btn variant="icon" tip="Open full page" onClick={() => openPaper(path)}>
+            <Maximize2 size={15} />
+          </Btn>
+          <Btn variant="icon" tip="Close" onClick={() => store.set({ side: '' })}>
+            <X size={17} />
+          </Btn>
+        </div>
+      </div>
+      <Overview panel />
+    </SidePanel>
+  );
+}
+
+export function Overview({ panel = false }: { panel?: boolean }) {
   const path = useApp((s) => s.paper);
   const paper = useApp((s) => s.byPath.get(s.paper));
   const papers = useApp((s) => s.papers);
@@ -390,7 +416,7 @@ export function Overview() {
             <h2>Related in your library</h2>
             <div className="col" style={{ gap: 2 }}>
               {related.map((p) => (
-                <Btn key={p.path} className="related" onClick={() => openPaper(p.path)}>
+                <Btn key={p.path} className="related" onClick={() => (panel ? store.set({ paper: p.path }) : openPaper(p.path))}>
                   <FileText size={15} />
                   {p.title}
                 </Btn>

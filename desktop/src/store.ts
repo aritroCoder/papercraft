@@ -16,7 +16,7 @@ export type View =
 // Views of one open paper; the toolbar switches between them.
 export const PAPER_VIEWS: View[] = ['overview', 'reader', 'alphaxiv'];
 
-export type Side = '' | 'chat' | 'notes';
+export type Side = '' | 'chat' | 'notes' | 'overview';
 
 export interface Toast {
   id: number;
