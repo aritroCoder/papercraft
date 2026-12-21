@@ -659,6 +659,7 @@ function ReviewList() {
                       {LABEL[d]}
                     </Btn>
                   ))}
+                  {shown.some((x) => !checked.has(x.source)) && <Btn onClick={() => setChecked(new Set(shown.map((x) => x.source)))}>Select all</Btn>}
                   <Btn onClick={() => showModal((close) => <CiteModal close={close} sources={[...checked]} />, { large: true })}>
                     <Quote size={14} />
                     Cite
