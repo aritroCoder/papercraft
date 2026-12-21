@@ -131,6 +131,13 @@ try {
   await page.keyboard.type('Core reference');
   await page.locator('.candidate').first().click();
   await shot('review');
+  // The default review holds every library paper; Space and Open paper preview it in place.
+  for (const open of [() => page.keyboard.press(' '), () => page.getByRole('button', { name: /^Open paper/ }).click()]) {
+    await open();
+    await page.waitForSelector('.modal .preview .pdfViewer .page canvas', { timeout: 30000 });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.modal', { state: 'detached' });
+  }
   await page.getByRole('button', { name: 'Bibliography' }).click();
   await page.getByRole('button', { name: /Add all included/ }).click();
   await page.waitForSelector('.modal pre:has-text("@")');

@@ -77,7 +77,7 @@ function matchesQuery(paper: Reference, query: string) {
   return words.every((w) => hay.includes(w));
 }
 
-const preview = (paper: Reference) => import('./Preview').then((m) => m.openPreview(paper));
+const preview = (paper: Reference, previewLocal = false) => import('./Preview').then((m) => m.openPreview(paper, 1, previewLocal));
 
 const localPath = (paper: Reference) => paper.local_paths.find((p) => store.get().byPath.has(p));
 
@@ -466,9 +466,9 @@ function ReviewDetails({ entry, review, onDecide }: { entry: ReviewEntry; review
       </div>
       <div className="flex wrap">
         {local ? (
-          <Btn variant="outline" onClick={() => openPaper(local)}>
+          <Btn variant="outline" onClick={() => preview(paper, true)}>
             <BookOpen size={14} />
-            Open paper
+            Open paper <kbd>Space</kbd>
           </Btn>
         ) : (
           <>
@@ -593,9 +593,7 @@ function ReviewList() {
         toggleCheck(current.source);
       } else if (k === ' ' && current) {
         e.preventDefault();
-        const local = localPath(current.paper);
-        if (local) openPaper(local, 'reader');
-        else preview(current.paper);
+        preview(current.paper, true);
       } else if (k === 'z' && history.length) undo();
       else if (k === 'escape' && checked.size) setChecked(new Set());
     };

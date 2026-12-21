@@ -2,7 +2,7 @@ import pdfjsLib from './pdfjs';
 import { EventBus, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileUp, Layers3, Loader, Minus, Plus, Search, Sprout, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileUp, Layers3, Loader, Minus, Plus, Search, Sprout, X } from 'lucide-react';
 import { bridge, isCancelled, start, type Running } from './api';
 import { fail, openPaper, toast } from './actions';
 import { store } from './store';
@@ -208,7 +208,7 @@ async function add(paper: Reference, seed: boolean, source?: string) {
   }
 }
 
-function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () => void; startPage: number }) {
+function PreviewBody({ paper, local, close, startPage }: { paper: Reference; local?: string; close: () => void; startPage: number }) {
   const [tab, setTab] = useState<'pdf' | 'details'>('pdf');
   const [path, setPath] = useState('');
   const [status, setStatus] = useState('Finding an available PDF…');
@@ -216,6 +216,11 @@ function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () 
   const job = useRef<Running<string> | null>(null);
 
   useEffect(() => {
+    if (local) {
+      if (store.get().byPath.get(local)?.status !== 'missing') return setPath(local);
+      setFailed('This paper has no PDF yet. Open it in your library to find one.');
+      return setTab('details');
+    }
     let active = true;
     start<string>('paper.preview', { paper }, (progress) => progress.message && setStatus(progress.message))
       .then((running) => {
@@ -232,7 +237,7 @@ function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () 
       active = false;
       job.current?.cancel();
     };
-  }, [paper]);
+  }, [paper, local]);
 
   const chooseLocal = async () => {
     const [file] = await bridge.choosePdfs({ multiple: false, title: `Choose the PDF for “${paper.title}”` });
@@ -253,7 +258,7 @@ function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () 
       <div className="panel-title" style={{ paddingLeft: 20 }}>
         <div className="col" style={{ gap: 0, minWidth: 0 }}>
           <b className="ellipsis">{paper.title}</b>
-          <span className="tiny">Preview · not in your library</span>
+          <span className="tiny">Preview · {local ? 'in' : 'not in'} your library</span>
         </div>
         <div className="flex">
           <div className="group">
@@ -288,43 +293,60 @@ function PreviewBody({ paper, close, startPage }: { paper: Reference; close: () 
               Open paper page
             </Btn>
           )}
-          <Btn onClick={chooseLocal}>
-            <FileUp size={14} />
-            Choose local PDF…
-          </Btn>
+          {!local && (
+            <Btn onClick={chooseLocal}>
+              <FileUp size={14} />
+              Choose local PDF…
+            </Btn>
+          )}
         </div>
-        <Btn
-          variant="primary"
-          onClick={(e) =>
-            openMenu(
-              e.currentTarget,
-              () => (
-                <>
-                  <div className="label">Add to your folder as</div>
-                  <MenuItem icon={<Sprout size={15} />} onClick={() => add(paper, true, path || undefined).then((ok) => ok && close())}>
-                    Seed paper — map its references
-                  </MenuItem>
-                  <MenuItem icon={<Layers3 size={15} />} onClick={() => add(paper, false, path || undefined).then((ok) => ok && close())}>
-                    Survey paper — keep for the review
-                  </MenuItem>
-                </>
-              ),
-              'end',
-            )
-          }
-        >
-          <Plus size={15} />
-          Add to library
-        </Btn>
+        {local ? (
+          <Btn
+            variant="primary"
+            onClick={() => {
+              close();
+              openPaper(local);
+            }}
+          >
+            <BookOpen size={15} />
+            Open in library
+          </Btn>
+        ) : (
+          <Btn
+            variant="primary"
+            onClick={(e) =>
+              openMenu(
+                e.currentTarget,
+                () => (
+                  <>
+                    <div className="label">Add to your folder as</div>
+                    <MenuItem icon={<Sprout size={15} />} onClick={() => add(paper, true, path || undefined).then((ok) => ok && close())}>
+                      Seed paper — map its references
+                    </MenuItem>
+                    <MenuItem icon={<Layers3 size={15} />} onClick={() => add(paper, false, path || undefined).then((ok) => ok && close())}>
+                      Survey paper — keep for the review
+                    </MenuItem>
+                  </>
+                ),
+                'end',
+              )
+            }
+          >
+            <Plus size={15} />
+            Add to library
+          </Btn>
+        )}
       </div>
     </div>
   );
 }
 
-export function openPreview(paper: Reference, startPage = 1) {
-  const local = paper.local_paths.find((p) => store.get().byPath.has(p));
-  if (local) return openPaper(local, 'reader');
-  showModal((close) => <PreviewBody paper={paper} startPage={startPage} close={() => close()} />, { size: 'full' });
+export function openPreview(paper: Reference, startPage = 1, previewLocal = false) {
+  const { byPath } = store.get();
+  const linked = paper.local_paths.filter((p) => byPath.has(p));
+  const local = linked.find((p) => byPath.get(p)!.status !== 'missing') ?? linked[0];
+  if (local && !previewLocal) return openPaper(local, 'reader');
+  showModal((close) => <PreviewBody paper={paper} local={local} startPage={startPage} close={() => close()} />, { size: 'full' });
 }
 
 export default openPreview;
