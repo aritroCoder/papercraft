@@ -24,7 +24,7 @@ type Discovery = {
   results: Reference[];
 };
 type Connection = { connected: boolean; persistent: boolean };
-const browserWait = 'Waiting for your browser…';
+const signingIn = 'Waiting for alphaXiv…';
 const priorities = { default: 'Relevance', historical: 'Foundational', recency: 'Newest', popular: 'Most voted' };
 const initial: SearchSpec = { sources: [], question: '', keywords: '', priority: 'default', effort: 8, from: '', to: '' };
 const source = ({ title, path }: Paper): Source => ({ title, path });
@@ -180,11 +180,11 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
     return () => window.removeEventListener('papercraft:discovery', finished);
   }, [current, pending]);
 
-  useEffect(() => on('alphaxiv.browser', () => connecting.current && setAuthStage(browserWait)), []);
+  useEffect(() => on('alphaxiv.connected', status), []);
 
   async function connect(action: 'connect' | 'disconnect') {
     connecting.current = true;
-    setAuthStage(action === 'connect' ? 'Waiting for alphaXiv…' : 'Disconnecting…');
+    setAuthStage(action === 'connect' ? signingIn : 'Disconnecting…');
     setError('');
 
     try {
@@ -317,10 +317,8 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
         <small>Search sends titles, question, keywords and filters to alphaXiv and uses assistant quota. Only result IDs go to arXiv.</small>
         {busy ? (
           <>
-            <div className="row" role="status"><Loader size={15} className="spin" />{busy}
-              {busy === browserWait && <Btn variant="link" onClick={() => void call('alphaxiv.reopen').catch(fail)}>Open again</Btn>}
-              <Btn variant="outline" onClick={() => pending ? pending.cancel() : void call('alphaxiv.cancel')}>Cancel</Btn></div>
-            {busy === browserWait && <small>Sign in, then choose “Continue to Papercraft”. Still waiting after that? Open it again.</small>}
+            <div className="row" role="status"><Loader size={15} className="spin" />{busy}<Btn variant="outline" onClick={() => pending ? pending.cancel() : void call('alphaxiv.cancel')}>Cancel</Btn></div>
+            {busy === signingIn && <small>Sign in with your email in the alphaXiv window, then choose “Continue to Papercraft”.</small>}
           </>
         ) : connection?.connected ? (
           <>

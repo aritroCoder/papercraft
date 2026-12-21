@@ -62,6 +62,7 @@ export async function init() {
   });
   on('updates.progress', (updateProgress) => store.set({ updateProgress }));
   on('backend.exit', () => toast('The Papercraft service restarted. Your library is safe.'));
+  on('alphaxiv.error', (message: string) => fail(new Error(message)));
   const data = await call<LibraryState & { version: string; prefs: Record<string, any>; update: Update | null }>('app.init');
   const prefs = data.prefs;
   applyTheme(prefs.theme || 'Still');

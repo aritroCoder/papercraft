@@ -58,16 +58,23 @@ try {
   }
   // Stub the two remote services in Electron. Keep the real loopback callback and Python review store.
   await app.evaluate(({ shell, session }) => {
-    // The first page redirects before it finishes loading, which must not leave the popup.
+    // A fake alphaXiv sign-in. Authorization redirects before its page finishes loading, which must keep the window;
+    // Google must do nothing, and leaving the flow must start it again.
+    globalThis.authorizations = 0;
     session.fromPartition('persist:alphaxiv').protocol.handle('https', async (request) => {
-      const path = new URL(request.url).pathname;
-      if (path === '/slow') await new Promise((resolve) => setTimeout(resolve, 2000));
-      return new Response(path === '/signin'
-        ? '<a href="https://accounts.google.com/o/oauth2/v2/auth">Continue with Google</a>'
-        : '<img src="/slow"><script>setTimeout(() => location.replace("https://www.alphaxiv.org/signin"), 50)</script>',
+      const url = new URL(request.url);
+      if (url.pathname === '/slow') await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (url.pathname.endsWith('/authorize')) globalThis.authorizations++;
+      const callback = new URL(url.searchParams.get('redirect_uri') || 'http://127.0.0.1/');
+      callback.search = new URLSearchParams({ state: url.searchParams.get('state'), code: 'test-code' });
+      return new Response(url.pathname === '/signin'
+        ? `<a href="https://accounts.google.com/o/oauth2/v2/auth">Continue with Google</a>
+           <a href="/">Explore</a><a href="${callback}">Continue to Papercraft</a>`
+        : url.pathname === '/' ? 'alphaXiv home'
+          : `<img src="/slow"><script>setTimeout(() => location.replace("https://www.alphaxiv.org/signin${url.search}"), 50)</script>`,
       { headers: { 'Content-Type': 'text/html' } });
     });
-    const localFetch = globalThis.fetch;
+    shell.openExternal = async (url) => { throw new Error('Unexpected browser link ' + url); };
     globalThis.fetch = async (url, opts) => {
       const issuer = 'https://api.alphaxiv.org/auth';
       const path = new URL(url).pathname;
@@ -97,28 +104,28 @@ try {
       const text = '[ID=1706.03762] **Attention Is All You Need** (https://www.alphaxiv.org/abs/1706.03762)\nPublished: 2017-06-12\nAbstract: Attention networks.';
       return Response.json({ id, result: { content: [{ type: 'text', text }] } });
     };
-    globalThis.opened = [];
-    // The first browser visit signs in without returning; "Open again" finishes.
-    shell.openExternal = async (url) => {
-      if (globalThis.opened.push(url) < 2) return;
-      const params = new URL(url).searchParams;
-      const callback = new URL(params.get('redirect_uri'));
-      callback.searchParams.set('state', params.get('state'));
-      callback.searchParams.set('code', 'test-code');
-      await localFetch(callback.href);
-    };
   });
-  const signin = app.waitForEvent('window');
+  const signinWindow = app.waitForEvent('window');
   await button('Connect alphaXiv').click();
-  await (await signin).getByText('Continue with Google').click();
-  await page.getByText('Waiting for your browser…').waitFor();
-  await shot('browser');
-  await button('Open again').click();
+  const signin = await signinWindow;
+  await page.getByText('Sign in with your email in the alphaXiv window').waitFor();
+  await shot('signing-in');
+  assert(await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().some((w) => w.getTitle() === 'Sign in to alphaXiv for Papercraft')));
+  await signin.getByText('Explore').click();
+  for (let i = 0; await app.evaluate(() => globalThis.authorizations) < 2; i++) {
+    assert(i < 100, 'leaving the sign-in flow should restart authorization');
+    await page.waitForTimeout(100);
+  }
+  await signin.waitForURL(/\/signin\?/);
+  // Playwright keeps waiting on a navigation the app blocked, so these links are clicked from the page.
+  const follow = (text) => signin.evaluate((t) => [...document.links].find((a) => a.textContent === t).click(), text);
+  await follow('Continue with Google');
+  await page.waitForTimeout(500);
+  assert.match(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .find((w) => w.getTitle() === 'Sign in to alphaXiv for Papercraft').webContents.getURL()), /www\.alphaxiv\.org\/signin\?/);
+  await follow('Continue to Papercraft');
   await button('Find papers').click();
-  const opened = await app.evaluate(() => globalThis.opened);
-  assert.equal(opened.length, 2);
-  assert.equal(opened[0], opened[1]);
-  assert(opened[0].startsWith('https://api.alphaxiv.org/auth/oauth2/authorize?'));
   assert.equal(app.windows().length, 1);
   await button('Add to review').waitFor();
   const search = await app.evaluate(() => globalThis.search);

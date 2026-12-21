@@ -1,4 +1,4 @@
-// Preload for alphaXiv's page in the alphaXiv tab. It disables alphaXiv's own AI assistant
+// Preload for alphaXiv's page in the alphaXiv tab and Papercraft's alphaXiv sign-in window. It disables alphaXiv's own AI assistant
 // and selection composer so AI features go through Papercraft, and reports the user's
 // selection and reader position to the Papercraft window that hosts the <webview>.
 const { ipcRenderer } = require('electron');

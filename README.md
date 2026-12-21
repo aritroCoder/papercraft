@@ -181,11 +181,12 @@ tab remembers your reading page, **Link page** in Notes works there, and Papercr
 shortcuts such as Ctrl/Cmd + B and Ctrl/Cmd + Shift + A keep working. alphaXiv uses its
 dark theme with Papercraft's Night theme. Links that leave alphaXiv open in your browser.
 
-To use alphaXiv account features in Papercraft, choose **Sign in** and enter your email.
+Papercraft manages one alphaXiv sign-in for the tab and recommendations. Choosing
+**Sign in** in the tab opens Papercraft's alphaXiv sign-in window; enter your email.
 If you usually sign in with Google, Apple or Hugging Face, enter the email associated
-with that account and choose **Email me a one-time code**. Papercraft hides those
-provider buttons because the tab has its own persistent session. Signing in through
-your browser only signs you in there.
+with that account and choose **Email me a one-time code**. Google refuses sign-in
+inside apps, so Papercraft hides those provider buttons. Then choose **Continue to
+Papercraft**, and the tab reloads signed in.
 
 Page numbers follow the arXiv version alphaXiv shows, which can differ from your PDF.
 
@@ -202,13 +203,12 @@ Recommended** and choose your starting papers there. This keeps your Seed and
 Survey shelves intact. The review picker determines where searches and saved
 candidates go.
 
-Choose **Connect alphaXiv** to authorize Papercraft using the sign-in session from
-the alphaXiv tab. Signing in with Google, Apple or Hugging Face continues in your
-browser. If Papercraft is still waiting after you sign in there, choose
-**Open again** and then **Continue to Papercraft**. OAuth credentials stay in Electron’s main process and use
+Choose **Connect alphaXiv** to sign in once for recommendations and the alphaXiv
+tab, as described above. The sign-in window only shows alphaXiv's sign-in steps;
+other links open in your browser. OAuth credentials stay in Electron’s main process and use
 OS-backed encryption on disk where available. **This session only** means
-Papercraft will forget the tokens on exit. **Disconnect** removes local credentials
-and leaves your tab sign-in and saved searches intact.
+Papercraft will forget the tokens on exit. **Disconnect** signs out of both and
+keeps your saved searches.
 
 1. Enter a focused question, such as “Which methods reported worse results on
    out-of-domain data?” Edit the suggested keywords to target exact method names.

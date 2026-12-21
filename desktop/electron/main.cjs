@@ -52,8 +52,15 @@ const alphaxivAuthPath = (url) => {
     return false;
   }
 };
+const alphaxivSignInPage = (url) => {
+  try {
+    return alphaxivHost(url) && /^\/(?:signin|signup|login)\/?$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+};
 const samePaperOrAuth = (url, expectedId) =>
-  (Boolean(expectedId) && alphaxivPaperId(url) === expectedId) || alphaxivAuthPath(url);
+  !alphaxivSignInPage(url) && ((Boolean(expectedId) && alphaxivPaperId(url) === expectedId) || alphaxivAuthPath(url));
 // Sign-in providers offered by alphaXiv. Their pages never load inside Papercraft.
 const signInHost = (url) => {
   try {
@@ -89,13 +96,29 @@ function configureAlphaxiv(guest) {
   guest.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
     if (isMainFrame && !expectedId) expectedId = alphaxivPaperId(url);
   });
-  // Only this paper and alphaXiv's own sign-in pages stay in the tab; everything else opens in the browser.
-  // A provider's sign-in URL is tied to a state cookie in this session, so the browser gets the
-  // alphaXiv page that started it and the user signs in with the provider there.
-  const route = (url) => {
-    if (samePaperOrAuth(url, expectedId)) guest.loadURL(url);
-    else openOutside(signInHost(url) ? guest.getURL() : url);
+  // Only this paper stays in the tab. Signing in goes through Papercraft's alphaXiv connection,
+  // which shares this session; everything else opens in the browser.
+  // Only a click or key press in the tab opens sign-in, once per input, so a page can't keep
+  // reopening the window. Navigating away consumes the page's own user activation, so it can't be asked.
+  let lastInput = 0;
+  guest.on('input-event', (_event, input) => {
+    if (['mouseDown', 'keyDown', 'rawKeyDown'].includes(input.type)) lastInput = Date.now();
+  });
+  const signIn = (back) => {
+    if (Date.now() - lastInput > 5000) return;
+    lastInput = 0;
+    // goBack() skips history entries added without a user gesture; the page's own back does not.
+    if (back) guest.executeJavaScript('history.back()').catch(() => {});
+    connectShared().catch((error) => win?.webContents.send('pc:event', { event: 'alphaxiv.error', data: error.message }));
   };
+  const route = (url) => {
+    if (signInHost(url) || alphaxivSignInPage(url)) signIn(false);
+    else if (samePaperOrAuth(url, expectedId)) guest.loadURL(url);
+    else openOutside(url);
+  };
+  guest.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (isMainFrame && alphaxivSignInPage(url)) signIn(true);
+  });
   guest.setWindowOpenHandler(({ url }) => {
     // Pages that open a blank window and then point it somewhere get a hidden window that is routed on first navigation.
     if (url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false } };
@@ -291,49 +314,80 @@ function pdfPath(file) {
   return resolved;
 }
 
-function openAuthorization(url, redirect, fail, browser) {
-  if (browser) {
-    win?.webContents.send('pc:event', { event: 'alphaxiv.browser' });
-    shell.openExternal(url).catch(() => fail(new Error('Could not open the browser.')));
-    return;
-  }
+// The sign-in window shares the tab's session, so one sign-in serves both. Only the sign-in flow
+// stays here: alphaXiv's site navigation is hidden, other sites open in the browser, and a page
+// that dropped the authorization request starts it again.
+function openAuthorization(url, redirect, fail) {
   const popup = new BrowserWindow({
-    parent: win, width: 580, height: 740, autoHideMenuBar: true,
-    webPreferences: { partition: alphaxivPartition, sandbox: true, contextIsolation: true, nodeIntegration: false },
+    parent: win, width: 580, height: 740, autoHideMenuBar: true, title: 'Sign in to alphaXiv for Papercraft',
+    webPreferences: {
+      partition: alphaxivPartition, preload: path.join(__dirname, 'alphaxiv.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+    },
   });
   const contents = popup.webContents;
-  const cancel = () => fail(new Error('Cancelled'));
-  // Sign-in providers refuse embedded windows, so the same request continues in the browser.
-  const handoff = () => {
-    if (popup.isDestroyed()) return;
-    popup.off('closed', cancel);
-    popup.destroy();
-    openAuthorization(url, redirect, fail, true);
+  popup.on('page-title-updated', (event) => event.preventDefault());
+  contents.on('dom-ready', () => contents.insertCSS('nav[aria-label="Main"] { display: none !important; }'));
+  let restarts = 0;
+  const restart = (target) => {
+    if (!alphaxivHost(target) || new URL(target).searchParams.has('client_id')) return;
+    if (++restarts > 3) fail(new Error('alphaXiv could not finish signing in. Try again.'));
+    else contents.loadURL(url);
   };
+  // The callback carries the authorization code, so it never leaves Papercraft. Google, Apple and
+  // Hugging Face refuse sign-in inside apps, and the tab can't use a browser sign-in.
+  const leave = (target) => target.startsWith(redirect) || signInHost(target) || openOutside(target);
   const guard = (event, target) => {
     if (alphaxivHost(target) || target.startsWith(redirect + '?')) return;
     event.preventDefault();
-    handoff();
+    leave(target);
   };
-  contents.setWindowOpenHandler(() => (handoff(), { action: 'deny' }));
+  contents.setWindowOpenHandler(({ url: target }) => (leave(target), { action: 'deny' }));
   contents.on('will-navigate', guard);
   contents.on('will-redirect', (event, target, _inPlace, main) => main && guard(event, target));
+  contents.on('did-navigate', (_event, target) => restart(target));
+  contents.on('did-navigate-in-page', (_event, target, main) => main && restart(target));
   // -3 is ERR_ABORTED: a newer navigation, such as a page redirect, replaced this one.
-  contents.on('did-fail-load', (_event, code, _text, _url, main) => main && code !== -3 && handoff());
-  popup.once('closed', cancel);
+  contents.on('did-fail-load', (_event, code, _text, _url, main) => {
+    if (main && code !== -3) fail(new Error('Could not load alphaXiv. Check your connection and try again.'));
+  });
+  popup.once('closed', () => fail(new Error('Cancelled')));
   popup.loadURL(url).catch(() => {});
   return () => { if (!popup.isDestroyed()) popup.destroy(); };
 }
 
 let discovery;
+function alphaxiv(action, params = {}) {
+  discovery ??= require('./discovery.cjs').createDiscovery(
+    path.join(app.getPath('userData'), 'alphaxiv.oauth'), require('electron').safeStorage, openAuthorization,
+  );
+  return discovery(action, params);
+}
+
+// One sign-in in the alphaXiv session serves both the tab and Papercraft's connection.
+let sharedSignIn = null;
+function connectShared() {
+  sharedSignIn ??= alphaxiv('connect')
+    .then((result) => {
+      alphaxivGuests.forEach((guest) => guest.reload());
+      win?.webContents.send('pc:event', { event: 'alphaxiv.connected' });
+      return result;
+    })
+    .finally(() => { sharedSignIn = null; });
+  return sharedSignIn;
+}
+
 ipcMain.handle('pc:call', async (event, method, params) => {
   if (!method.startsWith('alphaxiv.')) return call(method, params);
   if (event.senderFrame !== win?.webContents.mainFrame) return { error: 'Unavailable' };
   try {
-    discovery ??= require('./discovery.cjs').createDiscovery(
-      path.join(app.getPath('userData'), 'alphaxiv.oauth'), require('electron').safeStorage, openAuthorization,
-    );
-    return { result: await discovery(method.slice('alphaxiv.'.length), params || {}) };
+    const action = method.slice('alphaxiv.'.length);
+    const result = action === 'connect' ? await connectShared() : await alphaxiv(action, params || {});
+    if (action === 'disconnect') {
+      await session.fromPartition(alphaxivPartition).clearStorageData({ storages: ['cookies'] });
+      alphaxivGuests.forEach((guest) => guest.reload());
+    }
+    return { result };
   } catch (error) {
     return { error: error.message };
   }

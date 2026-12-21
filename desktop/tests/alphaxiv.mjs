@@ -204,49 +204,70 @@ try {
     'https://www.alphaxiv.org/abs/1409.0473',
   ]);
 
-  // Sign-in providers and blank popups pointed elsewhere also go to the browser; no window opens in the app.
+  // Every sign-in attempt from the tab opens one shared Papercraft sign-in window; other popups go to the browser.
   await app.evaluate(() => (globalThis.opened = []));
   const tabUrl = await guest('location.href');
+  // Without a click or key press in the tab, a page can't start sign-in.
+  await app.evaluate(() => {
+    const original = globalThis.fetch;
+    globalThis.authStarts = 0;
+    globalThis.fetch = (url, options) => {
+      if (String(url).includes('/.well-known/oauth-protected-resource')) globalThis.authStarts++;
+      return original(url, options);
+    };
+  });
   await guest(`location.href = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test'`);
+  await page.waitForTimeout(1500);
+  assert.equal(await app.evaluate(() => globalThis.authStarts), 0);
+  // Clicks a temporary button in alphaXiv's page that runs `action`.
+  const clickInGuest = async (action) => {
+    await guest(`(() => {
+      const b = document.createElement('button');
+      b.style.cssText = 'position:fixed;left:40px;top:40px;width:120px;height:40px;z-index:2147483647';
+      b.onclick = () => { b.remove(); ${action} };
+      document.body.append(b);
+    })()`);
+    const box = await page.locator('.alphaxiv webview').boundingBox();
+    await page.mouse.click(box.x + 100, box.y + 60);
+  };
+  const signinWindow = app.waitForEvent('window');
+  await clickInGuest(`location.href = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test'`);
+  const signin = await signinWindow;
+  assert.equal(await app.evaluate(() => globalThis.authStarts), 1);
+  signin.on('pageerror', (e) => errors.push(String(e)));
+  signin.on('console', (m) => m.type() === 'error' && !/CORS policy|Failed to load resource/.test(m.text()) && errors.push(m.text()));
   await guest(`window.open('https://appleid.apple.com/auth/authorize')`);
   await guest(`(() => { const w = window.open(''); w.location.href = 'https://huggingface.co/oauth/authorize'; })()`);
   await guest(`(() => { const w = window.open('about:blank'); w.location.href = 'https://example.org/popup'; })()`);
-  await until('sign-in links', () => app.evaluate(() => globalThis.opened.length >= 4));
-  assert.equal(await guest('location.href'), tabUrl);
-  assert.deepEqual(await app.evaluate(() => globalThis.opened), [tabUrl, tabUrl, tabUrl, 'https://example.org/popup']);
-  await until('popups closed', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length === 1));
+  await clickInGuest(`document.querySelector('a[href^="/signin"]').click()`);
+  await until('external popup', () => app.evaluate(() => globalThis.opened.length >= 1));
+  await until('tab stays on the paper', async () => (await guest('location.href')) === tabUrl);
+  assert.deepEqual(await app.evaluate(() => globalThis.opened), ['https://example.org/popup']);
+  await until('only the sign-in window', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length === 2));
 
-  // Dark Papercraft themes ask alphaXiv for its dark theme.
-  assert.equal(await guest(`matchMedia('(prefers-color-scheme: dark)').matches`), false);
-  await page.locator('.rail').getByRole('button', { name: /^Settings/ }).click();
-  await page.getByRole('button', { name: /Night/ }).click();
-  await page.locator('.rail').getByRole('button', { name: /^Library/ }).click();
-  await page.locator('.entry').first().click();
-  await page.locator('.toolbar').getByRole('button', { name: 'alphaXiv' }).click();
-  await page.waitForSelector('.alphaxiv webview');
-  await until('dark alphaXiv', () => guest(`matchMedia('(prefers-color-scheme: dark)').matches && document.querySelectorAll('.page[data-page-number]').length > 0`));
-  await page.waitForTimeout(2500);
-  await shot('alphaxiv-night');
-
-  // The embedded sign-in flow keeps email available and hides browser-only options.
-  const visibleProviders = () => guest(`[...document.querySelectorAll('main button')]
-    .filter(b => b.checkVisibility() && /Google|Apple|Hugging Face/i.test(b.textContent)).map(b => b.textContent)`);
+  // The sign-in window keeps email available and hides options Google refuses inside apps.
+  const visibleProviders = () => signin.evaluate(() => [...document.querySelectorAll('main button')]
+    .filter(b => b.checkVisibility() && /Google|Apple|Hugging Face/i.test(b.textContent)).map(b => b.textContent));
   const checkEmailForm = async (path, hint) => {
-    await guest(`document.querySelector('a[href^="/${path}"]').click()`);
-    await until(path, () => guest(`location.pathname === '/${path}' && document.querySelector('main input[type="email"]')?.checkVisibility()`));
+    if (!new URL(signin.url()).pathname.startsWith('/' + path)) await signin.locator(`main a[href^="/${path}"]`).first().click();
+    await signin.waitForURL((url) => url.pathname === '/' + path, { timeout: 45000 });
+    await signin.locator('main input[type="email"]').waitFor({ timeout: 45000 });
+    await until(`${path} hint`, () => signin.evaluate(() => document.querySelectorAll('main [data-pc-email-hint]').length === 1));
     assert.deepEqual(await visibleProviders(), []);
-    assert.equal(await guest(`document.querySelectorAll('main [data-pc-email-hint]').length`), 1);
-    const formText = await guest(`document.querySelector('main form').innerText`);
+    const formText = await signin.locator('main form').innerText();
     assert.match(formText, hint);
     assert.doesNotMatch(formText, /^or$/im);
   };
   await checkEmailForm('signin', /Sign in with email.*one-time code/);
+  assert(await signin.evaluate(() => ![...document.querySelectorAll('nav, a[href="/researchers"]')].some((e) => e.checkVisibility())),
+    'alphaXiv site navigation should be hidden in the sign-in window');
+  await signin.locator('main input[type="email"]').click();
   await shot('alphaxiv-signin');
   await checkEmailForm('signup', /Sign up with email/);
   await checkEmailForm('signin', /Sign in with email.*one-time code/);
 
   // Simulate a provider-linked account without contacting the account lookup endpoint or sending a code.
-  await guest(`(() => {
+  await signin.evaluate(() => {
     const originalFetch = window.fetch;
     window.fetch = (input, init) => {
       const url = new URL(input.url ?? input, location.href);
@@ -259,11 +280,25 @@ try {
     const email = document.querySelector('main input[type="email"]');
     email.value = 'reader@example.com';
     email.form.requestSubmit();
-  })()`);
-  await until('email code option', () => guest(`[...document.querySelectorAll('main button')]
-    .some(b => b.checkVisibility() && /Email me a one-time code/i.test(b.textContent))`));
+  });
+  await until('email code option', () => signin.evaluate(() => [...document.querySelectorAll('main button')]
+    .some(b => b.checkVisibility() && /Email me a one-time code/i.test(b.textContent))));
   assert.deepEqual(await visibleProviders(), []);
-  await shot('alphaxiv-signin-methods');
+  await signin.screenshot({ path: join(shots, 'alphaxiv-signin-methods.png') });
+  await signin.close();
+  await until('sign-in window closed', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length === 1));
+
+  // Dark Papercraft themes ask alphaXiv for its dark theme.
+  assert.equal(await guest(`matchMedia('(prefers-color-scheme: dark)').matches`), false);
+  await page.locator('.rail').getByRole('button', { name: /^Settings/ }).click();
+  await page.getByRole('button', { name: /Night/ }).click();
+  await page.locator('.rail').getByRole('button', { name: /^Library/ }).click();
+  await page.locator('.entry').first().click();
+  await page.locator('.toolbar').getByRole('button', { name: 'alphaXiv' }).click();
+  await page.waitForSelector('.alphaxiv webview');
+  await until('dark alphaXiv', () => guest(`matchMedia('(prefers-color-scheme: dark)').matches && document.querySelectorAll('.page[data-page-number]').length > 0`));
+  await page.waitForTimeout(2500);
+  await shot('alphaxiv-night');
 
   await page.locator('.rail').getByRole('button', { name: /^Settings/ }).click();
   await page.getByRole('button', { name: /Still/ }).click();

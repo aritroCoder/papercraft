@@ -190,12 +190,10 @@ function createDiscovery(file, storage, open) {
     return reply && toolText(reply);
   }
   let active;
-  let reopen;
   const status = () => ({ connected: !!tokens, persistent });
   return async function handle(action, params) {
     if (action === 'status') return status();
     if (action === 'cancel') return active?.abort();
-    if (action === 'reopen') return void reopen?.();
     if (active) throw new Error('Another alphaXiv request is running.');
     if (action === 'disconnect') {
       forget();
@@ -206,12 +204,7 @@ function createDiscovery(file, storage, open) {
     try {
       if (action === 'connect') {
         const auth = await metadata(signal);
-        // A browser that signs in without returning to the callback can retry the same request.
-        const grant = await authorize(auth, (url, redirect, fail) => {
-          reopen = () => open(url, redirect, fail, true);
-          return open(url, redirect, fail, false);
-        }, signal);
-        reopen = null;
+        const grant = await authorize(auth, open, signal);
         await exchange(auth, grant, signal);
         return status();
       }
@@ -236,7 +229,6 @@ function createDiscovery(file, storage, open) {
       throw error;
     } finally {
       active = null;
-      reopen = null;
     }
   };
 }
