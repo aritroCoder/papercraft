@@ -40,7 +40,10 @@ try {
   };
   await button('Find related').click();
   await page.locator('.entry input').nth(0).check();
-  await page.locator('.entry input').nth(1).check();
+  await button('Select all').click();
+  await button('Deselect all').click();
+  await button('Find related (0)').waitFor();
+  await button('Select all').click();
   await button('Find related (2)').click();
   await page.locator('.starting-papers .flex').nth(1).waitFor();
   await page.getByLabel('Research question').fill('How do sparse graphs affect attention?');

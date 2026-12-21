@@ -253,6 +253,9 @@ export function Library() {
                 <Btn variant="primary" disabled={!selected.length} onClick={() => openRecommendations(selected)}>
                   Find related ({selected.length})
                 </Btn>
+                {list.length > 0 && list.every((p) => selected.includes(p.path))
+                  ? <Btn onClick={() => select([])}>Deselect all</Btn>
+                  : <Btn disabled={!list.length} onClick={() => select([...new Set([...selected, ...list.map((p) => p.path)])])}>Select all</Btn>}
                 <Btn onClick={() => select(null)}>Cancel</Btn>
               </>
             ) : papers.length > 0 && (
