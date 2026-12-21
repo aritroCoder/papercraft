@@ -410,11 +410,18 @@ function SourcePicker({ sources, onChange }: { sources: string[]; onChange: (pat
       <div className="sep" />
       <div className="row" style={{ padding: '2px 6px' }}>
         <span className="tiny">The model can still search your whole library.</span>
-        {chosen.length > 0 && (
-          <Btn variant="link" onClick={() => update([])}>
-            Clear
-          </Btn>
-        )}
+        <span className="flex">
+          {shown.some((p) => !set.has(p.path)) && (
+            <Btn variant="link" onClick={() => update([...new Set([...chosen, ...shown.map((p) => p.path)])])}>
+              Select all
+            </Btn>
+          )}
+          {chosen.length > 0 && (
+            <Btn variant="link" onClick={() => update([])}>
+              Clear
+            </Btn>
+          )}
+        </span>
       </div>
     </div>
   );
