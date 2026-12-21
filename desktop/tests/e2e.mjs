@@ -63,6 +63,13 @@ try {
   await page.keyboard.press('Escape');
   await shot('overview');
 
+  // The side panel previews the paper in a modal; the full-page overview opens the reader.
+  await page.locator('.side').getByRole('button', { name: /Read paper|Resume on page/ }).click();
+  await page.waitForSelector('.modal .preview .pdfViewer .page canvas', { timeout: 30000 });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.modal', { state: 'detached' });
+  await page.getByRole('button', { name: 'Open full page' }).click();
+
   // Reader: render, draw, undo/redo, save into the PDF.
   await page.getByRole('button', { name: /Read paper|Resume on page/ }).click();
   await page.waitForSelector('.pdfViewer .page canvas', { timeout: 30000 });

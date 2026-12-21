@@ -23,7 +23,7 @@ import {
 import { bridge, call, job } from './api';
 import { addToChat, fail, openPaper, read, setShelf, toast } from './actions';
 import { openRecommendations, store, useApp } from './store';
-import type { Paper } from './types';
+import type { Paper, Reference } from './types';
 import { ask, Btn, ModalHead, MenuItem, openMenu, prompt, showModal, TagBadge, Thumb } from './ui';
 import { createTag } from './App';
 import { SidePanel } from './Chat';
@@ -340,6 +340,12 @@ export function Overview({ panel = false }: { panel?: boolean }) {
   }, []);
   if (!paper) return null;
   const missing = paper.status === 'missing';
+  const open = () => {
+    if (!panel) return read(paper.path);
+    const { title, authors, year, abstract, doi } = paper;
+    const ref = { title, authors, year, abstract, doi, local_paths: [paper.path] } as Reference;
+    import('./Preview').then((m) => m.openPreview(ref, paper.page + 1, true));
+  };
   return (
     <div className="scroll">
       <div className="content overview col">
@@ -367,7 +373,7 @@ export function Overview({ panel = false }: { panel?: boolean }) {
               Find PDF…
             </Btn>
           ) : (
-            <Btn variant="primary" onClick={() => read(paper.path)}>
+            <Btn variant="primary" onClick={open}>
               <BookOpen size={16} />
               {paper.page > 0 ? `Resume on page ${paper.page + 1}` : 'Read paper'}
             </Btn>
@@ -409,7 +415,7 @@ export function Overview({ panel = false }: { panel?: boolean }) {
           <>
             <div className="rule" />
             <h2>Inside the paper</h2>
-            <button type="button" className="preview-sheet" onClick={() => read(paper.path)}>
+            <button type="button" className="preview-sheet" onClick={open}>
               <Thumb paper={paper} />
               <div className="grow col" style={{ gap: 3 }}>
                 <b>{paper.page > 0 ? `Continue on page ${paper.page + 1}` : 'Open first page'}</b>
