@@ -78,6 +78,9 @@ function Rail() {
   const enriching = useApp((s) => s.enriching);
   const update = useApp((s) => s.update);
   const [allTags, setAllTags] = useState(false);
+  const usedTags = tags
+    .filter((t) => t.count || filterTags.includes(t.id))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   const seeds = papers.filter((p) => p.seed).length;
   const libraryLike = view === 'library' || PAPER_VIEWS.includes(view);
   const nav = (key: View, Icon: typeof LibraryBig, label: string, count?: number, active = view === key) => (
@@ -112,7 +115,7 @@ function Rail() {
           <Plus size={15} />
         </Btn>
       </div>
-      {(allTags ? tags : tags.slice(0, TAG_PREVIEW)).map((tag) => {
+      {(allTags ? usedTags : usedTags.slice(0, TAG_PREVIEW)).map((tag) => {
         const active = filterTags.includes(tag.id);
         return (
           <Btn
@@ -132,13 +135,17 @@ function Rail() {
           </Btn>
         );
       })}
-      {tags.length > TAG_PREVIEW && (
+      {usedTags.length > TAG_PREVIEW && (
         <Btn className="nav more" aria-expanded={allTags} onClick={() => setAllTags((v) => !v)}>
           {allTags ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          <span className="ellipsis">{allTags ? 'Show less' : `Show ${tags.length - TAG_PREVIEW} more`}</span>
+          <span className="ellipsis">{allTags ? 'Show less' : `Show ${usedTags.length - TAG_PREVIEW} more`}</span>
         </Btn>
       )}
-      {!tags.length && <div className="tiny" style={{ padding: '2px 12px' }}>Create tags to group papers.</div>}
+      {!usedTags.length && (
+        <div className="tiny" style={{ padding: '2px 12px' }}>
+          {tags.length ? 'Tag papers to see them here.' : 'Create tags to group papers.'}
+        </div>
+      )}
       <div className="bottom" />
       {update && (
         <Btn
