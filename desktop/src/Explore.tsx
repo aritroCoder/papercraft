@@ -1177,6 +1177,8 @@ function CitationMap() {
   const indexing = useApp((s) => !!s.indexing);
   const [selected, setSelected] = useState('');
   const [optionsVersion, setOptionsVersion] = useState(0);
+  const [dismissedWarning, setDismissedWarning] = useState('');
+  if (job && dismissedWarning) setDismissedWarning('');
   const root = useApp((s) => s.root);
   if (columnRoot !== root) {
     columnRoot = root;
@@ -1309,10 +1311,13 @@ function CitationMap() {
       ) : (
         <div className="split">
           <div className="screen">
-            {graph?.warnings.length ? (
+            {graph?.warnings.length && graph.warnings[0] !== dismissedWarning ? (
               <div className="notice warn" style={{ margin: '10px 18px 0' }}>
                 <CircleAlert size={16} />
                 <span className="grow">{graph.warnings[0]}</span>
+                <Btn variant="icon sm" tip="Dismiss" onClick={() => setDismissedWarning(graph.warnings[0])}>
+                  <X size={13} />
+                </Btn>
               </div>
             ) : null}
             <div className="scroll map" onClick={(e) => e.target === e.currentTarget && setSelected('')}>
