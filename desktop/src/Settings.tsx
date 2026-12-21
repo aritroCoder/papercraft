@@ -54,13 +54,17 @@ function Appearance() {
 
 function Tags() {
   const tags = useApp((s) => s.tags);
+  const [ai, setAi] = useState<{ connections: Connection[]; tagConnection: string } | null>(null);
+  useEffect(() => {
+    call('ai.list').then(setAi, fail);
+  }, []);
   const save = (tag: Tag, values: Partial<Tag>) =>
     call('tags.save', { id: tag.id, name: values.name ?? tag.name, color: values.color ?? tag.color }).catch(fail);
   return (
     <>
       <p className="sub">
         Tags group papers across folders. Filter the library by clicking a tag in the sidebar. A paper can have several
-        tags.
+        tags. Mark tags that track your reading, such as “To read” or “Done”, as progress tags; the rest are topic tags.
       </p>
       <div>
         {tags.map((tag) => (
@@ -69,6 +73,14 @@ function Tags() {
             <b className="grow" style={{ fontWeight: 560 }}>
               {tag.name} <small>· {tag.count} paper{tag.count === 1 ? '' : 's'}</small>
             </b>
+            <label className="check" title="Progress tags are never suggested by AI">
+              <input
+                type="checkbox"
+                checked={!!tag.progress}
+                onChange={(e) => call('tags.setProgress', { id: tag.id, progress: e.target.checked }).catch(fail)}
+              />
+              Progress
+            </label>
             <div className="color-dots">
               {TAG_COLORS.map((c) => (
                 <button
@@ -115,6 +127,31 @@ function Tags() {
           Create tag
         </Btn>
       </div>
+      {ai && ai.connections.length > 1 && (
+        <div className="card">
+          <h3>AI tag suggestions</h3>
+          <span className="sub">Suggest tags in a paper’s tag menu proposes topic tags from its title, abstract and first pages.</span>
+          <label className="stack">
+            Connection
+            <select
+              className="select"
+              value={ai.tagConnection}
+              onChange={(e) => {
+                const tagConnection = e.target.value;
+                setAi({ ...ai, tagConnection });
+                call('ai.setTagConnection', { connection: tagConnection }).then(() => toast('Tag suggestion connection saved'), fail);
+              }}
+            >
+              <option value="">First connection ({ai.connections[0].name})</option>
+              {ai.connections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
     </>
   );
 }

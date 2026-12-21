@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Layers3,
   Link2,
+  Loader,
   MessageSquarePlus,
   Plus,
   Quote,
@@ -17,7 +18,7 @@ import {
   Tag as TagIcon,
   Trash2,
 } from 'lucide-react';
-import { bridge, call } from './api';
+import { bridge, call, job } from './api';
 import { addToChat, fail, openPaper, read, setShelf, toast } from './actions';
 import { openRecommendations, store, useApp } from './store';
 import type { Paper } from './types';
@@ -171,10 +172,15 @@ export function tagPicker(anchor: Element | DOMRect, paper: Paper) {
   openMenu(anchor, () => <TagPicker path={paper.path} />, 'end');
 }
 
+type Suggestion = { name: string; id: number | null; color: string | null };
+
 function TagPicker({ path }: { path: string }) {
   const tags = useApp((s) => s.tags);
   const paper = useApp((s) => s.byPath.get(path));
   const [text, setText] = useState('');
+  const [suggested, setSuggested] = useState<Suggestion[] | null>(null);
+  const [keep, setKeep] = useState(new Set<string>());
+  const [busy, setBusy] = useState(false);
   if (!paper) return null;
   const chosen = new Set(paper.tags.map((t) => t.id));
   const shown = tags.filter((t) => t.name.toLowerCase().includes(text.trim().toLowerCase()));
@@ -186,6 +192,36 @@ function TagPicker({ path }: { path: string }) {
       assign([...chosen, tag.id]);
       setText('');
     }
+  };
+  const suggest = async () => {
+    setBusy(true);
+    try {
+      const found = await job<Suggestion[]>('tags.suggest', { path });
+      if (!found.length) toast('No new tags to suggest');
+      setSuggested(found.length ? found : null);
+      setKeep(new Set(found.map((s) => s.name)));
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = (name: string) =>
+    setKeep((k) => {
+      const next = new Set(k);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  const accept = async () => {
+    setBusy(true);
+    const ids = [...chosen];
+    for (const s of suggested!.filter((s) => keep.has(s.name))) {
+      const id = s.id ?? (await createTag(s.name))?.id;
+      if (id) ids.push(id);
+    }
+    await assign(ids);
+    setSuggested(null);
+    setBusy(false);
   };
   return (
     <>
@@ -226,6 +262,31 @@ function TagPicker({ path }: { path: string }) {
         </Btn>
       )}
       {!tags.length && !text && <div className="tiny" style={{ padding: '2px 10px 8px' }}>Type a name to create your first tag.</div>}
+      <div className="sep" />
+      {suggested ? (
+        <>
+          <div className="label">Suggested tags</div>
+          {suggested.map((s) => (
+            <label key={s.name} className="btn" style={{ justifyContent: 'flex-start', gap: 10 }}>
+              <input type="checkbox" checked={keep.has(s.name)} onChange={() => toggle(s.name)} />
+              <span className="dot" style={{ background: s.color ?? 'var(--line)' }} />
+              <span className="grow">{s.name}</span>
+              {s.id === null && <span className="tiny">new</span>}
+            </label>
+          ))}
+          <div className="flex">
+            <Btn variant="primary" disabled={busy || !keep.size} onClick={accept}>
+              Add {keep.size} tag{keep.size === 1 ? '' : 's'}
+            </Btn>
+            <Btn onClick={() => setSuggested(null)}>Discard</Btn>
+          </div>
+        </>
+      ) : (
+        <Btn disabled={busy} onClick={suggest}>
+          {busy ? <Loader size={15} className="spin" /> : <Sparkles size={15} className="spark" />}
+          {busy ? 'Suggesting…' : 'Suggest tags'}
+        </Btn>
+      )}
     </>
   );
 }

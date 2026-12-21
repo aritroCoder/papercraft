@@ -113,6 +113,8 @@ class Library:
                 );
                 CREATE INDEX IF NOT EXISTS notes_by_root ON notes(root);
             """)
+            if "progress" not in {row[1] for row in db.execute("PRAGMA table_info(tags)")}:
+                db.execute("ALTER TABLE tags ADD COLUMN progress INTEGER NOT NULL DEFAULT 0")
             if "doi" not in {row[1] for row in db.execute("PRAGMA table_info(papers)")}:
                 db.execute("ALTER TABLE papers ADD COLUMN doi TEXT NOT NULL DEFAULT ''")
             if "seed" not in {row[1] for row in db.execute("PRAGMA table_info(library_files)")}:
@@ -212,6 +214,15 @@ class Library:
             except sqlite3.IntegrityError as error:
                 raise ValueError("A tag with this name already exists.") from error
         return Tag(tag_id, name, color)
+
+    def progress_tags(self) -> set[int]:
+        """Reading-progress tags; every other tag describes a paper's topic."""
+        with self.connect() as db:
+            return {row[0] for row in db.execute("SELECT id FROM tags WHERE progress=1")}
+
+    def set_tag_progress(self, tag_id: int, progress: bool):
+        with self.connect() as db:
+            db.execute("UPDATE tags SET progress=? WHERE id=?", (int(progress), tag_id))
 
     def delete_tag(self, tag_id: int):
         with self.connect() as db:

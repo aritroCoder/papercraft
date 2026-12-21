@@ -153,14 +153,21 @@ export function PopoverHost() {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {
-    if (!current || !ref.current) return setPos(null);
-    const box = ref.current.getBoundingClientRect();
-    const { anchor, align } = current;
-    let left = align === 'end' ? anchor.right - box.width : anchor.left;
-    left = Math.max(8, Math.min(left, window.innerWidth - box.width - 8));
-    let top = anchor.bottom + 5;
-    if (top + box.height > window.innerHeight - 8) top = Math.max(8, anchor.top - box.height - 5);
-    setPos({ left, top });
+    const element = ref.current;
+    if (!current || !element) return setPos(null);
+    const place = () => {
+      const box = element.getBoundingClientRect();
+      const { anchor, align } = current;
+      let left = align === 'end' ? anchor.right - box.width : anchor.left;
+      left = Math.max(8, Math.min(left, window.innerWidth - box.width - 8));
+      let top = anchor.bottom + 5;
+      if (top + box.height > window.innerHeight - 8) top = Math.max(8, anchor.top - box.height - 5);
+      setPos({ left, top });
+    };
+    place();
+    const resized = new ResizeObserver(place);
+    resized.observe(element);
+    return () => resized.disconnect();
   }, [current]);
   useEffect(() => {
     if (!current) return;

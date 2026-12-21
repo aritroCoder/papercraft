@@ -3,6 +3,7 @@ export interface Tag {
   name: string;
   color: string;
   count?: number;
+  progress?: boolean;
 }
 
 export interface Paper {

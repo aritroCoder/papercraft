@@ -79,6 +79,52 @@ def test_library_state_tags_shelves_and_recent(service):
     assert next(p for p in restarted.papers if p.path == path).page == 2
 
 
+def test_ai_tag_suggestions_use_topic_tags_and_the_chosen_connection(service, monkeypatch):
+    from papercraft import ai
+
+    paper = next(p for p in service.papers if p.title.startswith("Compact"))
+    agents = service.rpc_tags_save("Agent Graphs", "#3368dc")
+    unread = service.rpc_tags_save("To read", "#ca8b59")
+    memory = service.rpc_tags_save("Memory", "#6292c9")
+    service.rpc_tags_setProgress(unread["id"], True)
+    service.rpc_tags_assign(paper.path, [memory["id"]])
+    assert {t["name"]: t["progress"] for t in service.rpc_library_state()["tags"]} == {
+        "Agent Graphs": False,
+        "Memory": False,
+        "To read": True,
+    }
+    with pytest.raises(UserError, match="Add a Bedrock connection"):
+        service.rpc_tags_suggest(paper.path)
+    for name in ("Chat", "Tagger"):
+        service.rpc_ai_save({"name": name, "auth": "profile", "model": name.lower()})
+    tagger = next(c for c in service.chat_store.connections() if c.name == "Tagger")
+    service.rpc_ai_setTagConnection(tagger.id)
+    assert service.rpc_ai_list()["tagConnection"] == tagger.id
+    seen = {}
+
+    def reply(connection, secrets, body):
+        seen["model"] = connection.model
+        seen["prompt"] = "\n".join(part["text"] for part in body["messages"][0]["content"])
+        answer = '["agent graphs", "To Read", "memory", "Retrieval", "retrieval", "", 7]'
+        return "Sure:\n```json\n" + answer + "\n```", {}
+
+    monkeypatch.setattr(ai, "bedrock_reply", reply)
+    job = service.rpc_tags_suggest(paper.path)["job"]
+    result = service.events.done(job)["result"]
+    assert seen["model"] == "tagger"
+    assert '["Agent Graphs", "Memory"]' in seen["prompt"]  # Progress tags stay private.
+    assert "Compact memory for retrieval" in seen["prompt"]
+    # Existing spelling and colors are kept; progress and already-assigned tags are dropped.
+    assert result == [
+        {"name": "Agent Graphs", "id": agents["id"], "color": "#3368dc"},
+        {"name": "Retrieval", "id": None, "color": None},
+    ]
+    limited = '["Graph  Attention"]\n\n[Output limit reached.]'
+    assert ai.parse_tags(limited, ["Graph  Attention"]) == ["Graph  Attention"]
+    with pytest.raises(ai.ChatError, match="no usable tags"):
+        ai.parse_tags("I cannot help with that.", [])
+
+
 def test_tag_counts_cover_only_the_open_folder(service, make_pdf, tmp_path):
     tag = service.rpc_tags_save("Retrieval", "#3368dc")
     for paper in service.papers:

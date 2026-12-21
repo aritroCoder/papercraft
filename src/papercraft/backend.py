@@ -624,7 +624,11 @@ class Service:
 
     def tag_list(self):
         usage = Counter(t.id for p in self.papers for t in p.tags)
-        return [{**asdict(t), "count": usage[t.id]} for t in self.library.tags()]
+        progress = self.library.progress_tags()
+        return [
+            {**asdict(t), "count": usage[t.id], "progress": t.id in progress}
+            for t in self.library.tags()
+        ]
 
     def rpc_tags_save(self, name, color, id=None):
         tag = self.library.save_tag(name, color, id)
@@ -640,6 +644,53 @@ class Service:
         self.library.set_paper_tags(path, ids)
         self.reload(sync_reviews=False)
         return True
+
+    def rpc_tags_setProgress(self, id, progress):
+        self.library.set_tag_progress(id, bool(progress))
+        self.reload(sync_reviews=False)
+        return True
+
+    def rpc_tags_suggest(self, path):
+        from papercraft.ai import ChatError, suggest_tags
+        from papercraft.ocr import prepare_text
+
+        paper = next((p for p in self.papers if p.path == path), None)
+        if not paper:
+            raise UserError("This paper is no longer in the library.")
+        store = self.chat_store
+        connections = store.connections()
+        chosen = next(
+            (c for c in connections if c.id == store.preference("tag_connection")), None
+        ) or (connections[0] if connections else None)
+        if not chosen:
+            raise UserError("Add a Bedrock connection in Settings → AI connections first.")
+        secrets = store.credentials(chosen)
+        progress = self.library.progress_tags()
+        tags = {t.name.casefold(): t for t in self.library.tags()}
+        topics = [t.name for t in tags.values() if t.id not in progress]
+        on_paper = {t.id for t in paper.tags}
+        password = self.passwords.get(path, "")
+
+        def run(job):
+            text = ""
+            if paper.status != "missing":
+                try:
+                    pages = prepare_text(self.library, path, password, job.cancel, max_pages=2)
+                    text = "\n".join(pages.pages)[:8000]
+                except Exception:  # noqa: BLE001 - title and abstract still describe the paper
+                    if job.cancel.is_set():
+                        raise ChatError("Cancelled") from None
+            details = {"title": paper.title, "authors": paper.authors, "abstract": paper.abstract}
+            names = suggest_tags(chosen, secrets, {**details, "first_pages": text}, topics)
+            result = []
+            for name in names:
+                tag = tags.get(name.casefold())
+                if tag and (tag.id in progress or tag.id in on_paper):
+                    continue
+                result.append({"name": name, "id": tag and tag.id, "color": tag and tag.color})
+            return result
+
+        return self.start_job("tags", run)
 
     # ---- notes -----------------------------------------------------------------------------
 
@@ -1069,6 +1120,7 @@ class Service:
             "connections": result,
             "titleConnection": store.preference("title_connection"),
             "titleModel": store.preference("title_model"),
+            "tagConnection": store.preference("tag_connection"),
         }
 
     def safe_secrets(self, connection):
@@ -1114,6 +1166,10 @@ class Service:
     def rpc_ai_setTitle(self, connection="", model=""):
         self.chat_store.set_preference("title_connection", connection)
         self.chat_store.set_preference("title_model", model.strip())
+        return True
+
+    def rpc_ai_setTagConnection(self, connection=""):
+        self.chat_store.set_preference("tag_connection", connection)
         return True
 
     def resolved_secrets(self, connection, secrets):
