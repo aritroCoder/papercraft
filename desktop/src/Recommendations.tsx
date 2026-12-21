@@ -78,6 +78,9 @@ function Picker({ sources, close }: { sources: Source[]; close: (value?: Source[
         {!shown.length && <div className="empty">No matching papers</div>}
       </div>
       <div className="flex wrap">
+        <Btn disabled={!shown.length} onClick={() => setSelected([...selected, ...shown.filter((p) => !selected.some((s) => s.path === p.path)).map(source)])}>
+          Select all ({shown.length})
+        </Btn>
         <Btn disabled={!seeds.length} onClick={() => setSelected(seeds.map(source))}>Use all seeds ({seeds.length})</Btn>
         <Btn onClick={() => setSelected([])}>Clear</Btn>
         <div className="grow" />

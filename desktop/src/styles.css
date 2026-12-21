@@ -1809,6 +1809,9 @@ button.badge:hover {
   padding: 20px;
   animation: fade 0.12s;
 }
+html:not(.mac) .veil {
+  padding-top: 64px;
+}
 @keyframes fade {
   from {
     opacity: 0;
