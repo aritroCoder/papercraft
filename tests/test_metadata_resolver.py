@@ -279,6 +279,56 @@ def test_research_search_resolves_exact_identifiers(library):
         client.close()
 
 
+@pytest.mark.parametrize("outage", [None, "cooling", "failing"])
+def test_research_search_fuses_providers_and_falls_back_when_most_are_down(library, outage):
+    def openalex(i, title):
+        return {"id": f"https://openalex.org/W{i}", "doi": f"10.1234/w{i}", "title": title}
+
+    hosts = []
+
+    def handle(request):
+        host = request.url.host
+        hosts.append(host)
+        if host == "api.openalex.org":
+            subtitle = openalex(3, TITLE + ": a subtitle") | {"doi": ARXIV_DOI}
+            records = [openalex(1, "Fuzzy openalex"), openalex(2, "Agreed work")]
+            records += [openalex(2, "Agreed work"), openalex(4, "Unique work"), subtitle]
+            return httpx.Response(200, json={"results": records})
+        if outage == "failing":
+            return httpx.Response(503)
+        if host == "api.crossref.org":
+            items = [publisher(f"10.1234/c{i}") | {"title": [f"Fuzzy {i}"]} for i in range(20)]
+            items[1] = publisher("10.1234/w2") | {"title": ["Agreed work"]}
+            return httpx.Response(200, json={"message": {"items": items}})
+        if host == "export.arxiv.org":
+            return provider_response("arxiv", request, ARXIV_DOI)
+        return httpx.Response(503)
+
+    client = resolver(library, handle)
+    if outage == "cooling":
+        for provider in ("crossref", "semantic_scholar", "arxiv"):
+            client.scheduler.health[provider].blocked_until = time.monotonic() + 100
+    try:
+        titles = [p.title for p in client.search_works(TITLE, 5)]
+        if outage:
+            assert titles == [
+                "Fuzzy openalex",
+                "Agreed work",
+                "Unique work",
+                TITLE + ": a subtitle",
+            ]
+            assert "Crossref" in client.search_notice and "arXiv" in client.search_notice
+            # Five raw OpenAlex hits are four works, so the fallback asks another index.
+            assert (outage == "cooling") is ("api.datacite.org" in hosts)
+        else:
+            # The arXiv exact title shares the subtitle variant's DOI, so that work leads,
+            # then the work two indexes agree on, then single-index hits.
+            assert titles[:3] == [TITLE + ": a subtitle", "Agreed work", "Fuzzy openalex"]
+            assert len(titles) == 5 and client.search_notice == ""
+    finally:
+        client.close()
+
+
 def test_cooldown_recovers_in_same_resolver_and_failures_are_not_negative_cached(library):
     busy = True
 

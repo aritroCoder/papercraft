@@ -1494,7 +1494,8 @@ class Service:
         def run(job):
             client = MetadataResolver(self.refs, job.cancel)
             try:
-                return [reference_json(p) for p in client.search_works(query, 10)]
+                papers = [reference_json(p) for p in client.search_works(query, 10)]
+                return {"papers": papers, "notice": client.search_notice}
             finally:
                 client.close()
 

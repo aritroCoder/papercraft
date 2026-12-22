@@ -218,6 +218,8 @@ def test_research_search_in_chat_without_pdfs_falls_back_and_returns_citable_wor
                     ]
                 },
             )
+        if host == "export.arxiv.org":
+            return httpx.Response(404)
         assert host == "api.semanticscholar.org"
         return httpx.Response(
             200,

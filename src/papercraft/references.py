@@ -70,6 +70,9 @@ class Cancelled(Exception):
     pass
 
 
+SEARCH_PROVIDERS = ("openalex", "crossref", "semantic_scholar", "arxiv")
+
+
 def check_cancel(cancel: Event):
     if cancel.is_set():
         raise Cancelled()
@@ -283,6 +286,7 @@ class MetadataResolver:
         self.missing_works = set()
         self.provider_errors = {}
         self.notices = []
+        self.search_notice = ""
         self.ambiguous = False
         self.progress = lambda _message: None
 
@@ -906,30 +910,58 @@ class MetadataResolver:
             ) as error:
                 raise DiscoveryError("The paper's metadata could not be read.") from error
 
-        results = {}
-        for provider in self.lookup_order():
-            check_cancel(self.cancel)
-            for item in self.provider_search(provider, query):
-                try:
-                    if not item or not item.get("title"):
-                        continue
-                    paper = parse_work(item)
-                except (
-                    DiscoveryError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    AttributeError,
-                    IndexError,
-                ):
-                    continue
-                if paper.title:
-                    results.setdefault(paper.id, paper)
-                if len(results) == limit:
-                    return list(results.values())
-        if not results:
-            self.incomplete_lookup()
-        return list(results.values())
+        # Reciprocal rank fusion: works several indexes agree on outrank any single
+        # index's fuzzy matches. ponytail: works sharing a DOI or title merge into one, but
+        # a record linking two existing groups (DOI of one, title of the other) leaves both;
+        # union-find over the aliases would merge them.
+        results, scores, alias = {}, {}, {}
+
+        def fuse(found):
+            ranked = {}
+            for paper in found:
+                ids = [i for i in (paper.doi, title_key(paper.title)) if i]
+                key = next((alias[i] for i in ids if i in alias), ids[0])
+                alias.update(dict.fromkeys(ids, key))
+                ranked.setdefault(key, paper)
+            for rank, (key, paper) in enumerate(ranked.items()):
+                results.setdefault(key, paper)
+                scores[key] = scores.get(key, 0) + 1 / (60 + rank)
+
+        up = [p for p in SEARCH_PROVIDERS if self.scheduler.available(p)]
+        if 2 * len(up) >= len(SEARCH_PROVIDERS):
+            # Cooling providers still answer from cache; uncached requests fail fast.
+            queries = [query] * len(SEARCH_PROVIDERS)
+            for found in self._provider_pool.map(self.search_candidates, SEARCH_PROVIDERS, queries):
+                fuse(found)
+        else:
+            # Most indexes are cooling down: ask one at a time, OpenAlex first. Always read
+            # providers cooling at the start: cached hits are free, and uncached calls fail
+            # fast while the cooldown lasts.
+            cooling = set(SEARCH_PROVIDERS) - set(up)
+            for provider in sorted(self.lookup_order(), key=lambda p: p != "openalex"):
+                if len(results) < limit or provider in cooling:
+                    fuse(self.search_candidates(provider, query))
+        down = [p for p in SEARCH_PROVIDERS if p not in up or p in self.provider_errors]
+        if 2 * len(down) > len(SEARCH_PROVIDERS):
+            names = ", ".join(PROVIDERS[p][1] for p in down)
+            self.search_notice = (
+                f"Some search providers are unavailable ({names}), "
+                "so search quality may be affected."
+            )
+        exact = alias.get(title_key(query))
+        ranked = sorted(results, key=lambda k: (k != exact, -scores[k]))
+        return [results[k] for k in ranked[:limit]]
+
+    def search_candidates(self, provider, query):
+        check_cancel(self.cancel)
+        papers = []
+        for item in self.provider_search(provider, query):
+            try:
+                if item and item.get("title") and (paper := parse_work(item)).title:
+                    papers.append(paper)
+            except (DiscoveryError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                continue
+        return papers
 
     def search_match(
         self, title="", authors="", year="", citation="", reference=None, frontmatter=""

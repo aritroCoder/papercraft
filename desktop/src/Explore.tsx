@@ -250,18 +250,21 @@ function OnlineSearch({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState(String(review?.settings.online_query ?? ''));
   const [results, setResults] = useState<Reference[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [running, setRunning] = useState<Running<Reference[]> | null>(null);
+  const [running, setRunning] = useState<Running<{ papers: Reference[]; notice: string }> | null>(null);
   const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState('');
   const known = useMemo(() => new Set(review?.entries.flatMap((e) => [e.paper.id, e.paper.doi].filter(Boolean)) ?? []), [review]);
   const search = async () => {
     if (!query.trim()) return;
     running?.cancel();
     setMessage('Searching scholarly metadata…');
+    setNotice('');
     try {
-      const job = await start<Reference[]>('review.search', { query });
+      const job = await start<{ papers: Reference[]; notice: string }>('review.search', { query });
       setRunning(job);
-      const found = await job.done;
+      const { papers: found, notice } = await job.done;
       setResults(found);
+      setNotice(notice);
       setChecked(new Set());
       setMessage(found.length ? '' : 'No works found. Try other words, a DOI or an author.');
     } catch (error) {
@@ -307,6 +310,15 @@ function OnlineSearch({ onClose }: { onClose: () => void }) {
           <Btn variant="primary" onClick={() => add(results.filter((r) => checked.has(r.id))).then(() => setChecked(new Set()))}>
             <Plus size={15} />
             Add to review
+          </Btn>
+        </div>
+      )}
+      {notice && (
+        <div className="notice warn" style={{ margin: '10px 18px 0' }}>
+          <CircleAlert size={16} />
+          <span className="grow">{notice}</span>
+          <Btn variant="icon sm" tip="Dismiss" onClick={() => setNotice('')}>
+            <X size={13} />
           </Btn>
         </div>
       )}
