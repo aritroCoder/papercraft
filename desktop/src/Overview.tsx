@@ -247,25 +247,6 @@ function TagPicker({ path }: { path: string }) {
           }}
         />
       </label>
-      {shown.map((t) => (
-        <label key={t.id} className="btn" style={{ justifyContent: 'flex-start', gap: 10 }}>
-          <input
-            type="checkbox"
-            checked={chosen.has(t.id)}
-            onChange={() => assign(chosen.has(t.id) ? [...chosen].filter((x) => x !== t.id) : [...chosen, t.id])}
-          />
-          <span className="dot" style={{ background: t.color }} />
-          <span className="grow">{t.name}</span>
-        </label>
-      ))}
-      {text.trim() && !exact && (
-        <Btn onClick={create}>
-          <Plus size={15} />
-          Create tag “{text.trim()}”
-        </Btn>
-      )}
-      {!tags.length && !text && <div className="tiny" style={{ padding: '2px 10px 8px' }}>Type a name to create your first tag.</div>}
-      <div className="sep" />
       {suggested ? (
         <>
           <div className="label">Suggested tags</div>
@@ -290,6 +271,25 @@ function TagPicker({ path }: { path: string }) {
           {busy ? 'Suggesting…' : 'Suggest tags'}
         </Btn>
       )}
+      <div className="sep" />
+      {shown.map((t) => (
+        <label key={t.id} className="btn" style={{ justifyContent: 'flex-start', gap: 10 }}>
+          <input
+            type="checkbox"
+            checked={chosen.has(t.id)}
+            onChange={() => assign(chosen.has(t.id) ? [...chosen].filter((x) => x !== t.id) : [...chosen, t.id])}
+          />
+          <span className="dot" style={{ background: t.color }} />
+          <span className="grow">{t.name}</span>
+        </label>
+      ))}
+      {text.trim() && !exact && (
+        <Btn onClick={create}>
+          <Plus size={15} />
+          Create tag “{text.trim()}”
+        </Btn>
+      )}
+      {!tags.length && !text && <div className="tiny" style={{ padding: '2px 10px 8px' }}>Type a name to create your first tag.</div>}
     </>
   );
 }
