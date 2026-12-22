@@ -928,6 +928,7 @@ function ChatThread({ id, wide }: { id: string; wide: boolean }) {
 }
 
 function SideChatPane() {
+  const collected = useApp((s) => s.collectSideChats);
   const side = useChat((d) => d.side);
   const running = useChat((d) => (d.side ? d.running[sideKey(d.side.id)] : undefined));
   const scroller = useRef<HTMLDivElement>(null);
@@ -960,9 +961,11 @@ function SideChatPane() {
             <Sparkles size={15} className="spark" />
             Side chat
           </b>
-          <span className="tiny ellipsis">Follows up on “{side.parent.title}” · not saved</span>
+          <span className="tiny ellipsis">
+            {collected ? 'Research data collection on' : 'Not saved'} · Follows up on “{side.parent.title}”
+          </span>
         </div>
-        <Btn variant="icon" tip="Close and discard (Esc)" onClick={closeSide}>
+        <Btn variant="icon" tip={collected ? 'Close side chat (Esc)' : 'Close and discard (Esc)'} onClick={closeSide}>
           <X size={17} />
         </Btn>
       </div>
@@ -970,7 +973,11 @@ function SideChatPane() {
         <div className="messages">
           {!visible.length && !running && (
             <div className="empty" style={{ padding: '30px 10px' }}>
-              <span className="tiny">Ask about the selected passage. This side chat is temporary: closing it discards it.</span>
+              <span className="tiny">
+                Ask about the selected passage. {collected
+                  ? 'New requests are stored in your local research dataset even after you close this pane.'
+                  : 'Closing this pane discards the side chat.'}
+              </span>
             </div>
           )}
           {visible.map((turn, i) => (

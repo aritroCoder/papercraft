@@ -134,6 +134,7 @@ class PaperText:
     pages: list[str]
     ocr_pages: int = 0
     limited: bool = False
+    encrypted: bool = False
 
 
 def prepare_text(
@@ -209,7 +210,7 @@ def prepare_text(
             check_cancelled(cancelled)
             if fingerprint(path) != stamp:
                 raise ChatError("This PDF changed during text recognition. Reopen it.")
-            return PaperText(pages, ocr_pages, limited=count < len(document))
+            return PaperText(pages, ocr_pages, limited=count < len(document), encrypted=encrypted)
     finally:
         if source is not None:
             source.close()

@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('papercraft', {
     return () => listeners.delete(listener);
   },
   readPdf: (path) => ipcRenderer.invoke('pc:readPdf', path),
-  chooseFolder: (current) => ipcRenderer.invoke('pc:chooseFolder', current),
+  chooseFolder: (current, title) => ipcRenderer.invoke('pc:chooseFolder', current, title),
   choosePdfs: (options) => ipcRenderer.invoke('pc:choosePdfs', options),
   saveFile: (options) => ipcRenderer.invoke('pc:saveFile', options),
   openExternal: (url) => ipcRenderer.invoke('pc:openExternal', url),

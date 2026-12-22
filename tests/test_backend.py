@@ -441,3 +441,305 @@ def test_stdio_protocol(tmp_path):
     finally:
         process.stdin.close()
         process.wait(10)
+
+
+def research_chat(service, monkeypatch, **values):
+    from papercraft import paper_tools
+
+    service.rpc_ai_save(
+        {"model": "research.test", "auth": "api_key", "max_iterations": 2, **values},
+        {"api_key": "not-for-export"},
+        sessionOnly=True,
+    )
+    monkeypatch.setattr(service, "title_config", lambda _: None)
+    monkeypatch.setattr(
+        paper_tools,
+        "aws_call",
+        lambda *a, **kw: {
+            "output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}},
+            "usage": {"inputTokens": 12},
+        },
+    )
+    return service.rpc_chat_create()
+
+
+def test_research_collection_is_prospective_opt_in_and_switches_folders(
+    service, monkeypatch, tmp_path
+):
+    from papercraft.research_data import FILENAME
+
+    conversation = research_chat(service, monkeypatch)
+    initial = service.rpc_research_status()
+    assert not initial["enabled"]
+    assert not Path(initial["folder"]).exists()
+
+    def send(text):
+        job = service.rpc_chat_send(conversation, text)
+        assert service.events.done(job["job"])["result"]["answer"] == "answer"
+
+    send("Before")
+    assert not Path(initial["folder"]).exists()
+    custom = tmp_path / "private data #1"
+    custom.mkdir()
+    (custom / "keep.txt").write_text("unrelated")
+    service.rpc_research_configure({"folder": str(custom)})
+    assert not (custom / FILENAME).exists()
+    service.rpc_research_configure({"enabled": True})
+    assert service.rpc_research_status()["count"] == 0
+    send("New")
+    restarted = Service(service.data_dir, lambda *_: None)
+    status = restarted.rpc_research_status()
+    assert status["folder"] == str(custom) and status["enabled"] and status["count"] == 1
+    assert status["items"][0]["summary"] == "New"
+    with pytest.raises(ValueError):
+        service.rpc_research_configure({"folder": str(custom / "keep.txt")})
+    assert service.rpc_research_status()["folder"] == str(custom)
+    service.rpc_research_configure({"folder": initial["folder"]})
+    send("Another")
+    service.rpc_research_configure({"enabled": False})
+    send("Off")
+    assert service.rpc_research_status()["count"] == 1
+    assert restarted.rpc_research_status()["items"] == status["items"]
+    service.rpc_research_configure({"folder": str(custom)})
+    assert service.rpc_research_delete()["count"] == 0
+    assert (custom / "keep.txt").read_text() == "unrelated"
+    assert len(service.rpc_chat_get(conversation)["turns"]) == 4
+
+
+def test_research_collects_parallel_calls_reasoning_and_evidence(service, monkeypatch, tmp_path):
+    from papercraft import ai, paper_tools
+
+    conversation = research_chat(
+        service,
+        monkeypatch,
+        additional='{"thinking":{"budget_tokens":2048},"apiKey":"also-private"}',
+    )
+    paper = service.papers[0]
+    identifier = paper_tools.paper_id(paper.path)
+    calls = [
+        {"toolUseId": "a", "name": "read_paper", "input": {"paper_id": identifier, "page": 1}},
+        {"toolUseId": "b", "name": "read_paper", "input": {"paper_id": identifier, "page": 999}},
+    ]
+    results = iter(
+        [
+            {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "reasoningContent": {
+                                    "reasoningText": {"text": "Plan", "signature": "private"}
+                                }
+                            },
+                            {"reasoningContent": {"redactedContent": b"private"}},
+                            *({"toolUse": call} for call in calls),
+                        ],
+                    }
+                },
+                "usage": {"inputTokens": 30, "reasoningTokens": 8},
+                "stopReason": "tool_use",
+            },
+            {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"text": f"Evidence [{identifier} p. 1]"}],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 50},
+            },
+        ]
+    )
+    monkeypatch.setattr(paper_tools, "aws_call", ai.aws_call)
+    attempts = []
+
+    def provider(*args):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise ai.service_error("429", "please wait")
+        return next(results)
+
+    monkeypatch.setattr(ai, "aws_request", provider)
+    monkeypatch.setattr(ai.time, "sleep", lambda _: None)
+    service.rpc_research_configure({"enabled": True})
+    job = service.rpc_chat_send(conversation, "Evidence?", sources=[paper.path])
+    reply = service.events.done(job["job"])
+    assert not reply["error"]
+    (item,) = service.rpc_research_status()["items"]
+    service.rpc_research_feedback(item["id"], 1, "Checked")
+    record = service.rpc_research_read(item["id"])
+    assert record["feedback"]["rating"] == 1 and record["feedback"]["correction"] == "Checked"
+    assert record["episode_id"] == conversation
+    assert record["answer"] == reply["result"]["answer"]
+    assert record["usage"]["inputTokens"] == 80
+    assert len(record["request"]["messages"]) == 1
+    assert record["request"]["additionalModelRequestFields"] == {
+        "thinking": {"budget_tokens": 2048}
+    }
+    assert record["request"]["toolConfig"]["tools"]
+    first, last = record["steps"]
+    assert first["retries"][0]["code"] == "429"
+    assert last["reasoning_tokens"] is None and first["reasoning_tokens"] == 8
+    assert first["message"]["content"][0]["reasoningContent"]["reasoningText"] == {"text": "Plan"}
+    assert first["message"]["content"][1]["reasoningContent"] == {"redacted": True}
+    assert [v["toolUse"] for v in first["message"]["content"][2:]] == calls
+    assert last["system"][:-1] == first["system"]
+    assert [t["id"] for t in first["tools"]] == ["a", "b"]
+    success, failure = [t["result"]["toolResult"] for t in first["tools"]]
+    assert "Abstract" in success["content"][0]["json"]["text"]
+    assert failure["status"] == "error"
+    assert "pages" not in record["documents"][0]
+    target = tmp_path / "data.jsonl"
+    service.rpc_research_export(str(target))
+    assert json.loads(target.read_text()) == record
+    for secret in ("private", "not-for-export", paper.path):
+        assert secret not in target.read_text()
+    assert service.rpc_research_delete(conversation)["count"] == 0
+
+
+def test_research_side_activity_and_auxiliary_scopes(service, monkeypatch):
+    from papercraft import ai, paper_tools
+
+    research_chat(service, monkeypatch)
+    monkeypatch.setattr(ai, "aws_call", paper_tools.aws_call)
+    service.rpc_research_configure({"enabled": True})
+
+    def side():
+        job = service.rpc_chat_sendSide("panel", "Side question")
+        assert not service.events.done(job["job"])["error"]
+
+    path = service.papers[0].path
+    side()
+    service.rpc_library_setPage(path, 1)
+    assert service.rpc_research_status()["count"] == 0
+    service.rpc_research_configure({"activity": True, "sideChats": True})
+    side()
+    service.rpc_library_setPage(path, 2)
+    job = service.rpc_ai_test({"model": "test"})
+    assert not service.events.done(job["job"])["error"]
+    test, reading, chat = service.rpc_research_status()["items"]
+    assert test["kind"] == "connection_test"
+    assert service.rpc_research_read(test["id"])["steps"][0]["usage"]["inputTokens"] == 12
+    assert service.rpc_research_read(reading["id"])["page"] == 3
+    assert chat["kind"] == "side_chat"
+    assert not service.chat_store.turns("side:panel")
+
+
+def test_research_handles_stop_disable_and_write_failure(service, monkeypatch):
+    from papercraft import paper_tools
+    from papercraft.ai import ChatError
+
+    conversation = research_chat(service, monkeypatch)
+    service.rpc_research_configure({"enabled": True})
+
+    def cancelled(*args, **kwargs):
+        kwargs["cancelled"].set()
+        raise ChatError("Cancelled")
+
+    original = paper_tools.aws_call
+    monkeypatch.setattr(paper_tools, "aws_call", cancelled)
+    job = service.rpc_chat_send(conversation, "Stop")
+    service.events.done(job["job"])
+    assert service.rpc_research_status()["items"][0]["state"] == "cancelled"
+
+    def disable(*args, **kwargs):
+        service.rpc_research_configure({"enabled": False})
+        service.rpc_research_configure({"enabled": True})
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(paper_tools, "aws_call", disable)
+    job = service.rpc_chat_send(conversation, "Disable")
+    assert not service.events.done(job["job"])["error"]
+    assert service.rpc_research_status()["count"] == 1
+
+    monkeypatch.setattr(paper_tools, "aws_call", original)
+    save = service.research.save
+
+    def stop_while_saving(trace):
+        for job in service.jobs.values():
+            job.cancel.set()
+        save(trace)
+
+    monkeypatch.setattr(service.research, "save", stop_while_saving)
+    job = service.rpc_chat_send(conversation, "Late stop")
+    assert service.events.done(job["job"])["result"]["answer"] == "answer"
+    monkeypatch.setattr(service.research, "save", save)
+
+    service.research.path.unlink()
+    job = service.rpc_chat_send(conversation, "Storage removed")
+    assert not service.events.done(job["job"])["error"]
+    assert service.events.first("research.error")
+    assert service.rpc_research_status()["error"]
+    assert not service.rpc_research_configure({"enabled": False})["enabled"]
+
+
+def test_research_retention_shared_text_and_failed_attempts(service, monkeypatch, tmp_path):
+    from papercraft import ai, paper_tools
+    from papercraft.research_data import database
+
+    conversation = research_chat(service, monkeypatch)
+    service.rpc_research_configure({"enabled": True, "days": 1})
+    text = "Long shared evidence. " * 300
+    for key in (conversation, "other", "expired"):
+        trace = service.research.begin("chat", episode=key, query=text)
+        if key == "expired":
+            trace.record["started"] -= 2 * 86400
+        with trace.capture():
+            pass
+    assert service.rpc_research_status()["count"] == 2
+    with database(service.research.path) as db:
+        assert db.execute("SELECT count(*) FROM texts").fetchone()[0] == 1
+    (parent,) = service.rpc_research_delete("other")["items"]
+    assert service.rpc_research_read(parent["id"])["query"] == text
+
+    def error(*args, **kwargs):
+        def events():
+            yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "Half"}}}
+            yield {"metadata": {"usage": {"outputTokens": 3}}}
+            raise ai.ChatError("Do not export arbitrary provider exceptions")
+
+        return ai.converse_result(events())
+
+    monkeypatch.setattr(paper_tools, "aws_call", error)
+    job = service.rpc_chat_send(conversation, "Retry")
+    assert service.events.done(job["job"])["error"]
+    record = service.rpc_research_read(service.rpc_research_status()["items"][0]["id"])
+    assert record["state"] == "error" and record["error_type"] == "ChatError"
+    assert record["parent_trajectory_id"] == parent["id"]
+    assert record["steps"][0]["partial"] == [
+        {"blocks": {"0": {"text": "Half"}}, "usage": {"outputTokens": 3}}
+    ]
+    assert "arbitrary provider exceptions" not in json.dumps(record)
+    assert service.rpc_research_delete(conversation)["count"] == 0
+    with database(service.research.path) as db:
+        assert not db.execute("SELECT * FROM texts").fetchall()
+    with pytest.raises(ValueError):
+        service.rpc_research_export(str(tmp_path / "anything.pdf"))
+
+
+def test_research_full_document_scope_and_encryption(service, monkeypatch):
+    from papercraft import paper_tools
+    from papercraft.ocr import PaperText
+
+    conversation = research_chat(service, monkeypatch)
+    service.rpc_research_configure({"enabled": True, "documents": True})
+    paper = service.papers[0]
+    key = paper_tools.paper_id(paper.path)
+    call = {"toolUseId": "one", "name": "read_paper", "input": {"paper_id": key, "page": 1}}
+
+    def model(connection, secrets, operation, body, cancelled):
+        block = {"toolUse": call}
+        if any("toolResult" in part for part in body["messages"][-1]["content"]):
+            block = {"text": "Done"}
+        return {"output": {"message": {"role": "assistant", "content": [block]}}}
+
+    monkeypatch.setattr(paper_tools, "aws_call", model)
+    for encrypted in (False, True):
+        text = PaperText(["Read", "Extra page"], encrypted=encrypted)
+        monkeypatch.setattr(paper_tools, "prepare_text", lambda *_, result=text: result)
+        job = service.rpc_chat_send(conversation, "Read", sources=[paper.path])
+        assert not service.events.done(job["job"])["error"]
+        trace = service.rpc_research_read(service.rpc_research_status()["items"][0]["id"])
+        assert trace["documents"][0].get("pages") == (None if encrypted else text.pages)

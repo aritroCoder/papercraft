@@ -104,7 +104,7 @@ opens a folder immediately and `--data-dir=./local-state` keeps a separate test 
 | `@` in a chat message | Mention another chat so the assistant can read it |
 
 Select text in any chat message to **Add to message** or **Ask in side chat**. A side chat
-floats beside the conversation, follows up on it, and is discarded when you close it.
+floats beside the conversation and stays out of chat history. By default, closing it discards it.
 Note pages take pen and highlighter ink and export to PDF. Ink is measured from the page
 corner, so ink drawn over text can sit a little off that text if the text later reflows.
 
@@ -540,9 +540,10 @@ Select content within any chat message to choose **Add to message** or **Ask in
 side chat**. Context retains its text, formatting, originating conversation and
 message, and citations. The context attachment can be removed before sending.
 A side chat opens in a floating pane to the left of the main chat, within the
-available screen. It is temporary: its messages, draft, and context stay in memory
-and never enter the saved history. Closing the pane discards them and cancels any
-active side-chat request. The main conversation and draft remain in place.
+available screen. Its draft stays in memory and its messages never enter chat history.
+Closing the pane cancels any active side-chat request. If you explicitly enable
+side-chat collection, the research dataset retains submitted requests and responses.
+The main conversation and draft remain in place.
 
 Up to eight previous complete turns are included, bounded to 20,000 characters;
 previous full tool transcripts are not resent. **Stop** prevents further tool/model
@@ -554,6 +555,52 @@ answer. Citation buttons open the original source and page. Closing waits for
 background AI work with bounded network timeouts. Main-chat questions are saved
 before requests start. PDF
 passwords stay in memory and are never persisted. You can also chat without papers.
+
+### Local AI research data
+
+**Settings → Privacy & data → AI research data collection** is off by default.
+Choose a private local storage folder with **Choose folder…** or use the default
+`research-data` directory under app data. Enable **Collect AI usage data on this
+device** to start a separate dataset for future research and model training.
+Papercraft does not upload it or make extra model requests for collection.
+
+- New Bedrock chat attempts, automatic titles, tag suggestions and connection
+  tests are recorded. There is no history import. A new request can still contain
+  earlier conversation context, quotes, tool results from other chats, web results
+  and text from PDFs, including unlocked pages.
+- Each record includes the model, request settings, messages, tool schemas,
+  tool arguments and results, elapsed timestamps, retries, token usage, sources,
+  responses and completion status. Reasoning text and separate reasoning counts
+  depend on what the provider returns. Encrypted reasoning is marked as redacted.
+  Interrupted streams keep unfinished output and any token
+  usage in the step's `partial` list.
+- Side chats, full extracted text of unencrypted papers accessed by tools, and
+  reading positions and saved PDF annotations each require a separate opt-in.
+  PDF files and unsent drafts are not copied.
+- Collection excludes connection credentials, transport headers and PDF passwords.
+  **The database and exports are unencrypted.** Anything you type, or that appears
+  in source material or model output, can still be sensitive. Avoid shared or
+  cloud-synced folders. Check privacy, source licenses and provider terms before
+  using or sharing an export.
+
+Open a record under **Collected data** to inspect it and, while collection is on,
+add a rating or correction. **Export JSONL…** writes one self-contained JSON
+object per attempt or activity. Each chat episode groups attempts by conversation.
+For replay, start with `request.messages`, use the current step's `system`, append
+its assistant `message`, then append a user message containing the step's
+`tools[].result` blocks in order. This rebuilds training conversations. Provider
+reasoning signatures are dropped, so steps cannot be resubmitted to Bedrock as is.
+Timestamps are Unix seconds. Ratings are human
+feedback. Training eligibility and rewards are left for subsequent review.
+
+Changing folders directs future records to the new location and leaves the old
+database in place. Turning collection off keeps existing records. A settings
+change or dataset deletion discards pending captures. If a write fails, the app
+shows a warning and continues the AI task. Optional age and compressed size
+limits prune older records on subsequent writes. SQLite can reuse freed space
+without shrinking the file. **Delete episode** and **Delete all** only affect
+the selected database. Chat history, source documents and previous exports are
+independent.
 
 ### Connectors and web search
 

@@ -52,6 +52,7 @@ export interface State {
   jump: { path: string; page: number; nonce: number } | null;
   readerPage: number;
   settingsTab: string;
+  collectSideChats: boolean;
   exploreMode: 'List' | 'Map' | 'Recommended';
   recommendFrom: string[];
   discovery: { review: number; stage: string; cancel: () => void } | null;
@@ -104,6 +105,7 @@ let state: State = {
   jump: null,
   readerPage: 1,
   settingsTab: 'Appearance',
+  collectSideChats: false,
   exploreMode: 'List',
   recommendFrom: [],
   discovery: null,

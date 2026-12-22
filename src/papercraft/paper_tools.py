@@ -19,6 +19,7 @@ from papercraft.references import (
     MetadataResolver,
     ReferenceStore,
 )
+from papercraft.research_data import CURRENT
 
 RESEARCH_QUERY_LIMIT = 500
 RESEARCH_RESULT_LIMIT = 10
@@ -610,7 +611,12 @@ def paper_reply(connection, secrets, body, tools):
                     "Do not request more tools. Explain any gaps in the evidence."
                 }
             )
+        trace = CURRENT.get()
+        if trace:
+            trace.request(body)
         response = aws_call(connection, secrets, "converse", body, cancelled=tools.cancelled)
+        if trace:
+            trace.response(response)
         check_cancelled(tools.cancelled)
         for key, value in response.get("usage", {}).items():
             if isinstance(value, (int, float)):
@@ -628,7 +634,8 @@ def paper_reply(connection, secrets, body, tools):
                 )
             body["messages"].append({**message, "role": "assistant"})
             with ThreadPoolExecutor(max_workers=len(uses)) as executor:
-                results = list(executor.map(tools.call, uses))
+                execute, inputs = trace.tools(uses, tools.call) if trace else (tools.call, uses)
+                results = list(executor.map(execute, inputs))
             body["messages"].append({"role": "user", "content": results})
             continue
         answer = "\n\n".join(item["text"] for item in content if item.get("text"))

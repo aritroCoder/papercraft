@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Check, Globe, Info, Loader, Palette, Pencil, Plug, Plus, RefreshCw, Tag as TagIcon, Trash2 } from 'lucide-react';
+import { Check, Globe, HardDrive, Info, Loader, Palette, Pencil, Plug, Plus, RefreshCw, Tag as TagIcon, Trash2 } from 'lucide-react';
 import { bridge, call, job } from './api';
 import { applyTheme, checkUpdates, fail, savePref, toast } from './actions';
 import { store, useApp } from './store';
 import type { Connection, Tag } from './types';
 import { THEMES, TAG_COLORS } from './themes';
 import { ask, Btn, prompt, relativeTime } from './ui';
+import { ResearchData } from './ResearchData';
 import { createTag } from './App';
 
 const TABS = [
@@ -13,6 +14,7 @@ const TABS = [
   ['Tags', TagIcon],
   ['AI connections', Plug],
   ['Connectors', Globe],
+  ['Privacy & data', HardDrive],
   ['About', Info],
 ] as const;
 
@@ -693,6 +695,7 @@ export function Settings() {
           {tab === 'Tags' && <Tags />}
           {tab === 'AI connections' && <Connections />}
           {tab === 'Connectors' && <Connectors />}
+          {tab === 'Privacy & data' && <ResearchData />}
           {tab === 'About' && <About />}
         </div>
       </div>

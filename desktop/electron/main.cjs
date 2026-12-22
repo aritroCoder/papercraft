@@ -396,9 +396,9 @@ ipcMain.handle('pc:readPdf', async (_event, file) => {
   const data = await fs.promises.readFile(pdfPath(file));
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 });
-ipcMain.handle('pc:chooseFolder', async (_event, current) => {
+ipcMain.handle('pc:chooseFolder', async (_event, current, title = 'Choose your research papers folder') => {
   const result = await dialog.showOpenDialog(win, {
-    title: 'Choose your research papers folder',
+    title,
     defaultPath: current || app.getPath('documents'),
     properties: ['openDirectory', 'createDirectory'],
   });

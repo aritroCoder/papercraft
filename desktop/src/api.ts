@@ -3,7 +3,7 @@ interface Bridge {
   call(method: string, params?: object): Promise<{ result?: unknown; error?: string }>;
   onEvent(listener: (message: { event: string; data: any }) => void): () => void;
   readPdf(path: string): Promise<Uint8Array>;
-  chooseFolder(current?: string): Promise<string | null>;
+  chooseFolder(current?: string, title?: string): Promise<string | null>;
   choosePdfs(options?: { multiple?: boolean; title?: string; defaultPath?: string }): Promise<string[]>;
   saveFile(options: { title: string; defaultPath: string; extension: string; name: string }): Promise<string | null>;
   openExternal(url: string): Promise<void>;

@@ -12,6 +12,7 @@ import keyring
 from pypdf import PdfReader
 
 from papercraft.library import Library
+from papercraft.research_data import CURRENT
 
 
 class ChatError(Exception):
@@ -480,6 +481,10 @@ def aws_call(connection, secrets, operation, body=None, cancelled=None):
         except ChatError as error:
             if delay is None or getattr(error, "code", None) not in TRANSIENT:
                 raise
+            if (trace := CURRENT.get()) and trace.steps:
+                trace.steps[-1]["retries"].append(
+                    {"code": error.code, "delay_seconds": delay, "at": time.time()}
+                )
             time.sleep(delay)
 
 
@@ -500,7 +505,10 @@ def bearer_events(response):
 
 def converse_result(events, cancelled=None):
     """Rebuild a Converse response from ConverseStream events, stopping promptly on cancel."""
-    blocks, stop, usage = {}, None, {}
+    blocks, stop, usage, extra = {}, None, {}, {}
+    partial = {"blocks": blocks}
+    if (trace := CURRENT.get()) and trace.steps:
+        trace.steps[-1]["partial"].append(partial)  # Dropped again if this attempt completes.
     for event in events:
         if cancelled is not None and cancelled.is_set():
             raise ChatError("Cancelled")
@@ -527,9 +535,15 @@ def converse_result(events, cancelled=None):
                     if "signature" in value:
                         reasoning["signature"] = value["signature"]
         elif "messageStop" in event:
-            stop = event["messageStop"].get("stopReason")
+            stop = partial["stop_reason"] = event["messageStop"].get("stopReason")
+            if "additionalModelResponseFields" in event["messageStop"]:
+                extra["additionalModelResponseFields"] = event["messageStop"][
+                    "additionalModelResponseFields"
+                ]
         elif "metadata" in event:
-            usage = event["metadata"].get("usage", {})
+            usage = partial["usage"] = event["metadata"].get("usage", {})
+            if "metrics" in event["metadata"]:
+                extra["metrics"] = event["metadata"]["metrics"]
     content = []
     for _, block in sorted(blocks.items()):
         if "toolUse" in block:
@@ -543,6 +557,7 @@ def converse_result(events, cancelled=None):
         "output": {"message": {"role": "assistant", "content": content}},
         "stopReason": stop,
         "usage": usage,
+        **extra,
     }
 
 
@@ -687,13 +702,20 @@ def discover_models(connection, secrets):
 def bedrock_reply(connection, secrets, body):
     """Converse is provider-neutral; IDs and inference-profile ARNs pass through verbatim."""
     connection.validate()
+    trace = CURRENT.get()
+    if trace:
+        trace.request(body)
     result = aws_call(connection, secrets, "converse", body)
+    if trace:
+        trace.response(result)
     content = result.get("output", {}).get("message", {}).get("content", [])
     answer = "\n\n".join(item["text"] for item in content if item.get("text"))
     if not answer.strip():
         raise ChatError("The model returned no text. Check its Converse support and parameters.")
     if result.get("stopReason") == "max_tokens":
         answer += "\n\n[Output limit reached. Increase maximum output tokens in Settings.]"
+    if trace:
+        trace.record["answer"] = answer
     return answer, result.get("usage", {})
 
 

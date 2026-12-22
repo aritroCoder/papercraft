@@ -61,6 +61,7 @@ export async function init() {
     if (kind === 'enrich') store.set({ enriching: '' });
   });
   on('updates.progress', (updateProgress) => store.set({ updateProgress }));
+  on('research.error', (message: string) => toast(message));
   on('backend.exit', () => toast('The Papercraft service restarted. Your library is safe.'));
   on('alphaxiv.error', (message: string) => fail(new Error(message)));
   const data = await call<LibraryState & { version: string; prefs: Record<string, any>; update: Update | null }>('app.init');
@@ -68,6 +69,7 @@ export async function init() {
   applyTheme(prefs.theme || 'Still');
   store.set({
     ready: true,
+    collectSideChats: Boolean(prefs.researchData?.enabled && prefs.researchData?.sideChats),
     version: data.version,
     sidebar: prefs.sidebar ?? true,
     sort: prefs.librarySort || 'Recently added',

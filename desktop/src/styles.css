@@ -2036,3 +2036,22 @@ html:not(.mac) .veil {
 .discovery-abstract[open] + p {
   display: none;
 }
+
+.research-item {
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+.research-item:hover {
+  color: var(--on);
+}
+.research-json {
+  max-height: 340px;
+  overflow: auto;
+  padding: 12px;
+  background: var(--rail);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
