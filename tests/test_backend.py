@@ -218,8 +218,14 @@ def test_notes_reviews_and_citations(service):
         service.rpc_review_update([first], decision="Accepted")
     assert service.rpc_review_format([first], "BibTeX").startswith("@misc{")
     assert service.rpc_review_citePaper(service.papers[0].path, "LaTeX").startswith(r"\cite{")
+    assert len(service.rpc_review_remove([first])["entries"]) == 2, "Default keeps folder papers"
     created = service.rpc_review_create("Memory survey")
     assert created["reviews"][-1]["name"] == "Memory survey" and created["entries"] == []
+    service.rpc_review_add([entry["paper"]])
+    service.rpc_review_update([first], note="Added by accident")
+    assert service.rpc_review_remove([first])["entries"] == []
+    added = service.rpc_review_add([entry["paper"]])
+    assert added["ids"] == [first] and added["entries"][0]["note"] == ""
 
 
 def test_chat_requires_a_connection_and_saves_drafts(service):

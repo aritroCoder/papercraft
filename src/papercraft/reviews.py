@@ -264,6 +264,16 @@ class ReviewStore:
                 ids.append(source)
         return list(dict.fromkeys(ids))
 
+    def remove(self, ids):
+        """Drop entries from the current review. Shared sources keep their citation keys."""
+        with self.library.connect() as db:
+            db.executemany(
+                "DELETE FROM review_entries WHERE review=? AND source=?",
+                [(self.current, i) for i in ids],
+            )
+        for i in ids:
+            self.members.pop(i, None)
+
     def update(self, ids, **changes):
         self.save_entries({i: replace(self.members[i], **changes) for i in ids})
 

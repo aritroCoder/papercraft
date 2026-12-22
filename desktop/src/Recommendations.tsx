@@ -4,7 +4,7 @@ import { bridge, call, on, start } from './api';
 import { fail, openPaper, toast } from './actions';
 import { RelevantPages } from './RelevantPages';
 import { store, useApp } from './store';
-import type { Paper, Reference, ReviewState } from './types';
+import type { Paper, Reference, ReviewEntry, ReviewState } from './types';
 import { ask, authorList, Btn, ModalHead, showModal } from './ui';
 
 type Source = { title: string; path?: string };
@@ -118,10 +118,11 @@ function combine(runs: Discovery[]) {
   return [...items.values()].sort((a, b) => b.matches.length - a.matches.length);
 }
 
-export function Recommendations({ review, preview, addToLibrary, reload }: {
+export function Recommendations({ review, preview, addToLibrary, removeFromReview, reload }: {
   review: ReviewState;
   preview: (paper: Reference) => void;
   addToLibrary: (anchor: Element, paper: Reference) => void;
+  removeFromReview: (entries: ReviewEntry[]) => void;
   reload: () => Promise<void>;
 }) {
   const root = useApp((s) => s.root);
@@ -236,14 +237,14 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
     const local = new Map(papers.filter((p) => p.doi).map((p) => [p.doi.toLowerCase(), p.path]));
     const sameTitle = new Set(papers.map((p) => titleKey(p.title)));
     const starting = new Set(run?.search.sources.map((p) => titleKey(p.title)));
-    const decisions = new Map(review.entries.filter((e) => e.paper.doi).map((e) => [e.paper.doi.toLowerCase(), e.decision]));
+    const entries = new Map(review.entries.filter((e) => e.paper.doi).map((e) => [e.paper.doi.toLowerCase(), e]));
     return combine(active === 'all' ? runs : run ? [run] : []).map(({ paper, matches }) => {
       const id = paper.doi.replace(/^10\.48550\/arxiv\./, '');
       const path = local.get(paper.doi) || review.arxiv?.[id];
-      const decision = decisions.get(paper.doi);
+      const entry = entries.get(paper.doi);
       const key = titleKey(paper.title);
       const titleMatch = !path && (sameTitle.has(key) ? 'Title matches library' : starting.has(key) ? 'Starting paper' : '');
-      return { paper, matches, id, path, decision, titleMatch };
+      return { paper, matches, id, path, entry, decision: entry?.decision, titleMatch };
     });
   }, [active, runs, run, papers, review]);
   const visible = results.filter(({ paper: p, path, decision, titleMatch }) =>
@@ -363,7 +364,7 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
               {!visible.length && <div className="empty">{results.length
                 ? 'No papers visible. Clear the filter or show known papers.'
                 : 'No matches. Try broader keywords or a wider date range.'}</div>}
-              {visible.map(({ paper, matches, id, path, decision, titleMatch }) => (
+              {visible.map(({ paper, matches, id, path, entry, decision, titleMatch }) => (
                 <div className="candidate" key={paper.id}>
                   {!decision && <input type="checkbox" aria-label={'Select ' + paper.title} checked={selected.includes(paper.id)}
                     onChange={() => setSelected((s) => s.includes(paper.id) ? s.filter((x) => x !== paper.id) : [...s, paper.id])} />}
@@ -379,7 +380,8 @@ export function Recommendations({ review, preview, addToLibrary, reload }: {
                     {active === 'all' && <details><summary>Found in {matches.length} {matches.length === 1 ? 'search' : 'searches'}</summary>
                       {matches.map((m, i) => <p key={i}>{m}</p>)}</details>}
                     <div className="flex wrap">
-                      {!decision && <Btn variant="outline" onClick={() => add([paper])}><Plus size={14} /> Add to review</Btn>}
+                      {entry ? <Btn variant="outline" onClick={() => removeFromReview([entry])}><X size={14} /> Remove from review</Btn>
+                        : <Btn variant="outline" onClick={() => add([paper])}><Plus size={14} /> Add to review</Btn>}
                       <Btn variant="outline" onClick={() => preview(paper)}><Eye size={14} /> Preview</Btn>
                       {connection?.connected && <Btn disabled={!!busy} onClick={() =>
                         showModal((close) => <RelevantPages paper={paper} question={search.question} close={close} />, { large: true }).then(status)}>

@@ -34,7 +34,7 @@ import { fail, openPaper, toast } from './actions';
 import { Recommendations } from './Recommendations';
 import { store, useApp } from './store';
 import type { Decision, Graph, Reference, ReviewEntry, ReviewState } from './types';
-import { ask, authorList, Btn, MenuItem, ModalHead, openMenu, prompt, shortAuthors, showModal, useDebounced } from './ui';
+import { ask, authorList, Btn, flushPendingWrites, MenuItem, ModalHead, openMenu, prompt, shortAuthors, showModal, useDebounced } from './ui';
 
 // ---- shared explore data ----
 
@@ -93,6 +93,34 @@ async function importReference(paper: Reference, seed: boolean) {
         : `Added to your folder as a ${seed ? 'Seed' : 'Survey'} paper.`,
       seed && store.get().exploreMode === 'Map' ? { label: 'Rebuild map', run: () => buildMap(true) } : { label: 'Open', run: () => openPaper(result.path) },
       7000,
+    );
+  } catch (error) {
+    fail(error);
+  }
+}
+
+async function removeFromReview(entries: ReviewEntry[]) {
+  const review = data.review?.current;
+  const sources = entries.map((e) => e.source);
+  try {
+    await flushPendingWrites(); // Undo must restore a note that was still being typed.
+    const before = data.review?.entries.filter((e) => sources.includes(e.source)) ?? [];
+    const state = await call<ReviewState>('review.remove', { sources, review });
+    setData({ review: state });
+    const left = new Set(state.entries.map((e) => e.source));
+    const removed = before.filter((e) => !left.has(e.source));
+    const kept = before.length - removed.length;
+    if (!removed.length) return toast('Papers in this folder always stay in the Default review.');
+    const undo = async () => {
+      if (data.review?.current !== review) await call('review.select', { id: review });
+      await call('review.add', { papers: removed.map((e) => e.paper), review });
+      for (const { source, decision, note, cited } of removed)
+        if (decision !== 'Unreviewed' || note || cited) await call('review.update', { sources: [source], decision, note, cited, review });
+      await loadReview();
+    };
+    toast(
+      `Removed ${removed.length === 1 ? `“${removed[0].paper.title.slice(0, 60)}”` : `${removed.length} papers`} from the review.${kept ? ` Kept ${kept} from this folder.` : ''}`,
+      { label: 'Undo', run: () => undo().catch(fail) },
     );
   } catch (error) {
     fail(error);
@@ -253,7 +281,10 @@ function OnlineSearch({ onClose }: { onClose: () => void }) {
   const [running, setRunning] = useState<Running<{ papers: Reference[]; notice: string }> | null>(null);
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
-  const known = useMemo(() => new Set(review?.entries.flatMap((e) => [e.paper.id, e.paper.doi].filter(Boolean)) ?? []), [review]);
+  const known = useMemo(
+    () => new Map(review?.entries.flatMap((e) => [e.paper.id, e.paper.doi].filter(Boolean).map((id) => [id, e] as const)) ?? []),
+    [review],
+  );
   const search = async () => {
     if (!query.trim()) return;
     running?.cancel();
@@ -331,7 +362,7 @@ function OnlineSearch({ onClose }: { onClose: () => void }) {
           </div>
         )}
         {results?.map((r) => {
-          const inReview = known.has(r.id) || (r.doi && known.has(r.doi));
+          const inReview = known.get(r.id) ?? (r.doi ? known.get(r.doi) : undefined);
           return (
             <div key={r.id} className="candidate" style={{ cursor: 'default' }}>
               <input
@@ -350,7 +381,13 @@ function OnlineSearch({ onClose }: { onClose: () => void }) {
                 {r.abstract && <p className="summary two selectable">{r.abstract}</p>}
                 <div className="flex wrap">
                   {inReview ? (
-                    <span className="decision Included">In review</span>
+                    <>
+                      <span className="decision Included">In review</span>
+                      <Btn variant="outline" onClick={() => removeFromReview([inReview])}>
+                        <X size={14} />
+                        Remove from review
+                      </Btn>
+                    </>
                   ) : (
                     <Btn variant="outline" onClick={() => add([r])}>
                       <Plus size={14} />
@@ -500,6 +537,10 @@ function ReviewDetails({ entry, review, onDecide }: { entry: ReviewEntry; review
             {paper.doi ? 'DOI' : 'Paper page'}
           </Btn>
         )}
+        <Btn onClick={() => removeFromReview([entry])}>
+          <Trash2 size={14} />
+          Remove from review
+        </Btn>
         <span className="tiny">
           Key <code>{entry.key}</code>
         </span>
@@ -574,6 +615,9 @@ function ReviewList() {
     setHistory([]);
     setChecked(new Set());
   }, [review?.current]);
+  useEffect(() => {
+    setChecked((c) => new Set(review?.entries.map((e) => e.source).filter((s) => c.has(s))));
+  }, [review]);
   const toggleCheck = useCallback(
     (source: number) => setChecked((c) => (c.has(source) ? (c.delete(source), new Set(c)) : new Set(c.add(source)))),
     [],
@@ -673,6 +717,13 @@ function ReviewList() {
                   <Btn onClick={() => showModal((close) => <CiteModal close={close} sources={[...checked]} />, { large: true })}>
                     <Quote size={14} />
                     Cite
+                  </Btn>
+                  <Btn
+                    variant="icon"
+                    tip="Remove from review"
+                    onClick={() => removeFromReview(entries.filter((x) => checked.has(x.source)))}
+                  >
+                    <Trash2 size={15} />
                   </Btn>
                   <Btn variant="icon" tip="Clear selection" onClick={() => setChecked(new Set())}>
                     <X size={15} />
@@ -925,7 +976,7 @@ function MapDetails({ node, graph, onSelect }: { node: Reference; graph: Graph; 
   const children = graph.edges.filter(([a]) => a === node.id).length;
   const level = graph.levels[node.id] ?? 0;
   const local = localPath(node);
-  const inReview = review?.entries.some((e) => e.paper.id === node.id || (node.doi && e.paper.doi === node.doi) || e.paper.local_paths.some((p) => node.local_paths.includes(p)));
+  const inReview = review?.entries.find((e) => e.paper.id === node.id || (node.doi && e.paper.doi === node.doi) || e.paper.local_paths.some((p) => node.local_paths.includes(p)));
   useEffect(() => {
     if (node.abstract || data.details[node.id] || (!node.doi && !node.openalex_id && !node.citation && !node.title)) return;
     setData({ details: { ...data.details, [node.id]: { loading: true, message: 'Fetching abstract…' } } });
@@ -970,7 +1021,13 @@ function MapDetails({ node, graph, onSelect }: { node: Reference; graph: Graph; 
           </>
         )}
         {inReview ? (
-          <span className="decision Included">In review</span>
+          <>
+            <span className="decision Included">In review</span>
+            <Btn variant="outline" onClick={() => removeFromReview([inReview])}>
+              <X size={14} />
+              Remove from review
+            </Btn>
+          </>
         ) : (
           <Btn variant="outline" onClick={() => call<ReviewState & { ids: number[] }>('review.add', { papers: [node] }).then((r) => (setData({ review: r }), toast('Added to the review')), fail)}>
             <List size={14} />
@@ -1463,7 +1520,7 @@ export function Explore() {
       </div>
       {mode === 'Recommended' ? (
         review?.current && review.root === root && <Recommendations key={root + ':' + review.current} review={review}
-          preview={preview} addToLibrary={addToLibraryMenu} reload={loadReview} />
+          preview={preview} addToLibrary={addToLibraryMenu} removeFromReview={removeFromReview} reload={loadReview} />
       ) : mode === 'List' ? (
         review ? (
           <ReviewList />

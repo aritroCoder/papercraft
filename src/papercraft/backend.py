@@ -1388,6 +1388,17 @@ class Service:
             ids = self.reviews.add([reference_from_json(p) for p in papers])
         return {"ids": ids, **self.review_state()}
 
+    def rpc_review_remove(self, sources, review=None):
+        with self.lock:
+            if review is not None and review != self.reviews.current:
+                raise UserError("The active review changed.")
+            reviews = self.reviews
+            # The Default review collects this folder's papers again on every sync.
+            fixed = reviews.current == reviews.default
+            ids = [s for s in sources if s in reviews.members]
+            reviews.remove([s for s in ids if not (fixed and reviews.paper(s).local_paths)])
+            return self.review_state()
+
     def rpc_review_addLibrary(self, scope="all"):
         from papercraft.reviews import local_source
 
