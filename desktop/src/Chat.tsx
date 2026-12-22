@@ -239,14 +239,24 @@ export const Markdown = memo(function Markdown({ text, className = '' }: { text:
   return <div className={`md selectable ${className}`} onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-// Answers cite pages as [paper_<id> p. N]; only pages the tools actually read become links.
+// Answers cite pages as [paper_<id> p. N], or as ranges and lists like [paper_<id> pp. 2, 5–6].
+// Each page or range becomes its own link, and only if the tools actually read all of it.
 function linkCitations(text: string, sources: Source[] = []) {
   const numbers = new Map(sources.map((s, i) => [s.paper_id, i + 1]));
   const verified = new Map(sources.map((s) => [s.paper_id, s]));
-  return text.replace(/\[(paper_[a-f0-9]{16}) p\.\s*(\d+)\]/g, (_m, id: string, page: string) => {
+  return text.replace(/\[(paper_[a-f0-9]{16}) pp?\.\s*(\d+(?:\s*[-–—,]\s*\d+)*)\]/g, (_m, id: string, pages: string) => {
     const source = verified.get(id);
-    if (!source || !source.pages.includes(Number(page))) return '[Unverified citation]';
-    return `[[Source ${numbers.get(id)} · p. ${page}]](${pageLink(source.path, Number(page))})`;
+    return pages
+      .split(',')
+      .map((part) => {
+        const ends = part.split(/[-–—]/).map(Number);
+        const [first, last] = [ends[0], ends.at(-1)!];
+        const read = source?.pages.filter((p) => p >= first && p <= last).length;
+        if (!source || !read || read !== last - first + 1) return '[Unverified citation]';
+        const label = first === last ? `p. ${first}` : `pp. ${first}–${last}`;
+        return `[[Source ${numbers.get(id)} · ${label}]](${pageLink(source.path, first)})`;
+      })
+      .join(' ');
   });
 }
 

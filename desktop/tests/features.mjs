@@ -31,8 +31,9 @@ key = store.create_conversation()
 store.rename_conversation(key, "Attention scaling discussion")
 pid = paper_id(${JSON.stringify(pdf)})
 store.append(key, {"question": "Why scale the scores?", "quote": None, "state": "complete",
-  "answer": f"Scaling keeps the softmax gradients useful [{pid} p. 2]. A made-up page [{pid} p. 9].",
-  "tools": [], "sources": [{"paper_id": pid, "path": ${JSON.stringify(pdf)}, "title": "First paper", "pages": [2]}]})
+  "answer": f"Scaling keeps the softmax gradients useful [{pid} p. 2]. A made-up page [{pid} p. 9]. "
+    f"Several pages [{pid} pp. 2, 4–5]. A partly read range [{pid} pp. 2-4].",
+  "tools": [], "sources": [{"paper_id": pid, "path": ${JSON.stringify(pdf)}, "title": "First paper", "pages": [2, 4, 5]}]})
 `]);
 
 const app = await electron.launch({ args: ['.', `--data-dir=${dataDir}`, `--folder=${folder}`] });
@@ -47,8 +48,9 @@ try {
   await page.locator('.rail').getByRole('button', { name: /^Chats/ }).click();
   await page.locator('.index-item', { hasText: 'Attention scaling discussion' }).click();
   await page.waitForSelector('.md a:has-text("Source 1 · p. 2")');
-  assert.equal(await page.locator('.md:has-text("[Unverified citation]")').count(), 1, 'unread pages are not linked');
   const answer = page.locator('[data-role="assistant"] .md p').first();
+  assert.deepEqual(await answer.locator('a').allTextContents(), ['[Source 1 · p. 2]', '[Source 1 · p. 2]', '[Source 1 · pp. 4–5]'], 'lists and ranges are linked');
+  assert.equal((await answer.textContent()).split('[Unverified citation]').length - 1, 2, 'unread pages are not linked');
   await answer.selectText();
   await answer.dispatchEvent('mouseup');
   await page.locator('.messages').dispatchEvent('mouseup');
