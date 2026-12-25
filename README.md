@@ -487,9 +487,10 @@ page links are navigation aids, not verification of a claim.
 
 Chat can search and read papers in the active library folder with any selection,
 including an empty selection. Use the paper picker at the bottom left of the message
-box to tell the model which papers to focus on. The first open paper is selected for
-a new reading session, and the picker shows **+** when the selection is empty. Click
-it to search the folder, select papers, or clear the selection. Selection changes
+box to tell the model which papers to focus on. Opening a chat beside a paper
+selects that paper by default; if you clear it, it stays cleared for that chat until
+you restart Papercraft. Click the picker to search the folder, select papers, or clear
+the selection. Selection changes
 apply immediately. Escape or clicking outside
 closes the picker. Arrow keys navigate, and Space or Enter toggles a paper. The
 compact menu uses one-line titles with full metadata in tooltips; passage-bound

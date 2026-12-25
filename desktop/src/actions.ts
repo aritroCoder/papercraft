@@ -155,7 +155,7 @@ export function jumpTo(path: string, page: number) {
 }
 
 export function toggleSide(side: Side) {
-  store.set((s) => ({ side: s.side === side ? '' : side }));
+  store.set((s) => ({ side: s.side === side ? '' : side, previousSide: s.side }));
 }
 
 export function addToChat(quote: Quote) {

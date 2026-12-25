@@ -84,9 +84,35 @@ try {
   await page.locator('.index-item', { hasText: 'Untitled chat' }).click();
   assert.equal(await page.locator('.side.wide .composer textarea').inputValue(), 'Draft for the new chat', 'draft shown again');
 
-  // ---- reader: a stroke made right before leaving survives as a recovery draft ----
+  // ---- the open paper is checked by default when the chat panel opens ----
+  const focus = (label) => page.waitForSelector(`.side .composer .chip:has-text("${label}")`);
+  const askAnything = page.locator('.toolbar .ask');
   await page.locator('.rail').getByRole('button', { name: /^Library/ }).click();
+  await askAnything.click();
+  await focus('Library');
+  await askAnything.click();
   await page.locator('.entry').first().click();
+  await page.waitForSelector('.side .overview h1');
+  await askAnything.click();
+  await focus('1 paper');
+  await page.locator('.side .composer .chip').click();
+  await page.locator('.popover input[type="checkbox"]:checked').uncheck();
+  await page.keyboard.press('Escape');
+  await focus('Library');
+  await askAnything.click();
+  await page.locator('.entry').first().click();
+  await page.getByRole('button', { name: 'Open full page' }).click();
+  await askAnything.click();
+  await focus('Library');
+  await page.waitForTimeout(300);
+  await focus('Library'); // an unchecked paper stays unchecked in this chat
+  await page.locator('.side').getByRole('button', { name: 'All chats' }).click();
+  await page.locator('.side').getByRole('button', { name: 'New chat', exact: true }).click();
+  await focus('1 paper');
+  await shot('open-paper-checked');
+  await askAnything.click();
+
+  // ---- reader: a stroke made right before leaving survives as a recovery draft ----
   await page.getByRole('button', { name: /Read paper|Resume/ }).click();
   await page.waitForSelector('.textLayer span', { timeout: 30000 });
   await page.keyboard.press('p');

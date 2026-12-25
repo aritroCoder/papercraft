@@ -39,6 +39,7 @@ export interface State {
   previous: View;
   paper: string;
   side: Side;
+  previousSide: Side;
   sidebar: boolean;
   theme: string;
   query: string;
@@ -92,6 +93,7 @@ let state: State = {
   previous: 'library',
   paper: '',
   side: '',
+  previousSide: '',
   sidebar: true,
   theme: 'Still',
   query: '',

@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { bridge, call, finishedEarly, on } from './api';
 import { fail, go, jumpTo, openPaper, savePref, toast } from './actions';
-import { store, useApp } from './store';
+import { PAPER_VIEWS, store, useApp } from './store';
 import type { Connection, Conversation, Quote, Source, ToolEvent, Turn } from './types';
 import { ask, Btn, Logo, MenuItem, openMenu, prompt, relativeTime, shortAuthors, useDebounced } from './ui';
 import { pageLink, parsePageLink, renderMarkdown } from './markdown';
@@ -1125,8 +1125,26 @@ export function SidePanel({ children, chat }: { children: React.ReactNode; chat?
   );
 }
 
+// Checked once per chat and paper each session, so unchecking the paper sticks.
+const autoChecked = new Set<string>();
+
+// A chat shown beside an open paper focuses on it by default. The library's overview panel
+// counts as open too, although the chat has just replaced it.
+function useOpenPaper(id: string) {
+  useEffect(() => {
+    const { view, paper, previousSide } = store.get();
+    if (!id || !paper || !(PAPER_VIEWS.includes(view) || previousSide === 'overview')) return;
+    const key = `${id}:${paper}`;
+    if (autoChecked.has(key)) return;
+    autoChecked.add(key);
+    const sources = data.threads[id]?.sources ?? [];
+    if (!sources.includes(paper)) saveSources(id, [...sources, paper]).catch(fail);
+  }, [id]);
+}
+
 export function ChatPanel() {
   const id = useActiveChat();
+  useOpenPaper(id);
   const [history, setHistory] = useState(false);
   return (
     <SidePanel chat={id}>
