@@ -1896,6 +1896,9 @@ class Server:
         # Protocol output owns the real stdout; stray prints from libraries go to stderr.
         self.out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr
+        # Electron writes UTF-8, but the frozen Windows service ignores PYTHONUTF8 and would
+        # decode with the ANSI code page, turning ” into a lone surrogate.
+        sys.stdin.reconfigure(encoding="utf-8")
         self.write_lock = Lock()
         self.service = service_factory(self.emit)
 

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -420,7 +421,9 @@ def test_stdio_protocol(tmp_path):
         [sys.executable, "-m", "papercraft.backend", "--data-dir", str(tmp_path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        # How the frozen Windows service opens stdio; requests are still UTF-8.
+        env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252:surrogateescape"},
     )
     try:
         assert json.loads(process.stdout.readline())["event"] == "ready"
@@ -428,16 +431,18 @@ def test_stdio_protocol(tmp_path):
             {"id": 1, "method": "app.paths"},
             {"id": 2, "method": "no.such"},
             {"id": 3, "method": "notes.create"},
+            {"id": 4, "method": "chat.saveDraft", "params": {"id": "x", "text": "“é”"}},
         ):
-            process.stdin.write(json.dumps(request) + "\n")
+            process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
         process.stdin.flush()
         replies = {}
-        while len(replies) < 3:
+        while len(replies) < 4:
             message = json.loads(process.stdout.readline())
             replies[message["id"]] = message
         assert replies[1]["result"]["dataDir"] == str(tmp_path.resolve())
         assert replies[2]["error"] == "Unknown method no.such"
         assert replies[3]["error"] == "Choose a library folder first."
+        assert replies[4].get("result") is True, replies[4]
     finally:
         process.stdin.close()
         process.wait(10)
